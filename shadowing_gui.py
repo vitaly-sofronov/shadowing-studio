@@ -1,0 +1,2521 @@
+#!/usr/bin/env python3
+"""Shadowing Studio — создание shadowing-аудио из файлов .ss.
+
+Запуск: двойной клик по start_app.bat (или: python shadowing_gui.py)
+При первом запуске программа сама доустановит недостающее: edge-tts, tkinterdnd2, ffmpeg.
+Нужен только Python и рядом файл make_shadowing_mp3.py.
+"""
+import asyncio
+import hashlib
+import importlib
+import importlib.util
+import json
+import os
+import queue
+import re
+import shutil
+import site
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+import urllib.request
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+BASE = Path(__file__).resolve().parent
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def fatal(details):
+    try:
+        (BASE / "error.log").write_text(details, encoding="utf-8")
+    except Exception:
+        pass
+    try:
+        _r = tk.Tk()
+        _r.withdraw()
+        messagebox.showerror("Shadowing Studio", "Программа не смогла запуститься.\n"
+                             "Подробности сохранены в файле error.log рядом с программой.\n\n"
+                             + details.strip().splitlines()[-1][:300])
+    except Exception:
+        pass
+
+
+try:
+    import make_shadowing_mp3 as core
+    import shadow_player as sp
+    import text_prep as tp
+except Exception:
+    fatal(traceback.format_exc())
+    sys.exit(1)
+
+SUPPORTED_EXT = (".ss",)
+APP_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "ShadowingStudio"
+FFMPEG_DIR = APP_DIR / "ffmpeg"
+PREVIEW_DIR = APP_DIR / "previews"
+SETTINGS_FILE = BASE / "settings.json"
+ELEVEN_KEY_FILE = APP_DIR / "elevenlabs.key"
+
+VOICES = [
+    "en-GB-RyanNeural", "en-GB-SoniaNeural", "en-GB-ThomasNeural",
+    "en-US-GuyNeural", "en-US-JennyNeural", "en-US-AriaNeural",
+    "en-AU-WilliamNeural", "en-AU-NatashaNeural",
+]
+ELEVEN_FALLBACK = dict(core.ELEVEN_VOICES)
+ENGINES = {"Edge TTS": "edge", "ElevenLabs": "eleven"}
+DEFAULTS = {
+    "theme": "dark", "engine": "Edge TTS", "voice": VOICES[0],
+    "eleven_voice": next(iter(ELEVEN_FALLBACK)),
+    "eleven_voices_cache": {},
+    "eleven_previews": {},
+    "rate": 0, "repeats": 3, "pause": 20,
+    "out": str(BASE / "output"), "open_after": True, "overwrite": False,
+    "player_font": 30, "player_speed": 1.0, "player_show_wipa": False,
+    "fav_voices": [],
+    "hidden_input_files": [],
+}
+
+FFMPEG_URLS = [
+    "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+    "https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-full_build.zip",
+]
+PIP_PACKAGES = {"edge_tts": "edge-tts", "tkinterdnd2": "tkinterdnd2",
+                "sounddevice": "sounddevice", "elevenlabs": "elevenlabs",
+                "wiktionary_ipa": "wiktionary-ipa"}
+LABELS = {"edge_tts": "edge-tts (озвучка Edge)", "tkinterdnd2": "tkinterdnd2 (перетаскивание файлов)",
+          "sounddevice": "sounddevice (воспроизведение в плеере)",
+          "elevenlabs": "elevenlabs (озвучка ElevenLabs)",
+          "wiktionary_ipa": "wiktionary-ipa (транскрипции)",
+          "ffmpeg": "ffmpeg (склейка звука)"}
+
+EDGE_PREVIEW_TEXT = "Hello, this is how I sound."
+
+
+class Cancelled(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------
+# Настройки
+# --------------------------------------------------------------------------
+LEGACY_SETTINGS = ("min_words", "max_words", "resplit", "save_chunks")
+
+
+def load_settings():
+    data = dict(DEFAULTS)
+    try:
+        data.update(json.loads(SETTINGS_FILE.read_text(encoding="utf-8")))
+    except Exception:
+        pass
+    for key in LEGACY_SETTINGS:
+        data.pop(key, None)  # удаляем ключи старых версий
+    return data
+
+
+def save_settings(data):
+    try:
+        SETTINGS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def load_eleven_key():
+    try:
+        if ELEVEN_KEY_FILE.exists():
+            return ELEVEN_KEY_FILE.read_text(encoding="utf-8").strip()
+    except Exception:
+        pass
+    return os.environ.get("ELEVENLABS_API_KEY", "").strip()
+
+
+def save_eleven_key(key):
+    try:
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        ELEVEN_KEY_FILE.write_text((key or "").strip(), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def fetch_british_voices(api_key):
+    req = urllib.request.Request(
+        "https://api.elevenlabs.io/v1/voices",
+        headers={"xi-api-key": api_key, "Accept": "application/json",
+                 "User-Agent": "ShadowingStudio"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        data = json.loads(r.read().decode("utf-8", "replace"))
+    out, previews = {}, {}
+    for v in data.get("voices", []):
+        vid = v.get("voice_id")
+        name = v.get("name") or vid
+        if not vid:
+            continue
+        labels = v.get("labels") or {}
+        accent = str(labels.get("accent") or "").lower()
+        lang = str(labels.get("language") or labels.get("locale") or "").lower()
+        desc = str(v.get("description") or "").lower()
+        is_brit = any(k in accent for k in ("british", "english", "rp", "london", "cockney",
+                                             "scottish", "welsh", "irish", "received"))
+        is_brit = is_brit or lang in ("en-gb", "en_gb", "british") or "british" in desc
+        if is_brit:
+            key = name if name not in out else f"{name} ({vid[:4]})"
+            out[key] = vid
+            url = v.get("preview_url") or ""
+            if url:
+                previews[key] = url
+    return out, previews
+
+
+def edge_preview_path(voice):
+    PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+    safe = re.sub(r"[^\w\-]+", "_", voice)
+    return PREVIEW_DIR / f"edge_{safe}.mp3"
+
+
+def ensure_edge_previews(voices, log=None):
+    out = {}
+    missing = []
+    for v in voices:
+        p = edge_preview_path(v)
+        if p.exists() and p.stat().st_size > 0:
+            out[v] = p
+        else:
+            missing.append(v)
+    if not missing:
+        return out
+    try:
+        import edge_tts  # noqa: F401
+    except Exception:
+        if log:
+            log("ℹ Превью Edge недоступны: не установлен edge-tts.")
+        return out
+
+    async def gen():
+        import edge_tts
+        for v in missing:
+            try:
+                p = edge_preview_path(v)
+                await edge_tts.Communicate(EDGE_PREVIEW_TEXT, v).save(str(p))
+                if p.exists() and p.stat().st_size > 0:
+                    out[v] = p
+                    if log:
+                        log(f"✔ превью Edge: {v}")
+            except Exception as e:
+                if log:
+                    log(f"⚠ не удалось сделать превью Edge «{v}»: {e}")
+
+    try:
+        asyncio.run(gen())
+    except Exception as e:
+        if log:
+            log(f"⚠ превью Edge: {e}")
+    return out
+
+
+def generate_wiktionary_ipa(text):
+    import wiktionary_ipa as wipa
+    words = set(re.findall(r"[a-zA-Z']+", text.lower()))
+    if not words:
+        return text
+    
+    # Пакетный запрос до 50 слов
+    words = list(words)
+    results = {}
+    for i in range(0, len(words), 50):
+        batch = words[i:i+50]
+        try:
+            res = wipa.batch_lookup(batch)
+            results.update(res)
+        except Exception:
+            pass
+
+    tokens = re.findall(r"[\w']+|[.,!?;:-]", text.lower())
+    ipa_parts = []
+    for tok in tokens:
+        if re.match(r"[\w']+", tok):
+            ipa = results.get(tok)
+            if ipa:
+                if isinstance(ipa, list):
+                    ipa = " · ".join([i.strip("/") for i in ipa[:2]])  # Берем первые 2 варианта
+                else:
+                    ipa = ipa.strip("/")
+                ipa_parts.append(ipa)
+            else:
+                ipa_parts.append(tok)
+        else:
+            ipa_parts.append(tok)
+    # Одна пара слэшей на всю фразу, без слэшей вокруг отдельных слов
+    phrase = re.sub(r"\s+", " ", " ".join(ipa_parts)).strip()
+    return f"/{phrase}/" if phrase else text
+
+
+# --------------------------------------------------------------------------
+# Автоустановка недостающих компонентов
+# --------------------------------------------------------------------------
+def python_exe():
+    exe = Path(sys.executable)
+    if exe.name.lower() == "pythonw.exe":
+        cand = exe.with_name("python.exe")
+        if cand.exists():
+            return str(cand)
+    return str(exe)
+
+
+def have_module(name):
+    try:
+        return importlib.util.find_spec(name) is not None
+    except Exception:
+        return False
+
+
+def find_ffmpeg():
+    if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+        return True
+    for root in (BASE / "ffmpeg", FFMPEG_DIR):
+        if root.is_dir():
+            for exe in root.rglob("ffmpeg.exe"):
+                if (exe.parent / "ffprobe.exe").exists():
+                    os.environ["PATH"] = str(exe.parent) + os.pathsep + os.environ.get("PATH", "")
+                    return True
+    return False
+
+
+def missing_items():
+    items = [m for m in PIP_PACKAGES if not have_module(m)]
+    if not find_ffmpeg():
+        items.append("ffmpeg")
+    return items
+
+
+def extract_ffmpeg_zip(zpath, dest):
+    bindir = Path(dest) / "bin"
+    bindir.mkdir(parents=True, exist_ok=True)
+    found = set()
+    with zipfile.ZipFile(zpath) as z:
+        for name in z.namelist():
+            low = name.lower().replace("\\", "/")
+            for exe in ("ffmpeg.exe", "ffprobe.exe"):
+                if low.endswith("/bin/" + exe):
+                    with z.open(name) as src, open(bindir / exe, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                    found.add(exe)
+    if found != {"ffmpeg.exe", "ffprobe.exe"}:
+        raise RuntimeError("в архиве нет ffmpeg.exe / ffprobe.exe")
+    return bindir
+
+
+def download_ffmpeg(report):
+    if os.name != "nt":
+        raise RuntimeError("ffmpeg не найден. Установите его: sudo apt install ffmpeg (Linux) "
+                           "или brew install ffmpeg (Mac).")
+    FFMPEG_DIR.mkdir(parents=True, exist_ok=True)
+    zpath = FFMPEG_DIR / "download.zip"
+    last = None
+    for url in FFMPEG_URLS:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 ShadowingStudio"})
+            with urllib.request.urlopen(req, timeout=60) as r, open(zpath, "wb") as f:
+                total = int(r.headers.get("Content-Length") or 0)
+                got = 0
+                while True:
+                    buf = r.read(1 << 16)
+                    if not buf:
+                        break
+                    f.write(buf)
+                    got += len(buf)
+                    if total:
+                        report(f"Скачиваю ffmpeg… {min(100, got * 100 // total)}%", min(1.0, got / total))
+            report("Распаковываю ffmpeg…", None)
+            extract_ffmpeg_zip(zpath, FFMPEG_DIR)
+            zpath.unlink(missing_ok=True)
+            if not find_ffmpeg():
+                raise RuntimeError("после распаковки ffmpeg не найден")
+            return
+        except Exception as e:
+            last = e
+            try:
+                zpath.unlink(missing_ok=True)
+            except Exception:
+                pass
+    raise RuntimeError(f"не удалось скачать ffmpeg ({last}). Проверьте интернет или установите ffmpeg вручную.")
+
+
+def pip_install(module, report):
+    pkg = PIP_PACKAGES[module]
+    report(f"Устанавливаю {pkg}…", None)
+    r = subprocess.run(
+        [python_exe(), "-m", "pip", "install", "--disable-pip-version-check", pkg],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    if r.returncode != 0:
+        tail = (r.stderr or r.stdout or "").strip().splitlines()
+        raise RuntimeError(tail[-1] if tail else "ошибка pip")
+    importlib.invalidate_caches()
+    if not have_module(module):
+        try:
+            us = site.getusersitepackages()
+            if us not in sys.path:
+                sys.path.append(us)
+            importlib.invalidate_caches()
+        except Exception:
+            pass
+    if not have_module(module):
+        raise RuntimeError("пакет установлен, но не виден — перезапустите программу")
+
+
+def install_item(item, report):
+    if item == "ffmpeg":
+        download_ffmpeg(report)
+    else:
+        pip_install(item, report)
+
+
+def prepare():
+    miss = missing_items()
+    if not miss:
+        return []
+
+    win = tk.Tk()
+    win.title("Shadowing Studio")
+    win.configure(bg="#1b1b1b")
+    win.geometry("480x170")
+    win.resizable(False, False)
+    tk.Label(win, text="Первый запуск: готовлю компоненты", bg="#1b1b1b", fg="#e8e8e8",
+             font=("Segoe UI Semibold", 12)).pack(anchor="w", padx=22, pady=(20, 2))
+    tk.Label(win, text="Это нужно сделать один раз. Нужен интернет.", bg="#1b1b1b", fg="#9d9d9d",
+             font=("Segoe UI", 9)).pack(anchor="w", padx=22)
+    status = tk.StringVar(value="Проверяю…")
+    tk.Label(win, textvariable=status, bg="#1b1b1b", fg="#e8e8e8", font=("Segoe UI", 10)).pack(
+        anchor="w", padx=22, pady=(16, 6))
+    bar = ttk.Progressbar(win, mode="indeterminate", length=436)
+    bar.pack(padx=22)
+    bar.start(12)
+
+    q = queue.Queue()
+    problems = []
+
+    def worker():
+        for item in miss:
+            try:
+                install_item(item, lambda t, f=None: q.put(("p", t, f)))
+            except Exception as e:
+                q.put(("e", f"{LABELS[item]}: {e}"))
+        q.put(("end",))
+
+    def poll():
+        try:
+            while True:
+                m = q.get_nowait()
+                if m[0] == "p":
+                    status.set(m[1])
+                    if m[2] is None:
+                        if str(bar.cget("mode")) != "indeterminate":
+                            bar.configure(mode="indeterminate")
+                            bar.start(12)
+                    else:
+                        bar.stop()
+                        bar.configure(mode="determinate", maximum=100)
+                        bar["value"] = m[2] * 100
+                elif m[0] == "e":
+                    problems.append(m[1])
+                elif m[0] == "end":
+                    win.destroy()
+                    return
+        except queue.Empty:
+            pass
+        win.after(100, poll)
+
+    threading.Thread(target=worker, daemon=True).start()
+    poll()
+    win.mainloop()
+    return problems
+
+
+# --------------------------------------------------------------------------
+# Ядро (без интерфейса)
+# --------------------------------------------------------------------------
+def prepare_job(path):
+    chunks, extras, tts_hints = tp.load_ss(path)
+    return chunks, extras, tts_hints
+
+
+def build_file(chunks, extras, tts_hints, out, cfg, step, cancel):
+    if not chunks:
+        raise ValueError("нет отрывков для озвучки")
+    n = len(chunks)
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+
+        async def synth():
+            if not cfg.dry and cfg.engine == "edge":
+                import edge_tts
+            wavs = []
+            for i, text in enumerate(chunks, 1):
+                if cancel.is_set():
+                    raise Cancelled()
+                seg_id = str(i).zfill(2)
+                tts_text = tts_hints.get(seg_id, text) if tts_hints else text
+                wav = tmp / f"c{i:02d}.wav"
+                if cfg.dry:
+                    core.tone_wav(wav, tts_text)
+                elif cfg.engine == "edge":
+                    mp3 = tmp / f"c{i:02d}.mp3"
+                    await edge_tts.Communicate(tts_text, cfg.voice, rate=f"{cfg.rate:+d}%").save(str(mp3))
+                    core.to_wav(mp3, wav)
+                elif cfg.engine == "eleven":
+                    mp3 = tmp / f"c{i:02d}.mp3"
+                    core.synth_elevenlabs(tts_text, cfg.eleven_voice_id, cfg.eleven_key, mp3,
+                                          speed=1.0 + cfg.rate / 100.0)
+                    core.to_wav(mp3, wav)
+                else:
+                    raise ValueError(f"неизвестный движок: {cfg.engine}")
+                wavs.append(wav)
+                step(f"Озвучка {i}/{n}: {text[:45]}")
+            return wavs
+
+        wavs = asyncio.run(synth())
+        if cancel.is_set():
+            raise Cancelled()
+        entries, expected = [], 0.0
+        timeline = []
+        for i, w in enumerate(wavs, 1):
+            d = core.duration(w)
+            sil = tmp / f"s{i:02d}.wav"
+            pause_d = d * (1 + cfg.pause / 100)
+            core.silence_wav(sil, pause_d)
+            for rep in range(cfg.repeats):
+                entries += [w, sil]
+                timeline.append({"i": i - 1, "rep": rep + 1, "t0": round(expected, 3),
+                                 "t1": round(expected + d, 3), "t2": round(expected + d + pause_d, 3)})
+                expected += d + pause_d
+        lst = tmp / "list.txt"
+        lst.write_text("".join(f"file '{p.as_posix()}'\n" for p in entries), encoding="utf-8")
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        core.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(lst),
+                  "-c:a", "libmp3lame", "-b:a", "96k", str(out)])
+    real = core.duration(out)
+    try:
+        tl = {"version": 1, "engine": cfg.engine,
+              "voice": cfg.voice if cfg.engine == "edge" else cfg.eleven_voice_id,
+              "repeats": cfg.repeats, "pause": cfg.pause,
+              "duration": real, "texts": list(chunks), 
+              "ipa": extras.get("ipa", {}),
+              "wiktionary_ipa": extras.get("wiktionary_ipa", {}),
+              "translation": extras.get("translation", {}),
+              "notes": extras.get("notes", {}),
+              "entries": timeline}
+        sp.timeline_path(out).write_text(json.dumps(tl, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+    step("Склейка завершена")
+    return real, expected
+
+
+def friendly_error(e):
+    s = str(e)
+    low = s.lower()
+    if isinstance(e, FileNotFoundError) or ("ffmpeg" in low and "no such file" in low):
+        return "Не найден ffmpeg. Перезапустите программу — она попробует скачать его заново."
+    if isinstance(e, ModuleNotFoundError) and "edge_tts" in s:
+        return "Не установлена библиотека edge-tts. Перезапустите программу при включённом интернете."
+    if isinstance(e, ModuleNotFoundError) and "elevenlabs" in s:
+        return "Не установлена библиотека elevenlabs. Перезапустите программу при включённом интернете."
+    if "elevenlabs" in low and ("401" in low or "unauthorized" in low or "invalid api key" in low):
+        return "ElevenLabs отклонил API-ключ. Проверьте ключ в настройках (кнопка «Ключ…»)."
+    if "elevenlabs" in low and ("quota" in low or "limit" in low or "429" in low):
+        return "Закончился лимит ElevenLabs (бесплатный тариф — 10 000 кредитов в месяц)."
+    if any(k in low for k in ("connect", "getaddrinfo", "ssl", "timeout", "websocket", "403", "network")):
+        return "Нет связи с сервером озвучки. Проверьте интернет, VPN и антивирус."
+    return s
+
+
+def reveal(path):
+    p = Path(path)
+    if os.name == "nt":
+        subprocess.Popen(f'explorer /select,"{p}"')
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", str(p)])
+    else:
+        subprocess.Popen(["xdg-open", str(p.parent)])
+
+
+# --------------------------------------------------------------------------
+# Превью
+# --------------------------------------------------------------------------
+class PreviewPlayer:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._current_key = None
+        self._stream = None
+        self._pcm = b""
+        self._pos = 0
+        self._playing = False
+        self._sr = 44100
+        self._channels = 1
+
+    def _cache_path(self, url):
+        h = hashlib.sha1(url.encode("utf-8")).hexdigest()[:20]
+        PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+        return PREVIEW_DIR / f"{h}.mp3"
+
+    def _download(self, url):
+        path = self._cache_path(url)
+        if path.exists() and path.stat().st_size > 0:
+            return path
+        req = urllib.request.Request(url, headers={"User-Agent": "ShadowingStudio"})
+        with urllib.request.urlopen(req, timeout=30) as r, open(path, "wb") as f:
+            shutil.copyfileobj(r, f)
+        if not path.exists() or path.stat().st_size == 0:
+            raise RuntimeError("превью пустое")
+        return path
+
+    def _decode(self, path, sr):
+        r = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", str(path),
+             "-ac", "1", "-ar", str(sr), "-f", "s16le", "-"],
+            capture_output=True, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        if r.returncode != 0 or not r.stdout:
+            raise RuntimeError("ffmpeg не смог прочитать превью: " +
+                               r.stderr.decode("utf-8", "replace")[-200:])
+        return r.stdout[: len(r.stdout) // 2 * 2]
+
+    def _pick_device_sr(self):
+        import sounddevice as sd
+        try:
+            dev = sd.query_devices(sd.default.device[1], "output")
+            sr = int(dev.get("default_samplerate") or 44100)
+            if sr <= 0:
+                sr = 44100
+            return sr
+        except Exception:
+            return 44100
+
+    def stop(self):
+        with self._lock:
+            self._playing = False
+            self._current_key = None
+            self._pcm = b""
+            self._pos = 0
+        try:
+            if self._stream is not None:
+                self._stream.stop()
+                self._stream.close()
+        except Exception:
+            pass
+        self._stream = None
+
+    def is_playing(self, key):
+        with self._lock:
+            return self._playing and self._current_key == key
+
+    def _start_stream(self, pcm, key, sr):
+        import sounddevice as sd
+        with self._lock:
+            self._pcm = pcm
+            self._pos = 0
+            self._current_key = key
+            self._playing = True
+            self._sr = sr
+        stream = sd.RawOutputStream(samplerate=sr, channels=1, dtype="int16",
+                                    blocksize=0, latency="high", callback=self._cb)
+        self._stream = stream
+        stream.start()
+
+    def play_file(self, key, path):
+        if self.is_playing(key):
+            self.stop()
+            return
+        self.stop()
+        sr = self._pick_device_sr()
+        pcm = self._decode(path, sr)
+        self._start_stream(pcm, key, sr)
+
+    def play_url(self, key, url):
+        if self.is_playing(key):
+            self.stop()
+            return
+        self.stop()
+        sr = self._pick_device_sr()
+        try:
+            path = self._download(url)
+            pcm = self._decode(path, sr)
+        except Exception:
+            try:
+                self._cache_path(url).unlink(missing_ok=True)
+            except Exception:
+                pass
+            raise
+        self._start_stream(pcm, key, sr)
+
+    def _cb(self, outdata, frames, _time, _status):
+        with self._lock:
+            if not self._playing:
+                outdata[:] = bytes(frames * 2)
+                return
+            a = self._pos * 2
+            chunk = self._pcm[a:a + frames * 2]
+            self._pos += len(chunk) // 2
+            if self._pos * 2 >= len(self._pcm):
+                self._playing = False
+        if len(chunk) < frames * 2:
+            chunk += bytes(frames * 2 - len(chunk))
+        outdata[:] = chunk
+
+
+# --------------------------------------------------------------------------
+# Проигрывание отрезка готового mp3 (предпрослушивание в редакторе)
+# --------------------------------------------------------------------------
+class SegmentPlayer:
+    """Декодирует mp3 один раз и играет заданный отрезок [t0, t1]."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._pcm = b""
+        self._sr = 44100
+        self._pos = 0
+        self._end = 0
+        self._playing = False
+        self._stream = None
+        self._stream_sr = None
+        self._src = None
+
+    @staticmethod
+    def _pick_sr():
+        try:
+            import sounddevice as sd
+            dev = sd.query_devices(sd.default.device[1], "output")
+            sr = int(dev.get("default_samplerate") or 44100)
+            return sr if sr > 0 else 44100
+        except Exception:
+            return 44100
+
+    @staticmethod
+    def _decode(path, sr):
+        r = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-ar", str(sr),
+             "-f", "s16le", "-"],
+            capture_output=True, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        if r.returncode != 0 or not r.stdout:
+            raise RuntimeError("ffmpeg не смог прочитать звук")
+        return r.stdout[: len(r.stdout) // 2 * 2]
+
+    @staticmethod
+    def _key(path):
+        p = Path(path)
+        return (str(p), p.stat().st_mtime)
+
+    def loaded(self, path):
+        try:
+            key = self._key(path)
+        except OSError:
+            return False
+        with self._lock:
+            return self._src == key and bool(self._pcm)
+
+    def ensure_loaded(self, path):
+        """Декодирует файл в память (можно вызывать из фонового потока)."""
+        key = self._key(path)
+        with self._lock:
+            if self._src == key and self._pcm:
+                return True
+        sr = self._pick_sr()
+        pcm = self._decode(path, sr)
+        with self._lock:
+            self._pcm, self._sr, self._src = pcm, sr, key
+            self._pos = self._end = 0
+            self._playing = False
+        return True
+
+    def play(self, t0, t1):
+        with self._lock:
+            if not self._pcm:
+                return False
+            total = len(self._pcm) // 2
+            start = max(0, int(float(t0) * self._sr))
+            end = min(total, int(float(t1) * self._sr))
+            if end <= start:
+                return False
+            self._pos, self._end, self._playing = start, end, True
+            sr = self._sr
+        if self._stream is not None and self._stream_sr != sr:
+            self._close_stream()
+        if self._stream is None:
+            import sounddevice as sd
+            self._stream = sd.RawOutputStream(samplerate=sr, channels=1, dtype="int16",
+                                              blocksize=1024, callback=self._cb)
+            self._stream_sr = sr
+            self._stream.start()
+        return True
+
+    def _cb(self, outdata, frames, _time, _status):
+        try:
+            with self._lock:
+                if not self._playing:
+                    outdata[:] = bytes(frames * 2)
+                    return
+                n = min(frames, self._end - self._pos)
+                if n <= 0:
+                    self._playing = False
+                    outdata[:] = bytes(frames * 2)
+                    return
+                a = self._pos * 2
+                chunk = self._pcm[a:a + n * 2]
+                self._pos += len(chunk) // 2
+                if self._pos >= self._end:
+                    self._playing = False
+            if len(chunk) < frames * 2:
+                chunk += bytes(frames * 2 - len(chunk))
+            outdata[:] = chunk
+        except Exception:
+            outdata[:] = bytes(frames * 2)
+
+    @property
+    def playing(self):
+        with self._lock:
+            return self._playing
+
+    def stop(self):
+        with self._lock:
+            self._playing = False
+
+    def _close_stream(self):
+        try:
+            if self._stream is not None:
+                self._stream.stop()
+                self._stream.close()
+        except Exception:
+            pass
+        self._stream = None
+        self._stream_sr = None
+
+    def close(self):
+        self.stop()
+        self._close_stream()
+
+
+# --------------------------------------------------------------------------
+# Цветовые темы
+# --------------------------------------------------------------------------
+THEMES = {
+    "dark": dict(
+        app="#1b1b1b", panel="#262626", input="#1e1e1e", border="#3d3d3d", border2="#5a5a5a",
+        text="#e8e8e8", muted="#9d9d9d", accent="#1473e6", accent_h="#2b86f0", accent_d="#0f5fc2",
+        accent_dis="#2a3a52", sel="#34445e", btn="#3a3a3a", btn_h="#4a4a4a", btn_d="#2f2f2f",
+        trough="#3a3a3a", logbg="#1e1e1e", white="#ffffff"),
+    "light": dict(
+        app="#e9e9e9", panel="#f7f7f7", input="#ffffff", border="#cfcfcf", border2="#a0a0a0",
+        text="#2b2b2b", muted="#6e6e6e", accent="#1473e6", accent_h="#2b86f0", accent_d="#0f5fc2",
+        accent_dis="#a8c9f3", sel="#cfe3fb", btn="#e1e1e1", btn_h="#d3d3d3", btn_d="#c6c6c6",
+        trough="#d4d4d4", logbg="#ffffff", white="#ffffff"),
+}
+
+
+# --------------------------------------------------------------------------
+# Кастомные элементы интерфейса
+# --------------------------------------------------------------------------
+class CheckButton(tk.Frame):
+    _all = []
+
+    def __init__(self, master, text, variable, pal_getter, bg_key="panel"):
+        pal = pal_getter()
+        super().__init__(master, bg=pal[bg_key], bd=0)
+        self.var = variable
+        self._pal_getter = pal_getter
+        self._bg_key = bg_key
+        self._sz = 18
+        self.cv = tk.Canvas(self, width=self._sz, height=self._sz, highlightthickness=0, bd=0,
+                            bg=pal[bg_key], cursor="hand2")
+        self.cv.pack(side="left")
+        self.lbl = tk.Label(self, text=text, bg=pal[bg_key], fg=pal["text"],
+                            font=("Segoe UI", 10), cursor="hand2")
+        self.lbl.pack(side="left", padx=(8, 0))
+        self.cv.bind("<Button-1>", self._toggle)
+        self.lbl.bind("<Button-1>", self._toggle)
+        self.var.trace_add("write", self._on_var_change)
+        self._draw()
+        CheckButton._all.append(self)
+
+    def _on_var_change(self, *_):
+        try:
+            if self.winfo_exists():
+                self._draw()
+        except tk.TclError:
+            pass
+
+    def _toggle(self, _e=None):
+        self.var.set(not self.var.get())
+
+    def _draw(self):
+        try:
+            p = self._pal_getter()
+            s = self._sz
+            self.cv.delete("all")
+            checked = bool(self.var.get())
+            if checked:
+                self.cv.create_rectangle(1, 1, s - 1, s - 1, fill=p["accent"], outline=p["accent"], width=1)
+                self.cv.create_line(4, s // 2, s // 2 - 1, s - 5, s - 4, 4,
+                                    fill="white", width=2, capstyle="round", joinstyle="round")
+            else:
+                self.cv.create_rectangle(1, 1, s - 1, s - 1, fill=p["input"], outline=p["border2"], width=1)
+        except tk.TclError:
+            pass
+
+    def apply_palette(self):
+        p = self._pal_getter()
+        bg = p[self._bg_key]
+        self.configure(bg=bg)
+        self.cv.configure(bg=bg)
+        self.lbl.configure(bg=bg, fg=p["text"])
+        self._draw()
+
+    def destroy(self):
+        if self in CheckButton._all:
+            CheckButton._all.remove(self)
+        super().destroy()
+
+
+class ThemeButton(tk.Canvas):
+    def __init__(self, master, get_theme, on_click, get_pal, size=38):
+        super().__init__(master, width=size, height=size, highlightthickness=0, bd=0, cursor="hand2")
+        self._get_theme = get_theme
+        self._on_click = on_click
+        self._get_pal = get_pal
+        self._sz = size
+        self._hover = False
+        self.bind("<Button-1>", lambda e: self._on_click())
+        self.bind("<Enter>", self._enter)
+        self.bind("<Leave>", self._leave)
+        self._draw()
+
+    def _enter(self, _e):
+        self._hover = True
+        self._draw()
+
+    def _leave(self, _e):
+        self._hover = False
+        self._draw()
+
+    def _draw(self):
+        import math
+        try:
+            p = self._get_pal()
+            theme = self._get_theme()
+            self.configure(bg=p["app"])
+            self.delete("all")
+            cx, cy = self._sz / 2, self._sz / 2
+            color = p["accent_h"] if self._hover else p["text"]
+            if theme == "dark":
+                r = 5
+                self.create_oval(cx - r, cy - r, cx + r, cy + r, fill=color, outline="")
+                for a in range(0, 360, 45):
+                    rad = math.radians(a)
+                    x1 = cx + math.cos(rad) * 8
+                    y1 = cy + math.sin(rad) * 8
+                    x2 = cx + math.cos(rad) * 12
+                    y2 = cy + math.sin(rad) * 12
+                    self.create_line(x1, y1, x2, y2, fill=color, width=2, capstyle="round")
+            else:
+                self.create_oval(cx - 8, cy - 9, cx + 8, cy + 7, fill=color, outline="")
+                self.create_oval(cx + 0, cy - 11, cx + 16, cy + 5, fill=p["app"], outline=p["app"])
+        except tk.TclError:
+            pass
+
+
+# --------------------------------------------------------------------------
+# Выпадающий список голосов: ▶ + имя + ★
+# --------------------------------------------------------------------------
+class VoicePicker(tk.Frame):
+    def __init__(self, master, voices, var, get_favs, set_fav, get_pal,
+                 on_change=None, on_preview=None, get_preview=None, bg_key="panel"):
+        pal = get_pal()
+        super().__init__(master, bg=pal[bg_key], bd=0)
+        self.voices = list(voices)
+        self.var = var
+        self.get_favs = get_favs
+        self.set_fav = set_fav
+        self.get_pal = get_pal
+        self.on_change = on_change
+        self.on_preview = on_preview
+        self.get_preview = get_preview
+        self.bg_key = bg_key
+        self._popup = None
+        self._popup_cv = None
+        self._row_h = 30
+        self._outside_binding = None
+
+        self._field = tk.Canvas(self, height=30, highlightthickness=1, bd=0, cursor="hand2")
+        self._field.pack(fill="x", expand=True)
+        self._field.bind("<Button-1>", lambda e: self._toggle())
+        self._field.bind("<Configure>", lambda e: self._draw_field())
+
+        self._trace = self.var.trace_add("write", lambda *_: self._draw_field())
+        self.apply_palette()
+
+    def set_voices(self, voices):
+        self.voices = list(voices)
+        if self.var.get() not in self.voices and self.voices:
+            self.var.set(self.voices[0])
+        self._draw_field()
+        if self._popup is not None and self._popup.winfo_exists():
+            self._rebuild_popup()
+
+    def apply_palette(self):
+        p = self.get_pal()
+        self.configure(bg=p[self.bg_key])
+        self._field.configure(bg=p["input"], highlightbackground=p["border"], highlightcolor=p["border"])
+        self._draw_field()
+        if self._popup is not None and self._popup.winfo_exists():
+            self._rebuild_popup()
+
+    def redraw_rows(self):
+        self._draw_rows()
+
+    def _draw_field(self):
+        try:
+            p = self.get_pal()
+            self._field.delete("all")
+            w = self._field.winfo_width()
+            h = max(self._field.winfo_height(), 30)
+            self._field.create_text(10, h / 2, text=self.var.get() or "—",
+                                    anchor="w", fill=p["text"], font=("Segoe UI", 10))
+            ax = w - 16
+            ay = h / 2
+            self._field.create_polygon(ax - 5, ay - 2, ax + 5, ay - 2, ax, ay + 4,
+                                       fill=p["muted"], outline="")
+        except tk.TclError:
+            pass
+
+    def _toggle(self):
+        if self._popup is not None and self._popup.winfo_exists():
+            self._close()
+        else:
+            self._open()
+
+    def _open(self):
+        p = self.get_pal()
+        self._popup = tk.Toplevel(self)
+        self._popup.withdraw()
+        self._popup.overrideredirect(True)
+        self._popup.transient(self.winfo_toplevel())
+        self._popup.configure(bg=p["border"])
+        self._build_popup_content()
+
+        self.update_idletasks()
+        x = self._field.winfo_rootx()
+        y = self._field.winfo_rooty() + self._field.winfo_height()
+        w = max(self._field.winfo_width(), 300)
+        h = self._row_h * len(self.voices) + 2
+        self._popup.geometry(f"{w}x{h}+{x}+{y}")
+        self._popup.deiconify()
+        self._popup.lift()
+
+        self._popup.bind("<Escape>", lambda e: self._close())
+        self._popup.focus_force()
+        self._bind_outside()
+
+    def _bind_outside(self):
+        top = self.winfo_toplevel()
+        def outside(event):
+            if self._popup is None or not self._popup.winfo_exists():
+                return
+            w = event.widget
+            try:
+                if w.winfo_toplevel() == self._popup:
+                    return
+            except tk.TclError:
+                pass
+            if w is self._field:
+                return
+            self._close()
+        self._outside_binding = top.bind("<Button-1>", outside, add="+")
+
+    def _close(self):
+        try:
+            top = self.winfo_toplevel()
+            if self._outside_binding:
+                top.unbind("<Button-1>", self._outside_binding)
+                self._outside_binding = None
+        except tk.TclError:
+            pass
+        if self._popup is not None:
+            try:
+                self._popup.destroy()
+            except tk.TclError:
+                pass
+            self._popup = None
+            self._popup_cv = None
+
+    def _rebuild_popup(self):
+        if self._popup is None or not self._popup.winfo_exists():
+            return
+        for w in self._popup.winfo_children():
+            w.destroy()
+        self._build_popup_content()
+
+    def _build_popup_content(self):
+        p = self.get_pal()
+        cv = tk.Canvas(self._popup, bg=p["input"], highlightthickness=0, bd=0, cursor="hand2")
+        cv.pack(fill="both", expand=True, padx=1, pady=1)
+        cv.bind("<Configure>", lambda e: self._draw_rows())
+        self._popup_cv = cv
+
+    def _draw_rows(self):
+        cv = self._popup_cv
+        if cv is None:
+            return
+        try:
+            p = self.get_pal()
+            favs = self.get_favs()
+            cv.delete("all")
+            w = cv.winfo_width()
+            for i, name in enumerate(self.voices):
+                y0 = i * self._row_h
+                y1 = y0 + self._row_h
+                cy = (y0 + y1) / 2
+                current = (name == self.var.get())
+                bg = p["sel"] if current else p["input"]
+                cv.create_rectangle(0, y0, w, y1, fill=bg, outline="")
+
+                preview = self.get_preview(name) if self.get_preview else None
+                px = 14
+                play_color = p["accent_h"] if preview else p["muted"]
+                cv.create_polygon(px - 4, cy - 6, px - 4, cy + 6, px + 6, cy,
+                                  fill=play_color, outline=play_color, tags=(f"play{i}",))
+                cv.create_oval(px - 10, cy - 10, px + 12, cy + 10,
+                               outline=p["border"], width=1, tags=(f"playbg{i}",))
+                if preview and self.on_preview:
+                    cv.tag_bind(f"play{i}", "<Button-1>",
+                                lambda e, n=name, u=preview: self._do_preview(n, u))
+                    cv.tag_bind(f"playbg{i}", "<Button-1>",
+                                lambda e, n=name, u=preview: self._do_preview(n, u))
+
+                cv.create_text(38, cy, text=name, anchor="w",
+                               fill=p["text"], font=("Segoe UI", 10),
+                               tags=("row", f"r{i}"))
+
+                cx = w - 18
+                starred = name in favs
+                color = p["accent"] if starred else p["muted"]
+                pts = self._star_pts(cx, cy, 8, 3.5)
+                if starred:
+                    cv.create_polygon(pts, fill=color, outline=color, width=1,
+                                      joinstyle="round", tags=(f"star{i}",))
+                else:
+                    cv.create_polygon(pts, fill="", outline=color, width=1.4,
+                                      joinstyle="round", tags=(f"star{i}",))
+
+                cv.tag_bind(f"r{i}", "<Button-1>", lambda e, n=name: self._pick(n))
+                cv.tag_bind(f"star{i}", "<Button-1>", lambda e, n=name: self._toggle_fav(n))
+
+            cv.bind("<Button-1>", self._on_canvas_click)
+        except tk.TclError:
+            pass
+
+    def _do_preview(self, name, url_or_path):
+        if self.on_preview:
+            try:
+                self.on_preview(name, url_or_path)
+            except Exception:
+                pass
+        self._draw_rows()
+
+    def _on_canvas_click(self, e):
+        if self._popup_cv is None:
+            return
+        idx = e.y // self._row_h
+        if 0 <= idx < len(self.voices):
+            w = self._popup_cv.winfo_width()
+            if e.x >= w - 36:
+                return
+            if e.x <= 26:
+                return
+            self._pick(self.voices[idx])
+
+    def _pick(self, name):
+        self.var.set(name)
+        if self.on_change:
+            try:
+                self.on_change(name)
+            except Exception:
+                pass
+        self._close()
+
+    def _toggle_fav(self, name):
+        favs = set(self.get_favs())
+        if name in favs:
+            favs.discard(name)
+        else:
+            favs.add(name)
+        self.set_fav(favs)
+        self._draw_rows()
+
+    @staticmethod
+    def _star_pts(cx, cy, r_out, r_in):
+        import math
+        pts = []
+        for i in range(10):
+            r = r_out if i % 2 == 0 else r_in
+            a = math.radians(-90 + i * 36)
+            pts.extend([cx + math.cos(a) * r, cy + math.sin(a) * r])
+        return pts
+
+
+# --------------------------------------------------------------------------
+# Интерфейс
+# --------------------------------------------------------------------------
+def run_gui(problems, dnd):
+    try:
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+
+    settings = load_settings()
+    if settings.get("theme") not in THEMES:
+        settings["theme"] = "dark"
+    if settings.get("engine") not in ENGINES:
+        settings["engine"] = "Edge TTS"
+
+    hidden_input = set(settings.get("hidden_input_files") or [])
+
+    eleven_key = load_eleven_key()
+    eleven_cache = dict(settings.get("eleven_voices_cache") or {})
+    eleven_previews = dict(settings.get("eleven_previews") or {})
+    eleven_map = dict(eleven_cache) if eleven_cache else dict(ELEVEN_FALLBACK)
+
+    edge_previews = {}
+    for v in VOICES:
+        p = edge_preview_path(v)
+        if p.exists() and p.stat().st_size > 0:
+            edge_previews[v] = p
+
+    preview_player = PreviewPlayer()
+
+    TkinterDnD, DND_FILES = dnd if dnd else (None, None)
+    root = TkinterDnD.Tk() if TkinterDnD else tk.Tk()
+    root.title("Shadowing Studio")
+    root.geometry(f"1040x{max(640, min(860, root.winfo_screenheight() - 90))}")
+    root.minsize(920, 620)
+
+    def ctrl_keys(e):
+        if e.keysym.lower() in ("v", "c", "x", "a"):
+            return None
+        action = {86: "<<Paste>>", 67: "<<Copy>>", 88: "<<Cut>>", 65: "<<SelectAll>>"}.get(e.keycode)
+        if action:
+            try:
+                e.widget.event_generate(action)
+            except tk.TclError:
+                pass
+            return "break"
+        return None
+
+    root.bind_all("<Control-KeyPress>", ctrl_keys)
+
+    state = {"theme": settings["theme"]}
+    themed = []
+
+    def P():
+        return THEMES[state["theme"]]
+
+    def reg(w, **m):
+        themed.append((w, m))
+        return w
+
+    F_UI = ("Segoe UI", 10)
+    F_SMALL = ("Segoe UI", 9)
+
+    def label(parent, text="", bg="panel", fg="text", font=F_UI, **kw):
+        return reg(tk.Label(parent, text=text, font=font, anchor="w", bd=0, **kw), bg=bg, fg=fg)
+
+    def frame(parent, bg="panel", **kw):
+        return reg(tk.Frame(parent, bd=0, **kw), bg=bg)
+
+    def panel(parent, title):
+        outer = reg(tk.Frame(parent, bd=0, highlightthickness=1), bg="panel",
+                    highlightbackground="border", highlightcolor="border")
+        label(outer, title.upper(), fg="muted", font=("Segoe UI Semibold", 8)).pack(
+            anchor="w", padx=16, pady=(12, 8))
+        body = frame(outer)
+        body.pack(fill="both", expand=True, padx=16, pady=(0, 16))
+        return outer, body
+
+    st = ttk.Style(root)
+    st.theme_use("clam")
+
+    def style_ttk():
+        p = P()
+        st.configure(".", font=F_UI)
+        st.configure("TButton", background=p["btn"], foreground=p["text"], bordercolor=p["btn"],
+                     lightcolor=p["btn"], darkcolor=p["btn"], focuscolor=p["btn"],
+                     padding=(14, 7), relief="flat", borderwidth=0)
+        st.map("TButton", background=[("disabled", p["panel"]), ("pressed", p["btn_d"]), ("active", p["btn_h"])],
+               foreground=[("disabled", p["muted"])])
+        st.configure("Accent.TButton", background=p["accent"], foreground=p["white"], bordercolor=p["accent"],
+                     lightcolor=p["accent"], darkcolor=p["accent"], focuscolor=p["accent"],
+                     padding=(22, 10), font=("Segoe UI Semibold", 11), relief="flat", borderwidth=0)
+        st.map("Accent.TButton",
+               background=[("disabled", p["accent_dis"]), ("pressed", p["accent_d"]), ("active", p["accent_h"])],
+               foreground=[("disabled", p["muted"])])
+        st.configure("Seg.Toolbutton", background=p["btn"], foreground=p["muted"], bordercolor=p["btn"],
+                     lightcolor=p["btn"], darkcolor=p["btn"], focuscolor=p["btn"],
+                     padding=(14, 5), relief="flat", borderwidth=0)
+        st.map("Seg.Toolbutton",
+               background=[("selected", p["accent"]), ("active", p["btn_h"])],
+               foreground=[("selected", p["white"]), ("active", p["text"])])
+        for name in ("TEntry", "TSpinbox", "TCombobox"):
+            st.configure(name, fieldbackground=p["input"], background=p["btn"], foreground=p["text"],
+                         bordercolor=p["border"], lightcolor=p["input"], darkcolor=p["input"],
+                         arrowcolor=p["text"], insertcolor=p["text"], padding=5,
+                         selectbackground=p["sel"], selectforeground=p["text"])
+        st.map("TCombobox", fieldbackground=[("readonly", p["input"])],
+               bordercolor=[("focus", p["accent"])])
+        st.map("TEntry", bordercolor=[("focus", p["accent"])])
+        st.map("TSpinbox", bordercolor=[("focus", p["accent"])])
+        st.configure("Horizontal.TScale", background=p["accent"], troughcolor=p["trough"],
+                     bordercolor=p["panel"], lightcolor=p["accent"], darkcolor=p["accent"])
+        st.configure("Horizontal.TProgressbar", troughcolor=p["trough"], background=p["accent"],
+                     bordercolor=p["trough"], lightcolor=p["accent"], darkcolor=p["accent"], thickness=6)
+        
+        st.configure("Treeview", background=p["input"], fieldbackground=p["input"], foreground=p["text"], rowheight=28, borderwidth=0)
+        st.configure("Treeview.Heading", background=p["panel"], foreground=p["muted"], borderwidth=0, font=F_SMALL)
+        st.map("Treeview", background=[("selected", p["sel"])], foreground=[("selected", p["text"])])
+
+        root.option_add("*TCombobox*Listbox.background", p["input"])
+        root.option_add("*TCombobox*Listbox.foreground", p["text"])
+        root.option_add("*TCombobox*Listbox.selectBackground", p["accent"])
+        root.option_add("*TCombobox*Listbox.selectForeground", p["white"])
+
+    reg(root, bg="app")
+
+    top = frame(root, bg="app")
+    top.grid(row=0, column=0, sticky="ew", padx=24, pady=(18, 10))
+    logo = reg(tk.Label(top, text="Ss", font=("Segoe UI Black", 13), width=3, bd=0), bg="accent", fg="white")
+    logo.pack(side="left", ipady=4)
+    tt = frame(top, bg="app")
+    tt.pack(side="left", padx=12)
+    label(tt, "Shadowing Studio", bg="app", font=("Segoe UI Semibold", 16)).pack(anchor="w")
+
+    def toggle_theme():
+        state["theme"] = "light" if state["theme"] == "dark" else "dark"
+        apply_theme()
+        settings["theme"] = state["theme"]
+        save_settings(settings)
+
+    theme_btn = ThemeButton(top, lambda: state["theme"], toggle_theme, P)
+    theme_btn.pack(side="right")
+
+    main = frame(root, bg="app")
+    main.grid(row=1, column=0, sticky="nsew", padx=24)
+    main.columnconfigure(0, weight=3, uniform="c")
+    main.columnconfigure(1, weight=2, uniform="c")
+    main.rowconfigure(0, weight=1)
+
+    files = []
+    files_panel, fb = panel(main, "Файлы")
+    files_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 7))
+
+    dz = reg(tk.Canvas(fb, height=116, bd=0, highlightthickness=0, cursor="hand2"), bg="input")
+    dz.pack(fill="x")
+
+    def redraw_dz(hover=False):
+        p = P()
+        dz.delete("all")
+        w = max(dz.winfo_width(), 60)
+        h = max(dz.winfo_height(), 60)
+        dz.create_rectangle(3, 3, w - 3, h - 3, outline=p["accent"] if hover else p["border2"],
+                            dash=(5, 4), width=2 if hover else 1)
+        if dnd:
+            title, sub = "Перетащите сюда файлы .ss", "только формат Shadowing Studio (.ss)"
+        else:
+            title, sub = "Нажмите, чтобы выбрать файлы .ss", "перетаскивание недоступно"
+        dz.create_text(w / 2, h / 2 - 11, text=title, fill=p["accent"] if hover else p["text"],
+                       font=("Segoe UI Semibold", 12))
+        dz.create_text(w / 2, h / 2 + 14, text=sub, fill=p["muted"], font=F_SMALL)
+
+    dz.bind("<Configure>", lambda e: redraw_dz())
+
+    lw = frame(fb)
+    lw.pack(fill="both", expand=True, pady=(12, 0))
+    
+    tree = ttk.Treeview(lw, columns=("status", "name", "ipa"), show="headings", selectmode="extended")
+    tree.heading("status", text="", anchor="center")
+    tree.heading("name", text="Файл", anchor="w")
+    tree.heading("ipa", text="IPA", anchor="center")
+    tree.column("status", width=30, anchor="center", stretch=False)
+    tree.column("name", width=220, anchor="w", stretch=True)
+    tree.column("ipa", width=50, anchor="center", stretch=False)
+    tree.pack(fill="both", expand=True)
+
+    info_var = tk.StringVar()
+    fr = frame(fb)
+    fr.pack(fill="x", pady=(10, 0))
+    label(fr, textvariable=info_var, fg="muted", font=F_SMALL).pack(side="left")
+
+    statuses = []
+
+    def mp3_for(path):
+        return Path(out_var.get()) / (Path(path).stem + ".mp3")
+
+    def file_status(path):
+        mp3 = mp3_for(path)
+        try:
+            if not mp3.exists():
+                return 'none'
+            if mp3.stat().st_mtime < Path(path).stat().st_mtime:
+                return 'outdated'
+            return 'ready'
+        except OSError:
+            return 'none'
+
+    def refresh_list():
+        p = P()
+        statuses.clear()
+        for item in tree.get_children():
+            tree.delete(item)
+        tree.tag_configure("ready", foreground=p["accent_h"] if state["theme"] == "dark" else p["accent"])
+        tree.tag_configure("outdated", foreground="#e8a04c" if state["theme"] == "dark" else "#c47a10")
+        tree.tag_configure("wipa", foreground="#20c997") # Teal color for those with wiktionary
+        
+        for i, f in enumerate(files):
+            st = file_status(f)
+            statuses.append(st)
+            if st == 'ready': prefix = "▶"
+            elif st == 'outdated': prefix = "↻"
+            else: prefix = ""
+            
+            tags = [st] if st in ("ready", "outdated") else []
+            ipa_icon = "✅" if os.path.exists(f) and '"wiktionary_ipa"' in Path(f).read_text(encoding="utf-8", errors="ignore") else "🔤"
+            if ipa_icon == "✅": tags.append("wipa")
+            
+            tree.insert("", "end", iid=str(i), values=(prefix, Path(f).name, ipa_icon), tags=tuple(tags))
+            
+        n_ready = sum(1 for s in statuses if s == 'ready')
+        n_out = sum(1 for s in statuses if s == 'outdated')
+        if files:
+            info = f"Файлов: {len(files)}  ·  готово: {n_ready}"
+            if n_out: info += f"  ·  устарело: {n_out}"
+        else:
+            info = "Список пуст"
+        info_var.set(info)
+        update_gen_buttons()
+
+    def on_tree_motion(event):
+        region = tree.identify("region", event.x, event.y)
+        if region == "cell":
+            col = tree.identify_column(event.x)
+            if col in ("#1", "#3"):
+                tree.configure(cursor="hand2")
+                return
+        tree.configure(cursor="")
+
+    def on_tree_press(event):
+        region = tree.identify("region", event.x, event.y)
+        if region == "cell":
+            col = tree.identify_column(event.x)
+            item_id = tree.identify_row(event.y)
+            if not item_id: return
+            
+            i = int(item_id)
+            if col == "#3": # IPA button
+                start_ipa_generation(i)
+                return
+            if col == "#1": # Status button (Play)
+                if statuses[i] == 'ready':
+                    open_player(i)
+                return
+
+        # Двойной клик в любом месте (кроме кнопок) открывает редактор
+        # В Treeview двойной клик обрабатывается через отдельный bind
+        pass
+
+    def on_tree_double(event):
+        region = tree.identify("region", event.x, event.y)
+        if region == "cell":
+            col = tree.identify_column(event.x)
+            if col in ("#1", "#3"): return # Игнорируем кнопки
+        item_id = tree.identify_row(event.y)
+        if item_id:
+            open_editor(files[int(item_id)])
+
+    def start_ipa_generation(i):
+        if i >= len(files): return
+        path = files[i]
+        if not path.lower().endswith(".ss"):
+            messagebox.showinfo("IPA", "Генерация Wiktonary IPA доступна только для .ss файлов.")
+            return
+            
+        tree.set(str(i), "ipa", "⏳")
+        
+        def worker():
+            try:
+                data = json.loads(Path(path).read_text("utf-8"))
+                for seg in data.get("segments", []):
+                    seg["wiktionary_ipa"] = generate_wiktionary_ipa(seg.get("text", ""))
+                Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
+                q_ipa.put(("ok", i))
+            except Exception as e:
+                q_ipa.put(("err", i, str(e)))
+                
+        threading.Thread(target=worker, daemon=True).start()
+
+    q_ipa = queue.Queue()
+    def poll_ipa():
+        try:
+            while True:
+                m = q_ipa.get_nowait()
+                if m[0] == "ok":
+                    refresh_list()
+                elif m[0] == "err":
+                    tree.set(str(m[1]), "ipa", "🔤")
+                    log_line(f"✖ Ошибка IPA для файла {Path(files[m[1]]).name}: {m[2]}")
+        except queue.Empty:
+            pass
+        root.after(500, poll_ipa)
+
+    players = {}
+    def open_player(i):
+        if not 0 <= i < len(files): return
+        f = files[i]
+        mp3 = mp3_for(f)
+        st_file = statuses[i] if i < len(statuses) else file_status(f)
+        if st_file == 'none':
+            messagebox.showinfo("Shadowing Studio", "Аудио для этого файла ещё не создано.")
+            return
+        if st_file == 'outdated':
+            messagebox.showinfo("Shadowing Studio", "Аудио устарело...")
+            return
+        old = players.get(str(mp3))
+        if old is not None:
+            try:
+                if old.winfo_exists():
+                    old.deiconify()
+                    old.lift()
+                    old.focus_force()
+                    return
+            except tk.TclError:
+                pass
+        def chunks_cb():
+            chunks, _, _ = tp.load_ss(f)
+            return chunks
+
+        players[str(mp3)] = sp.PlayerWindow(root, str(mp3), Path(f).name, dict(P()), settings,
+                                            lambda: save_settings(settings), chunks_cb)
+
+    def add_paths(paths, unhide=True):
+        added = 0
+        for raw in paths:
+            pp = Path(raw)
+            if pp.is_dir():
+                cands = sorted(c for c in pp.iterdir() if c.is_file() and c.suffix.lower() in SUPPORTED_EXT)
+            else:
+                cands = [pp]
+            for c in cands:
+                if c.suffix.lower() not in SUPPORTED_EXT:
+                    log_line(f"Пропущен (формат {c.suffix} не поддерживается): {c.name}")
+                    continue
+                if unhide and c.name in hidden_input:
+                    hidden_input.discard(c.name)
+                if str(c) not in files:
+                    files.append(str(c))
+                    added += 1
+        refresh_list()
+        return added
+
+    def add_files():
+        paths = filedialog.askopenfilenames(
+            title="Выберите файлы .ss",
+            filetypes=[("Файлы Shadowing Studio", "*.ss"), ("Все файлы", "*.*")])
+        add_paths(paths)
+
+    def open_editor(path):
+        p = P()
+        dlg = tk.Toplevel(root)
+        dlg.title("Редактировать текст")
+        dlg.configure(bg=p["app"])
+        dlg.geometry(f"700x{max(560, min(780, root.winfo_screenheight() - 100))}")
+        dlg.minsize(560, 520)
+        dlg.transient(root)
+
+        tk.Label(dlg, text="Измените текст и нажмите «Сохранить».",
+                 bg=p["app"], fg=p["text"], font=F_UI, anchor="w").pack(fill="x", padx=18, pady=(16, 8))
+
+        name_row = tk.Frame(dlg, bg=p["app"])
+        name_row.pack(fill="x", padx=18, pady=(0, 8))
+        tk.Label(name_row, text="Название:", bg=p["app"], fg=p["text"], font=F_UI).pack(side="left")
+        stem = Path(path).stem
+        name_var = tk.StringVar(value=stem)
+        name_entry = ttk.Entry(name_row, textvariable=name_var, width=36)
+        name_entry.pack(side="left", padx=(8, 10))
+        file_preview = tk.Label(name_row, text="", bg=p["app"], fg=p["muted"], font=F_SMALL)
+        file_preview.pack(side="left")
+
+        def _clean_name(default):
+            return re.sub(r"[^\w\- ]+", "_", name_var.get()).strip(" ._") or default
+
+        def _update_name_preview(*_):
+            if name_var.get().strip() == stem:
+                file_preview.configure(text=f"({path})")
+            else:
+                file_preview.configure(text=f"→ {_clean_name(stem)}{Path(path).suffix}")
+
+        name_var.trace_add("write", _update_name_preview)
+        _update_name_preview()
+
+        # --- загрузка .ss в in-memory модель ---
+        try:
+            raw = tp.read_text_any(path)
+            model = json.loads(raw)
+            model["metadata"] = model.get("metadata", {})
+            model["segments"] = model.get("segments", [])
+            if not model["segments"]:
+                raise ValueError("в файле нет сегментов")
+            for i, seg in enumerate(model["segments"], 1):
+                if not seg.get("id"):
+                    seg["id"] = f"{i:02d}"
+        except Exception as e:
+            messagebox.showerror("Ошибка", f"Не удалось прочитать: {e}", parent=dlg)
+            dlg.destroy()
+            return
+
+        # --- готовое аудио для прослушивания фрагментов ---
+        mp3_path = mp3_for(path)
+        tl = sp.load_timeline(str(mp3_path))
+        audio_state = "none"
+        first_take = {}
+        if tl:
+            for e in tl["entries"]:
+                first_take.setdefault(int(e["i"]), e)
+            st = file_status(path)
+            if st == "none":
+                audio_state = "none"
+            elif len(tl.get("texts", [])) != len(model["segments"]):
+                audio_state = "mismatch"
+            elif st == "outdated":
+                audio_state = "outdated"
+            else:
+                audio_state = "ready"
+        seg_player = SegmentPlayer()
+        q_play = queue.Queue()
+        play_state = {"i": None, "loading": None}
+
+        row = tk.Frame(dlg, bg=p["app"])
+        row.pack(side="bottom", fill="x", padx=18, pady=14)
+        status_row = tk.Frame(dlg, bg=p["app"])
+        status_row.pack(side="bottom", fill="x", padx=18)
+
+        # --- чекбоксы видимости полей ---
+        def norm_wipa(s):
+            """Убирает внутренние слэши, оставляя одну пару вокруг всей фразы."""
+            inner = re.sub(r"\s+", " ", re.sub(r"/+", " ", str(s or ""))).strip()
+            return f"/{inner}/" if inner else ""
+
+        # По умолчанию: только текст + одна транскрипция (Wiktionary, если есть)
+        has_wipa = any(norm_wipa(seg.get("wiktionary_ipa")) for seg in model["segments"])
+        defaults = {"num": False, "ipa": not has_wipa, "wipa": has_wipa,
+                    "ru": False, "note": False}
+        show_vars = {}
+        chk_row = tk.Frame(dlg, bg=p["app"])
+        chk_row.pack(fill="x", padx=18, pady=(0, 8))
+        tk.Label(chk_row, text="Показать:", bg=p["app"], fg=p["muted"], font=F_SMALL).pack(side="left")
+        for key, lbl in (("num", "№"), ("ipa", "IPA"), ("wipa", "Wiktionary"),
+                         ("ru", "Ru"), ("note", "Note")):
+            show_vars[key] = tk.BooleanVar(value=defaults[key])
+            CheckButton(chk_row, lbl, show_vars[key], P, bg_key="app").pack(side="left", padx=(10, 0))
+
+        box = tk.Text(dlg, wrap="word", bd=0, relief="flat", highlightthickness=1, height=8,
+                      highlightbackground=p["border"], highlightcolor=p["accent"], bg=p["input"],
+                      fg=p["text"], insertbackground=p["text"], selectbackground=p["sel"],
+                      font=("Segoe UI", 11), padx=10, pady=8)
+        box.pack(fill="both", expand=True, padx=18)
+
+        # Теги для форматирования
+        box.tag_configure("id", foreground=p["muted"], font=("Consolas", 10))
+        box.tag_configure("text", font=("Segoe UI", 12))
+        box.tag_configure("ipa", foreground=p["accent_h"], font=("Segoe UI", 10))
+        box.tag_configure("wipa", foreground="#20c997", font=("Segoe UI", 10))
+        box.tag_configure("meta", foreground=p["muted"], font=("Segoe UI", 9, "italic"))
+
+        def trans_for(seg):
+            """Список (поле, строка) для показа транскрипции в сегменте."""
+            ipa = str(seg.get("ipa") or "").strip().strip("/")
+            wipa = norm_wipa(seg.get("wiktionary_ipa"))
+            si, sw = show_vars["ipa"].get(), show_vars["wipa"].get()
+            if si and sw and ipa and wipa:
+                return [("ipa", f"/{ipa}/"), ("wipa", wipa)]
+            if si and ipa:
+                return [("ipa", f"/{ipa}/")]
+            if sw and wipa:
+                return [("wipa", wipa)]
+            if si and wipa:      # фолбэк: IPA нет — показываем Wiktionary
+                return [("wipa", wipa)]
+            if sw and ipa:       # фолбэк: Wiktionary нет — показываем IPA
+                return [("ipa", f"/{ipa}/")]
+            return []
+
+        block_fields = []  # какие поля реально выведены в каждом блоке (для collect)
+
+        def render():
+            box.delete("1.0", "end")
+            block_fields.clear()
+            for bi, seg in enumerate(model["segments"]):
+                fields = []
+                if show_vars["num"].get():
+                    box.insert("end", f"{str(seg.get('id', '')).zfill(2)}\n", "id")
+                    fields.append("id")
+                if audio_state != "none":
+                    tag = f"seg{bi}"
+                    box.insert("end", "▶  ", (tag,))
+                    box.tag_configure(tag, foreground=p["accent_h"] if audio_state == "ready"
+                                      else p["muted"])
+                    box.tag_bind(tag, "<Button-1>", lambda e, i=bi: on_icon_click(i))
+                    box.tag_bind(tag, "<Enter>", lambda e: box.configure(cursor="hand2"))
+                    box.tag_bind(tag, "<Leave>", lambda e: box.configure(cursor=""))
+                box.insert("end", f"{seg.get('text', '')}\n", "text")
+                fields.append("text")
+                for key, line in trans_for(seg):
+                    box.insert("end", line + "\n", key)
+                    fields.append(key)
+                if show_vars["ru"].get() and seg.get("translation"):
+                    box.insert("end", f"RU: {seg['translation']}\n", "meta")
+                    fields.append("ru")
+                if show_vars["note"].get() and seg.get("note"):
+                    box.insert("end", f"NOTE: {seg['note']}\n", "meta")
+                    fields.append("note")
+                box.insert("end", "\n")
+                block_fields.append(tuple(fields))
+
+        def collect():
+            """Разбирает видимое содержимое Text обратно в модель; скрытые поля не затираются."""
+            segs = model.get("segments", [])
+            blocks = box.get("1.0", "end-1c").strip().split("\n\n")
+            new_segs = []
+            for bi, block in enumerate(blocks):
+                lines = [l.strip() for l in block.splitlines() if l.strip()]
+                if not lines:
+                    continue
+                fields = block_fields[bi] if bi < len(block_fields) else ()
+                prev = segs[bi] if bi < len(segs) else {}
+                seg = dict(prev)
+                # ID: если номер выводился, первая строка блока — номер
+                sid = None
+                if "id" in fields and re.fullmatch(r"\d{1,4}", lines[0]):
+                    sid = str(int(lines.pop(0))).zfill(2)
+                if sid is None:
+                    sid = str(prev.get("id") or "").zfill(2) or f"{bi + 1:02d}"
+                seg["id"] = sid
+                text_parts, ipa_lines = [], []
+                for line in lines:
+                    line = re.sub(r"^▶\s*", "", line)  # значок прослушивания не часть текста
+                    if not line:
+                        continue
+                    if len(line) > 2 and line.startswith("/") and line.endswith("/"):
+                        ipa_lines.append(line)
+                    elif line.startswith("RU:"):
+                        seg["translation"] = line[3:].strip()
+                    elif line.startswith("NOTE:"):
+                        seg["note"] = line[5:].strip()
+                    else:
+                        text_parts.append(line)
+                seg["text"] = " ".join(text_parts)
+                # Транскрипция: поля берём в том порядке, в каком они были выведены
+                keys = [f for f in fields if f in ("ipa", "wipa")]
+                if keys:
+                    for j, key in enumerate(keys):
+                        val = ipa_lines[j] if j < len(ipa_lines) else ""
+                        if key == "wipa":
+                            seg["wiktionary_ipa"] = norm_wipa(val)
+                        else:
+                            seg["ipa"] = val.strip("/")
+                elif ipa_lines:
+                    # Пользователь добавил транскрипцию там, где её не было
+                    if show_vars["wipa"].get():
+                        seg["wiktionary_ipa"] = norm_wipa(ipa_lines[0])
+                    else:
+                        seg["ipa"] = ipa_lines[0].strip("/")
+                for k in ("ipa", "wiktionary_ipa", "translation", "note", "tts_hint"):
+                    seg.setdefault(k, "")
+                new_segs.append(seg)
+            model["segments"] = new_segs
+
+        def on_toggle(*_):
+            collect()
+            render()
+
+        for var in show_vars.values():
+            var.trace_add("write", on_toggle)
+
+        render()
+
+        # --- предпрослушивание фрагментов по значку ▶ ---
+        play_status = tk.Label(status_row, text="", anchor="w", bg=p["app"], fg=p["muted"],
+                               font=F_SMALL)
+        play_status.pack(side="left")
+
+        def default_hint():
+            return {"none": "звук не создан",
+                    "outdated": "аудио устарело",
+                    "mismatch": "аудио не совпадает с текстом",
+                    }.get(audio_state, "▶ — прослушать")
+
+        def set_caret(visible):
+            """Скрывает мигающий курсор ввода на время проигрывания."""
+            try:
+                box.configure(insertwidth=2 if visible else 0)
+            except tk.TclError:
+                pass
+
+        def restore_caret(pos):
+            try:
+                if dlg.winfo_exists():
+                    box.mark_set("insert", pos)
+            except tk.TclError:
+                pass
+
+        def stop_audio():
+            seg_player.stop()
+            play_state["i"] = None
+            set_caret(True)
+            play_status.configure(text=default_hint())
+
+        def start_audio(i):
+            take = first_take.get(i)
+            if not take:
+                play_status.configure(text="нет таймингов")
+                return
+            try:
+                ok = seg_player.play(take["t0"], take["t1"])
+            except Exception:
+                play_status.configure(text="нужна библиотека sounddevice")
+                return
+            if not ok:
+                play_status.configure(text="не удалось запустить звук")
+                return
+            play_state["i"] = i
+            set_caret(False)
+            play_status.configure(text=f"▶ {str(i + 1).zfill(2)} — играет")
+
+        def on_icon_click(i):
+            # клик по значку не должен двигать курсор ввода
+            prev_insert = box.index("insert")
+            dlg.after_idle(lambda p=prev_insert: restore_caret(p))
+            if audio_state == "outdated":
+                play_status.configure(text="аудио устарело — создайте заново")
+                return "break"
+            if audio_state == "mismatch":
+                play_status.configure(text="аудио не совпадает с текстом")
+                return "break"
+            if audio_state != "ready":
+                return "break"
+            if seg_player.playing and play_state["i"] == i:
+                stop_audio()
+                return "break"
+            if seg_player.loaded(mp3_path):
+                start_audio(i)
+                return "break"
+            if play_state["loading"] == i:
+                return "break"
+            play_state["loading"] = i
+            play_status.configure(text="загрузка…")
+
+            def worker():
+                try:
+                    seg_player.ensure_loaded(mp3_path)
+                    q_play.put(("loaded", i))
+                except Exception as e:
+                    q_play.put(("error", str(e)))
+
+            threading.Thread(target=worker, daemon=True).start()
+            return "break"
+
+        def poll_play():
+            try:
+                if not dlg.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+            try:
+                while True:
+                    msg = q_play.get_nowait()
+                    if msg[0] == "loaded":
+                        play_state["loading"] = None
+                        start_audio(msg[1])
+                    elif msg[0] == "error":
+                        play_state["loading"] = None
+                        set_caret(True)
+                        play_status.configure(text="не удалось загрузить звук: " + msg[1][:60])
+            except queue.Empty:
+                pass
+            if play_state["i"] is not None and not seg_player.playing:
+                play_state["i"] = None
+                set_caret(True)
+                play_status.configure(text=default_hint())
+            dlg.after(120, poll_play)
+
+        play_status.configure(text=default_hint())
+        dlg.after(120, poll_play)
+
+        def close_editor():
+            seg_player.close()
+            dlg.destroy()
+
+        dlg.protocol("WM_DELETE_WINDOW", close_editor)
+
+        def save(mode="save"):
+            if not box.get("1.0", "end-1c").strip():
+                return
+            collect()
+            model["metadata"] = model.get("metadata", {})
+            model["metadata"]["title"] = name_var.get().strip() or stem
+            body = json.dumps(model, ensure_ascii=False, indent=2)
+
+            if mode == "as":
+                suggested = f"{_clean_name(stem)}{Path(path).suffix}"
+                picked = filedialog.asksaveasfilename(
+                    parent=dlg, title="Сохранить как", defaultextension=".ss",
+                    initialdir=str(Path(path).parent), initialfile=suggested,
+                    filetypes=[("Файлы Shadowing Studio", "*.ss"), ("Все файлы", "*.*")])
+                if not picked:
+                    return
+                target = Path(picked)
+                if target.suffix.lower() != ".ss":
+                    target = target.with_suffix(".ss")
+            elif mode == "version":
+                base = Path(path)
+                name = _clean_name(base.stem)
+                target = base.with_name(f"{name}{base.suffix}")
+                k = 2
+                while target.exists():
+                    target = base.with_name(f"{name}_{k}{base.suffix}")
+                    k += 1
+            else:
+                target = Path(path)
+
+            try:
+                target.write_text(body, encoding="utf-8")
+            except Exception as e:
+                messagebox.showerror("Ошибка", f"Не удалось сохранить: {e}", parent=dlg)
+                return
+            if target != Path(path):
+                add_paths([str(target)])
+            close_editor()
+            refresh_list()
+
+        ttk.Button(row, text="Отмена", command=close_editor).pack(side="right")
+        ttk.Button(row, text="Сохранить", style="Accent.TButton",
+                   command=lambda: save("save")).pack(side="right", padx=8)
+        ttk.Button(row, text="Сохранить версию",
+                   command=lambda: save("version")).pack(side="right")
+        ttk.Button(row, text="Сохранить как",
+                   command=lambda: save("as")).pack(side="right", padx=8)
+        box.focus_set()
+
+    def remove_files():
+        input_dir = BASE / "input"
+        sel = [int(i) for i in tree.selection()]
+        for idx in reversed(sel):
+            f = Path(files[idx])
+            if f.parent == input_dir:
+                hidden_input.add(f.name)
+            files.pop(idx)
+        refresh_list()
+
+    def on_tree_delete(_event):
+        remove_files()
+        return "break"
+
+    def select_all_files(_event=None):
+        tree.selection_set(tree.get_children())
+        return "break"
+
+    dz.bind("<Button-1>", lambda e: add_files())
+
+    tree.bind("<Button-1>", on_tree_press)
+    tree.bind("<Double-Button-1>", on_tree_double)
+    tree.bind("<Motion>", on_tree_motion)
+    tree.bind("<Delete>", on_tree_delete)
+    tree.bind("<Control-a>", select_all_files)
+
+    right = frame(main, bg="app")
+    right.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
+
+    set_panel, sbody = panel(right, "Настройки")
+    set_panel.pack(fill="x")
+    sbody.columnconfigure(1, weight=1)
+
+    engine_var = tk.StringVar(value=settings["engine"])
+    label(sbody, "Движок").grid(row=0, column=0, sticky="w", pady=5)
+    engine_cb = ttk.Combobox(sbody, textvariable=engine_var, values=list(ENGINES.keys()), state="readonly")
+    engine_cb.grid(row=0, column=1, columnspan=2, sticky="ew", padx=(14, 0))
+
+    fav_voices = set(settings.get("fav_voices") or [])
+    voice_var = tk.StringVar(value=settings["voice"])
+    label(sbody, "Голос").grid(row=1, column=0, sticky="w", pady=5)
+
+    def get_favs():
+        return fav_voices
+
+    def set_favs(new_set):
+        fav_voices.clear()
+        fav_voices.update(new_set)
+        collect_settings()
+        save_settings(settings)
+
+    def get_preview(name):
+        if engine_var.get() == "ElevenLabs":
+            return eleven_previews.get(name)
+        p = edge_previews.get(name)
+        return str(p) if p else None
+
+    def on_preview_click(name, url_or_path):
+        def worker():
+            try:
+                if str(url_or_path).startswith("http"):
+                    preview_player.play_url(name, url_or_path)
+                else:
+                    preview_player.play_file(name, url_or_path)
+                q_prev.put(("ok", name))
+            except Exception as e:
+                q_prev.put(("err", name, str(e)))
+        threading.Thread(target=worker, daemon=True).start()
+
+    q_prev = queue.Queue()
+
+    voice_picker = VoicePicker(sbody, VOICES, voice_var, get_favs, set_favs, P,
+                               on_preview=on_preview_click, get_preview=get_preview,
+                               bg_key="panel")
+    voice_picker.grid(row=1, column=1, columnspan=2, sticky="ew", padx=(14, 0))
+
+    eleven_row = frame(sbody, bg="panel")
+    eleven_row.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+    eleven_row.columnconfigure(1, weight=1)
+
+    key_status = tk.StringVar(value="ключ не задан" if not eleven_key else "ключ задан")
+    label(eleven_row, text="ElevenLabs API-ключ").grid(row=0, column=0, sticky="w")
+    key_lbl = reg(tk.Label(eleven_row, textvariable=key_status, anchor="w", bd=0),
+                  bg="panel", fg="muted")
+    key_lbl.grid(row=0, column=1, sticky="w", padx=(10, 0))
+
+    def edit_eleven_key():
+        nonlocal eleven_key
+        p = P()
+        dlg = tk.Toplevel(root)
+        dlg.title("Ключ ElevenLabs")
+        dlg.configure(bg=p["app"])
+        dlg.geometry("560x180")
+        dlg.resizable(False, False)
+        dlg.transient(root)
+        tk.Label(dlg, text="Вставьте API-ключ ElevenLabs (он хранится вне папки проекта):",
+                 bg=p["app"], fg=p["text"], font=F_UI, anchor="w").pack(fill="x", padx=18, pady=(16, 6))
+        var = tk.StringVar(value=eleven_key)
+        ent = ttk.Entry(dlg, textvariable=var, show="•")
+        ent.pack(fill="x", padx=18, pady=(0, 8))
+        ent.focus_set()
+
+        def do_save():
+            nonlocal eleven_key
+            eleven_key = var.get().strip()
+            save_eleven_key(eleven_key)
+            key_status.set("ключ задан" if eleven_key else "ключ не задан")
+            dlg.destroy()
+
+        row_btns = tk.Frame(dlg, bg=p["app"])
+        row_btns.pack(fill="x", padx=18, pady=10)
+        ttk.Button(row_btns, text="Отмена", command=dlg.destroy).pack(side="right")
+        ttk.Button(row_btns, text="Сохранить", style="Accent.TButton",
+                   command=do_save).pack(side="right", padx=8)
+
+    ttk.Button(eleven_row, text="Ключ…", command=edit_eleven_key).grid(row=0, column=2, sticky="e")
+
+    refresh_btn = ttk.Button(eleven_row, text="Обновить список")
+    refresh_btn.grid(row=0, column=3, sticky="e", padx=(6, 0))
+
+    def apply_eleven_voices(new_map, new_previews):
+        nonlocal eleven_map, eleven_previews
+        if not new_map: return
+        eleven_map = dict(new_map)
+        eleven_previews = dict(new_previews)
+        settings["eleven_voices_cache"] = dict(new_map)
+        settings["eleven_previews"] = dict(new_previews)
+        save_settings(settings)
+        if engine_var.get() == "ElevenLabs":
+            want = settings.get("eleven_voice")
+            names = list(eleven_map.keys())
+            cur = voice_var.get()
+            if cur not in names:
+                cur = want if want in names else names[0]
+            voice_picker.set_voices(names)
+            voice_var.set(cur)
+
+    def refresh_eleven_voices_async(show_errors=True):
+        if not eleven_key: return
+        refresh_btn.configure(state="disabled")
+
+        def worker():
+            try:
+                new_map, new_prev = fetch_british_voices(eleven_key)
+                q_voices.put(("ok", new_map, new_prev))
+            except Exception as e:
+                q_voices.put(("err", f"{e}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    q_voices = queue.Queue()
+    refresh_btn.configure(command=lambda: refresh_eleven_voices_async(True))
+
+    def poll_voices():
+        try:
+            while True:
+                m = q_voices.get_nowait()
+                refresh_btn.configure(state="normal")
+                if m[0] == "ok":
+                    if m[1]: apply_eleven_voices(m[1], m[2])
+                    else: log_line("⚠ В аккаунте ElevenLabs не найдено британских голосов.")
+                elif m[0] == "err":
+                    log_line(f"⚠ Не удалось получить список голосов ElevenLabs: {m[1]}")
+        except queue.Empty:
+            pass
+        root.after(200, poll_voices)
+
+    def poll_previews():
+        try:
+            while True:
+                m = q_prev.get_nowait()
+                if m[0] == "ok":
+                    try: voice_picker.redraw_rows()
+                    except Exception: pass
+                elif m[0] == "err":
+                    log_line(f"⚠ Не удалось воспроизвести превью «{m[1]}»: {m[2]}")
+                elif m[0] == "log":
+                    log_line(m[1])
+                elif m[0] == "edge_previews":
+                    edge_previews.update(m[1])
+                    try: voice_picker.redraw_rows()
+                    except Exception: pass
+        except queue.Empty:
+            pass
+        root.after(200, poll_previews)
+
+    def gen_edge_previews_async():
+        def worker():
+            try:
+                new = ensure_edge_previews(VOICES, log=lambda s: q_prev.put(("log", s)))
+                if new: q_prev.put(("edge_previews", new))
+            except Exception as e:
+                q_prev.put(("log", f"⚠ превью Edge: {e}"))
+        threading.Thread(target=worker, daemon=True).start()
+
+    def update_eleven_ui():
+        is_eleven = (engine_var.get() == "ElevenLabs")
+        if is_eleven:
+            eleven_row.grid()
+            names = list(eleven_map.keys()) or list(ELEVEN_FALLBACK.keys())
+            voice_picker.set_voices(names)
+            want = settings.get("eleven_voice")
+            if voice_var.get() not in names:
+                voice_var.set(want if want in names else names[0])
+            if eleven_key and not eleven_cache:
+                refresh_eleven_voices_async(show_errors=False)
+        else:
+            eleven_row.grid_remove()
+            voice_picker.set_voices(VOICES)
+            if voice_var.get() not in VOICES:
+                voice_var.set(settings.get("voice") if settings.get("voice") in VOICES else VOICES[0])
+            if len(edge_previews) < len(VOICES):
+                gen_edge_previews_async()
+
+    def on_engine_change(_e=None):
+        update_eleven_ui()
+        update_rate_range()
+
+    engine_cb.bind("<<ComboboxSelected>>", on_engine_change)
+
+    try:
+        _rate_init = int(round(float(settings["rate"])))
+    except (TypeError, ValueError):
+        _rate_init = 0
+    _rate_init = max(-50, min(50, _rate_init))
+    rate_var = tk.IntVar(value=_rate_init)
+    rate_entry_var = tk.StringVar(value=str(_rate_init))
+
+    def _rate_bounds():
+        # ElevenLabs принимает скорость только в диапазоне 0.7–1.2 (−30…+20 %)
+        return (-30, 20) if engine_var.get() == "ElevenLabs" else (-50, 50)
+
+    def _rate_from_slider(v):
+        try: iv = int(round(float(v)))
+        except (ValueError, tk.TclError): return
+        rate_var.set(iv)
+        if rate_entry_var.get() != str(iv): rate_entry_var.set(str(iv))
+
+    def _apply_rate_entry(_e=None):
+        try: iv = int(round(float(rate_entry_var.get().strip().replace(",", "."))))
+        except (ValueError, tk.TclError): iv = rate_var.get()
+        lo, hi = _rate_bounds()
+        iv = max(lo, min(hi, iv))
+        if iv != rate_var.get(): rate_var.set(iv)
+        if rate_entry_var.get() != str(iv): rate_entry_var.set(str(iv))
+        return "break"
+
+    label(sbody, "Скорость").grid(row=3, column=0, sticky="w", pady=5)
+    _sp_box = frame(sbody, bg="panel")
+    _sp_box.grid(row=3, column=1, sticky="ew", padx=(14, 8))
+    rate_scale = ttk.Scale(_sp_box, from_=-50, to=50, variable=rate_var, orient="horizontal",
+                           command=_rate_from_slider)
+    rate_scale.pack(fill="x")
+    rate_hint = label(_sp_box, "", fg="muted", font=F_SMALL)
+    rate_hint.pack(anchor="w")
+    _rate_box = frame(sbody, bg="panel")
+    _rate_box.grid(row=3, column=2, sticky="e")
+    _rate_entry = ttk.Entry(_rate_box, textvariable=rate_entry_var, width=5, justify="center")
+    _rate_entry.pack(side="left")
+    _rate_entry.bind("<FocusOut>", _apply_rate_entry)
+    _rate_entry.bind("<Return>", _apply_rate_entry)
+    label(_rate_box, "%", fg="muted").pack(side="left", padx=(3, 0))
+
+    def update_rate_range():
+        lo, hi = _rate_bounds()
+        rate_scale.configure(from_=lo, to=hi)
+        iv = max(lo, min(hi, int(rate_var.get())))
+        if iv != rate_var.get():
+            rate_var.set(iv)
+        if rate_entry_var.get() != str(iv):
+            rate_entry_var.set(str(iv))
+        rate_hint.configure(text=f"{lo}…+{hi} %")
+
+    rep_var = tk.IntVar(value=int(settings["repeats"]))
+    label(sbody, "Повторов").grid(row=4, column=0, sticky="w", pady=5)
+    ttk.Spinbox(sbody, from_=1, to=10, width=6, textvariable=rep_var).grid(row=4, column=1, sticky="w", padx=(14, 0))
+
+    pause_var = tk.IntVar(value=int(settings["pause"]))
+    label(sbody, "Пауза = длина +").grid(row=5, column=0, sticky="w", pady=5)
+    pf = frame(sbody)
+    pf.grid(row=5, column=1, sticky="w", padx=(14, 0))
+    ttk.Spinbox(pf, from_=0, to=300, increment=5, width=6, textvariable=pause_var).pack(side="left")
+    label(pf, "  %", fg="muted").pack(side="left")
+
+    over_var = tk.BooleanVar(value=bool(settings["overwrite"]))
+    open_var = tk.BooleanVar(value=bool(settings["open_after"]))
+
+    CheckButton(sbody, "Перезаписывать готовые mp3", over_var, P).grid(
+        row=6, column=0, columnspan=3, sticky="w", pady=(10, 2))
+    CheckButton(sbody, "Открыть папку после завершения", open_var, P).grid(
+        row=7, column=0, columnspan=3, sticky="w", pady=2)
+
+    out_panel, obody = panel(right, "Сохранение")
+    out_panel.pack(fill="x", pady=(14, 0))
+    obody.columnconfigure(0, weight=1)
+    out_var = tk.StringVar(value=settings["out"])
+    ttk.Entry(obody, textvariable=out_var).grid(row=0, column=0, sticky="ew", padx=(0, 8))
+    out_var.trace_add("write", lambda *_: refresh_list())
+
+    def pick_out():
+        d = filedialog.askdirectory(title="Папка для mp3", initialdir=out_var.get())
+        if d: out_var.set(d)
+
+    def open_out():
+        p = Path(out_var.get())
+        p.mkdir(parents=True, exist_ok=True)
+        try:
+            if os.name == "nt": os.startfile(str(p))
+            else: subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(p)])
+        except Exception as e: log_line(f"Не удалось открыть папку: {e}")
+
+    ttk.Button(obody, text="Выбрать…", command=pick_out).grid(row=0, column=1)
+    ttk.Button(obody, text="Открыть папку", command=open_out).grid(row=1, column=0, columnspan=2,
+                                                                    sticky="w", pady=(10, 0))
+
+    bottom = frame(root, bg="app")
+    bottom.grid(row=2, column=0, sticky="nsew", padx=24, pady=(14, 20))
+    bottom.columnconfigure(0, weight=1)
+
+    acts = frame(bottom, bg="app")
+    acts.grid(row=0, column=0, sticky="ew")
+    gen_all_btn = ttk.Button(acts, text="▶  Все файлы", style="Accent.TButton",
+                             command=lambda: start(None))
+    gen_all_btn.pack(side="left")
+    gen_sel_btn = ttk.Button(acts, text="▶  Выбранные",
+                             command=lambda: start([int(i) for i in tree.selection()]))
+    gen_sel_btn.pack(side="left", padx=(10, 0))
+    cancel_btn = ttk.Button(acts, text="■  Остановить", state="disabled")
+    cancel_btn.pack(side="left", padx=(10, 0))
+    status_var = tk.StringVar(value="Готово к работе")
+    label(acts, textvariable=status_var, bg="app", fg="muted").pack(side="left", padx=10)
+
+    def update_gen_buttons(*_):
+        try:
+            gen_sel_btn.configure(state="normal" if tree.selection() else "disabled")
+        except tk.TclError:
+            pass
+
+    tree.bind("<<TreeviewSelect>>", update_gen_buttons)
+
+    bar = ttk.Progressbar(bottom, mode="determinate")
+    bar.grid(row=1, column=0, sticky="ew", pady=(12, 10))
+
+    log_wrap = frame(bottom, bg="app")
+    log_wrap.grid(row=2, column=0, sticky="nsew")
+    bottom.rowconfigure(2, weight=1)
+    log = reg(tk.Text(log_wrap, height=6, bd=0, highlightthickness=1, relief="flat", font=("Consolas", 9),
+                      state="disabled", wrap="word", padx=10, pady=8),
+              bg="logbg", fg="text", insertbackground="text", highlightbackground="border",
+              selectbackground="sel")
+    log.pack(fill="both", expand=True)
+
+    root.columnconfigure(0, weight=1)
+    root.rowconfigure(1, weight=1)
+    root.rowconfigure(2, weight=0)
+
+    def log_line(s):
+        log.configure(state="normal")
+        log.insert("end", s + "\n")
+        log.see("end")
+        log.configure(state="disabled")
+
+    def apply_theme():
+        style_ttk()
+        p = P()
+        for w, m in themed:
+            try: w.configure(**{opt: p[key] for opt, key in m.items()})
+            except tk.TclError: pass
+        redraw_dz()
+        refresh_list()
+        theme_btn._draw()
+        for pw in list(sp.PlayerWindow._open):
+            try:
+                if pw.winfo_exists(): pw.apply_palette(p)
+            except Exception: pass
+        for cb in list(CheckButton._all):
+            try:
+                if cb.winfo_exists(): cb.apply_palette()
+            except Exception: pass
+        try: voice_picker.apply_palette()
+        except Exception: pass
+
+    if dnd:
+        def on_drop(event):
+            add_paths(root.tk.splitlist(event.data))
+            redraw_dz(False)
+            return event.action
+        def on_enter(event):
+            redraw_dz(True)
+            return event.action
+        def on_leave(event):
+            redraw_dz(False)
+            return event.action
+        for w in (dz, tree):
+            w.drop_target_register(DND_FILES)
+            w.dnd_bind("<<Drop>>", on_drop)
+            w.dnd_bind("<<DropEnter>>", on_enter)
+            w.dnd_bind("<<DropLeave>>", on_leave)
+
+    q = queue.Queue()
+    cancel = threading.Event()
+
+    def work(jobs, cfg, total):
+        done = 0
+        results = []
+        try:
+            for txt, out, chunks, extras, tts_hints in jobs:
+                q.put(("log", f"▶ {Path(txt).name}"))
+
+                def step(msg, _name=Path(txt).name):
+                    nonlocal done
+                    done += 1
+                    q.put(("progress", done, total, f"{_name}: {msg}"))
+
+                real, exp = build_file(chunks, extras, tts_hints, out, cfg, step, cancel)
+                m, s = divmod(int(real), 60)
+                q.put(("log", f"✔ {Path(out).name}  ({m} мин {s:02d} с)"))
+                if abs(real - exp) > 2:
+                    q.put(("log", "⚠ Длительность отличается от расчётной больше чем на 2 с."))
+                results.append(out)
+            q.put(("done", results))
+        except Cancelled:
+            q.put(("cancelled",))
+        except Exception as e:
+            q.put(("error", friendly_error(e)))
+
+    def finish(text):
+        status_var.set(text)
+        gen_all_btn.configure(state="normal")
+        cancel_btn.configure(state="disabled")
+        refresh_list()
+
+    def poll():
+        try:
+            while True:
+                m = q.get_nowait()
+                if m[0] == "progress":
+                    bar["maximum"], bar["value"] = m[2], m[1]
+                    status_var.set(m[3])
+                elif m[0] == "log":
+                    log_line(m[1])
+                elif m[0] == "done":
+                    finish(f"Готово! Файлов создано: {len(m[1])}")
+                    bar["value"] = bar["maximum"]
+                    refresh_list()
+                    if m[1] and open_var.get():
+                        try: reveal(m[1][-1])
+                        except Exception as e: log_line(f"Не удалось открыть папку: {e}")
+                elif m[0] == "cancelled":
+                    finish("Остановлено")
+                    log_line("■ Остановлено пользователем")
+                elif m[0] == "error":
+                    finish("Ошибка")
+                    log_line("✖ " + m[1])
+                    messagebox.showerror("Shadowing Studio", m[1])
+        except queue.Empty:
+            pass
+        root.after(100, poll)
+
+    def collect_settings():
+        _apply_rate_entry()
+        engine = engine_var.get()
+        if engine == "ElevenLabs": settings.update(eleven_voice=voice_var.get().strip())
+        else: settings.update(voice=voice_var.get().strip())
+        settings.update(theme=state["theme"], engine=engine, out=out_var.get(),
+                        open_after=bool(open_var.get()), overwrite=bool(over_var.get()),
+                        fav_voices=sorted(fav_voices),
+                        eleven_voices_cache=dict(eleven_map),
+                        eleven_previews=dict(eleven_previews),
+                        hidden_input_files=sorted(hidden_input))
+        try:
+            settings.update(rate=int(rate_var.get()), repeats=int(rep_var.get()),
+                            pause=int(pause_var.get()))
+        except (tk.TclError, ValueError): pass
+
+    def read_cfg():
+        _apply_rate_entry()
+        engine_name = engine_var.get()
+        engine = ENGINES.get(engine_name, "edge")
+        try:
+            cfg = SimpleNamespace(
+                engine=engine, voice=voice_var.get().strip() or VOICES[0],
+                eleven_voice=voice_var.get().strip() if engine == "eleven" else None,
+                eleven_voice_id=eleven_map.get(voice_var.get().strip()) if engine == "eleven" else None,
+                eleven_key=eleven_key, rate=int(rate_var.get()),
+                repeats=max(1, int(rep_var.get())), pause=max(0.0, float(pause_var.get())),
+                dry=False,
+            )
+        except (tk.TclError, ValueError):
+            messagebox.showwarning("Shadowing Studio", "Проверьте числа в настройках.")
+            return None
+        if cfg.engine == "eleven":
+            if not cfg.eleven_voice_id:
+                messagebox.showwarning("Shadowing Studio", "Выберите голос ElevenLabs.")
+                return None
+            if not cfg.eleven_key:
+                messagebox.showwarning("Shadowing Studio", "Для ElevenLabs нужен API-ключ.")
+                return None
+        return cfg
+
+    def make_jobs(cfg, indices):
+        outdir = Path(out_var.get())
+        jobs, total = [], 0
+        for i in indices:
+            if not 0 <= i < len(files):
+                continue
+            f = files[i]
+            name = Path(f).name
+            target = outdir / (Path(f).stem + ".mp3")
+            if target.exists() and not over_var.get():
+                log_line(f"Пропускаю (уже готово): {target.name}")
+                continue
+            try:
+                chunks, extras, tts_hints = prepare_job(f)
+            except Exception as e:
+                log_line(f"✖ Не удалось прочитать {name}: {e}")
+                continue
+            log_line(f"≡ {name}: {tp.describe(chunks)}")
+            total += len(chunks) + 1
+            jobs.append((f, str(target), chunks, extras, tts_hints))
+        return jobs, total
+
+    def start(indices=None):
+        if not files:
+            messagebox.showwarning("Shadowing Studio", "Сначала добавьте файлы .ss.")
+            return
+        if indices is None:
+            indices = list(range(len(files)))
+        else:
+            indices = sorted(set(indices))
+            if not indices:
+                messagebox.showwarning("Shadowing Studio", "Выберите файл в списке.")
+                return
+        cfg = read_cfg()
+        if cfg is None: return
+        collect_settings()
+        save_settings(settings)
+        if not find_ffmpeg():
+            messagebox.showerror("Shadowing Studio", "Не найден ffmpeg.")
+            return
+        jobs, total = make_jobs(cfg, indices)
+        if not jobs:
+            status_var.set("Нечего делать: все файлы уже готовы или не читаются")
+            return
+        cancel.clear()
+        bar["value"], bar["maximum"] = 0, total
+        gen_all_btn.configure(state="disabled")
+        gen_sel_btn.configure(state="disabled")
+        cancel_btn.configure(state="normal")
+        status_var.set("Начинаю…")
+        threading.Thread(target=work, args=(jobs, cfg, total), daemon=True).start()
+
+    def stop():
+        cancel.set()
+        status_var.set("Останавливаю…")
+
+    def on_close():
+        try: preview_player.stop()
+        except Exception: pass
+        try: voice_picker._close()
+        except Exception: pass
+        collect_settings()
+        save_settings(settings)
+        root.destroy()
+
+    cancel_btn.configure(command=stop)
+    root.protocol("WM_DELETE_WINDOW", on_close)
+
+    inp = BASE / "input"
+    if inp.is_dir():
+        for p in sorted(inp.iterdir()):
+            if p.is_file() and p.suffix.lower() in SUPPORTED_EXT and p.name not in hidden_input:
+                files.append(str(p))
+    refresh_list()
+    update_eleven_ui()
+    update_rate_range()
+    apply_theme()
+    for pr in problems: log_line("⚠ " + pr)
+    if not dnd: log_line("ℹ Перетаскивание файлов недоступно.")
+    poll()
+    poll_voices()
+    poll_previews()
+    poll_ipa()
+    root.mainloop()
+
+
+def main():
+    problems = prepare()
+    if not find_ffmpeg():
+        problems.append("ffmpeg не найден — создание аудио не заработает.")
+    dnd = None
+    try:
+        from tkinterdnd2 import DND_FILES, TkinterDnD
+        dnd = (TkinterDnD, DND_FILES)
+    except Exception:
+        pass
+    run_gui(problems, dnd)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        fatal(traceback.format_exc())
+        raise

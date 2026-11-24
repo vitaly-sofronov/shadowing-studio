@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Сгенерированное аудио и разметка
+output/
+*.mp3
+*.timeline.json
+*_chunks.txt
+
+# Личные тексты .ss (остаются на диске, но не в репозитории)
+input/*.ss
+
+# Локальные настройки и логи
+settings.json
+error.log
+
+# Служебное
+.venv/
+venv/
+.idea/
+.vscode/
+Thumbs.db
+desktop.ini
