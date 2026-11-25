@@ -77,6 +77,7 @@ DEFAULTS = {
     "eleven_previews": {},
     "rate": 0, "repeats": 3, "pause": 20,
     "out": str(BASE / "output"), "open_after": True, "overwrite": False,
+    "vlc_out": "",
     "player_font": 30, "player_speed": 1.0, "player_show_wipa": False,
     "fav_voices": [],
     "hidden_input_files": [],
@@ -456,9 +457,13 @@ def _srt_time(t):
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
-def build_srt(timeline):
-    """SRT-субтитры по таймингам: каждый повтор фрагмента — отдельная реплика."""
+def build_srt(timeline, lang="en"):
+    """SRT-субтитры по таймингам: каждый повтор фрагмента — отдельная реплика.
+
+    lang="en" — оригинальный текст, lang="ru" — перевод (если он есть).
+    """
     texts = timeline.get("texts") or []
+    trans = timeline.get("translation") or {}
     cues = []
     for e in timeline.get("entries", []):
         try:
@@ -468,7 +473,8 @@ def build_srt(timeline):
             continue
         if not 0 <= i < len(texts):
             continue
-        text = re.sub(r"\s+", " ", str(texts[i])).strip()
+        raw = trans.get(str(i + 1).zfill(2), "") if lang == "ru" else texts[i]
+        text = re.sub(r"\s+", " ", str(raw or "")).strip()
         if text:
             cues.append((t0, t2, text))
     cues.sort(key=lambda c: c[0])
@@ -479,36 +485,48 @@ def build_srt(timeline):
 
 
 def export_vlc(mp3, timeline, outdir):
-    """Готовит пару файлов для телефона:
-    <имя>.mp4 — видео с зашитыми субтитрами (аудио копируется без перекодирования),
-    <имя>.srt — те же субтитры отдельным файлом.
+    """Готовит урок для телефона в отдельной папке:
+    <имя>.mp4 — видео с двумя переключаемыми дорожками субтитров
+                (English — по умолчанию, Русский — по желанию),
+    <имя>.en.srt / <имя>.ru.srt — те же субтитры отдельными файлами.
+    Аудио копируется без перекодирования.
     """
     mp3 = Path(mp3)
     outdir = Path(outdir)
-    srt_text = build_srt(timeline)
-    if not srt_text:
+    srt_en_text = build_srt(timeline, "en")
+    if not srt_en_text:
         raise ValueError("в timeline нет реплик")
+    srt_ru_text = build_srt(timeline, "ru")
     outdir.mkdir(parents=True, exist_ok=True)
-    srt_path = outdir / (mp3.stem + ".srt")
-    srt_path.write_text(srt_text, encoding="utf-8")
+    srt_en = outdir / (mp3.stem + ".en.srt")
+    srt_en.write_text(srt_en_text, encoding="utf-8")
+
     mp4_path = outdir / (mp3.stem + ".mp4")
-    style = ("FontName=Arial,FontSize=26,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
-             "BackColour=&H80000000,BorderStyle=3,Outline=1,Shadow=0,WrapStyle=0,"
-             "MarginV=36,MarginL=48,MarginR=48")
-    sub_name = srt_path.name.replace("'", r"\'")
-    vf = f"subtitles='{sub_name}':force_style='{style}'"
     ff = shutil.which("ffmpeg") or "ffmpeg"
-    r = subprocess.run(
-        [ff, "-y", "-f", "lavfi", "-i", "color=c=black:s=1280x720:r=5",
-         "-i", str(mp3), "-vf", vf, "-map", "0:v", "-map", "1:a",
-         "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage",
-         "-crf", "30", "-pix_fmt", "yuv420p", "-c:a", "copy", "-shortest", str(mp4_path)],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-        stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, cwd=str(outdir))
+    cmd = [ff, "-y", "-f", "lavfi", "-i", "color=c=black:s=1280x720:r=5",
+           "-i", str(mp3), "-i", srt_en.name]
+    maps = ["-map", "0:v", "-map", "1:a", "-map", "2:s"]
+    srt_ru = None
+    if srt_ru_text:
+        srt_ru = outdir / (mp3.stem + ".ru.srt")
+        srt_ru.write_text(srt_ru_text, encoding="utf-8")
+        cmd += ["-i", srt_ru.name]
+        maps += ["-map", "3:s"]
+    cmd += maps
+    cmd += ["-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage",
+            "-crf", "30", "-pix_fmt", "yuv420p", "-c:a", "copy", "-c:s", "mov_text",
+            "-metadata:s:s:0", "language=eng", "-metadata:s:s:0", "title=English",
+            "-disposition:s:0", "default"]
+    if srt_ru_text:
+        cmd += ["-metadata:s:s:1", "language=rus", "-metadata:s:s:1", "title=Русский",
+                "-disposition:s:1", "0"]
+    cmd += ["-shortest", str(mp4_path)]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, cwd=str(outdir))
     if r.returncode != 0 or not mp4_path.exists():
         tail = (r.stderr or "").strip().splitlines()
         raise RuntimeError(tail[-1] if tail else "ffmpeg не смог собрать mp4")
-    return srt_path, mp4_path
+    return srt_en, srt_ru, mp4_path
 
 
 def build_file(chunks, extras, tts_hints, out, cfg, step, cancel):
@@ -2431,8 +2449,14 @@ def run_gui(problems, dnd):
                     vlc_btn.configure(state="normal")
                     status_var.set(f"Для VLC готово: {m[1]} из {m[2]}")
                     if m[1] and open_var.get():
-                        try: reveal(m[3])
-                        except Exception as e: log_line(f"Не удалось открыть папку: {e}")
+                        try:
+                            if os.name == "nt":
+                                os.startfile(m[3])
+                            else:
+                                subprocess.Popen(["open" if sys.platform == "darwin"
+                                                  else "xdg-open", m[3]])
+                        except Exception as e:
+                            log_line(f"Не удалось открыть папку: {e}")
                 elif m[0] == "done":
                     finish(f"Готово! Файлов создано: {len(m[1])}")
                     bar["value"] = bar["maximum"]
@@ -2568,7 +2592,14 @@ def run_gui(problems, dnd):
         if not ready:
             status_var.set("Нечего экспортировать для VLC")
             return
-        outdir = Path(out_var.get()) / "mobile"
+        initial = settings.get("vlc_out") or out_var.get()
+        picked = filedialog.askdirectory(title="Куда сохранить уроки для телефона",
+                                         initialdir=initial)
+        if not picked:
+            return
+        base = Path(picked)
+        settings["vlc_out"] = str(base)
+        save_settings(settings)
         gen_all_btn.configure(state="disabled")
         gen_sel_btn.configure(state="disabled")
         vlc_btn.configure(state="disabled")
@@ -2578,13 +2609,15 @@ def run_gui(problems, dnd):
             done = 0
             for name, mp3, tl in ready:
                 try:
-                    q.put(("log", f"⤓ {name}: готовлю mp4 и srt…"))
-                    srt, mp4 = export_vlc(mp3, tl, outdir)
-                    q.put(("log", f"✔ {mp4.name} + {srt.name}"))
+                    folder = base / Path(mp3).stem
+                    q.put(("log", f"⤓ {name}: папка {folder.name}…"))
+                    srt_en, srt_ru, mp4 = export_vlc(mp3, tl, folder)
+                    extra = f" + {srt_ru.name}" if srt_ru else ""
+                    q.put(("log", f"✔ {mp4.name} + {srt_en.name}{extra}"))
                     done += 1
                 except Exception as e:
                     q.put(("log", f"✖ {name}: {e}"))
-            q.put(("vlc_done", done, len(ready), str(outdir)))
+            q.put(("vlc_done", done, len(ready), str(base)))
 
         threading.Thread(target=worker, daemon=True).start()
 
