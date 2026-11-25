@@ -61,6 +61,7 @@ APP_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "ShadowingStudio
 FFMPEG_DIR = APP_DIR / "ffmpeg"
 PREVIEW_DIR = APP_DIR / "previews"
 SETTINGS_FILE = BASE / "settings.json"
+LOG_FILE = BASE / "shadowing.log"
 ELEVEN_KEY_FILE = APP_DIR / "elevenlabs.key"
 
 VOICES = [
@@ -122,9 +123,47 @@ def load_settings():
 
 def save_settings(data):
     try:
-        SETTINGS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        atomic_write_text(SETTINGS_FILE, json.dumps(data, ensure_ascii=False, indent=2))
+        return True
+    except Exception as e:
+        log_event(f"Не удалось сохранить настройки: {e}")
+        return False
+
+
+def log_event(text):
+    """Дописывает строку в журнал рядом с программой (старый журнал — в .old.log)."""
+    try:
+        if LOG_FILE.exists() and LOG_FILE.stat().st_size > 1_000_000:
+            old = LOG_FILE.with_name("shadowing.old.log")
+            try:
+                if old.exists():
+                    old.unlink()
+                LOG_FILE.replace(old)
+            except OSError:
+                pass
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(f"[{stamp}] {text}\n")
     except Exception:
         pass
+
+
+def atomic_write_text(path, text, backup=False):
+    """Безопасная запись: сначала во временный файл рядом, затем подмена (os.replace).
+
+    backup=True — перед заменой сохраняет предыдущую версию в <имя>.bak.
+    Так при сбое питания/зависании на диске остаётся целая старая версия.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    if backup and path.exists():
+        try:
+            shutil.copy2(path, path.with_name(path.name + ".bak"))
+        except OSError:
+            pass
+    os.replace(tmp, path)
 
 
 def load_eleven_key():
@@ -139,9 +178,11 @@ def load_eleven_key():
 def save_eleven_key(key):
     try:
         APP_DIR.mkdir(parents=True, exist_ok=True)
-        ELEVEN_KEY_FILE.write_text((key or "").strip(), encoding="utf-8")
-    except Exception:
-        pass
+        atomic_write_text(ELEVEN_KEY_FILE, (key or "").strip())
+        return True
+    except Exception as e:
+        log_event(f"Не удалось сохранить ключ ElevenLabs: {e}")
+        return False
 
 
 def fetch_british_voices(api_key):
@@ -482,6 +523,8 @@ def build_srt(timeline, lang="en"):
             raw = texts[i]
         else:
             raw = source.get(str(i + 1).zfill(2), "")
+            if not str(raw or "").strip() and lang == "ru":
+                raw = texts[i]  # нет перевода — показываем английский текст
         text = re.sub(r"\s+", " ", str(raw or "")).strip()
         if text:
             cues.append((t0, t2, text))
@@ -509,6 +552,20 @@ def export_vlc(mp3, timeline, outdir):
     srt_dir = outdir / "srt"
     srt_dir.mkdir(parents=True, exist_ok=True)
 
+    # Старые srt из корня папки (версии до подпапки srt/) убираем, иначе VLC
+    # подхватит их автоматически и в меню снова будет 4 дорожки вместо 3.
+    for legacy in list(outdir.glob(f"{mp3.stem}.*.srt")):
+        if legacy.parent != outdir:
+            continue
+        dest = srt_dir / legacy.name
+        try:
+            if dest.exists():
+                legacy.unlink()
+            else:
+                legacy.replace(dest)
+        except OSError:
+            pass
+
     streams = []  # (файл srt, заголовок дорожки, язык, включена по умолчанию)
     specs = (("en", "English", "eng", True, srt_en_text),
              ("ru", "Русский", "rus", False, build_srt(timeline, "ru")),
@@ -517,8 +574,17 @@ def export_vlc(mp3, timeline, outdir):
         if not text:
             continue
         p = srt_dir / f"{mp3.stem}.{suffix}.srt"
-        p.write_text(text, encoding="utf-8")
+        atomic_write_text(p, text)
         streams.append((p, title, lang, default))
+
+    # Убираем из srt/ файлы дорожек, которых больше нет (например, заметки удалили).
+    current = {p for p, _t, _l, _d in streams}
+    for stale in srt_dir.glob(f"{mp3.stem}.*.srt"):
+        if stale not in current:
+            try:
+                stale.unlink()
+            except OSError:
+                pass
 
     mp4_path = outdir / (mp3.stem + ".mp4")
     ff = shutil.which("ffmpeg") or "ffmpeg"
@@ -545,9 +611,33 @@ def export_vlc(mp3, timeline, outdir):
     return [p for p, _t, _l, _d in streams], mp4_path
 
 
+def _retryable(e):
+    """Временная ли это ошибка? Ошибки ключа/лимита повторять бессмысленно."""
+    low = str(e).lower()
+    return not any(k in low for k in ("401", "402", "403", "unauthorized", "invalid api key",
+                                      "quota", "payment_required", "forbidden"))
+
+
+async def _synth_with_retries(action, index, cancel, tries=3):
+    """Повторяет запрос озвучки при временных сетевых сбоях (2 с, затем 4 с)."""
+    delay = 2.0
+    for attempt in range(1, tries + 1):
+        try:
+            return await action()
+        except Exception as e:
+            if attempt >= tries or cancel.is_set() or not _retryable(e):
+                raise
+            log_event(f"Озвучка {index:02d}: повтор {attempt}/{tries - 1} после ошибки: {e}")
+            await asyncio.sleep(delay)
+            delay *= 2
+
+
 def build_file(chunks, extras, tts_hints, out, cfg, step, cancel):
     if not chunks:
         raise ValueError("нет отрывков для озвучки")
+    empty = [str(i).zfill(2) for i, c in enumerate(chunks, 1) if not str(c).strip()]
+    if empty:
+        raise ValueError("пустой текст в сегментах: " + ", ".join(empty))
     n = len(chunks)
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
@@ -566,12 +656,18 @@ def build_file(chunks, extras, tts_hints, out, cfg, step, cancel):
                     core.tone_wav(wav, tts_text)
                 elif cfg.engine == "edge":
                     mp3 = tmp / f"c{i:02d}.mp3"
-                    await edge_tts.Communicate(tts_text, cfg.voice, rate=f"{cfg.rate:+d}%").save(str(mp3))
+                    await _synth_with_retries(
+                        lambda: edge_tts.Communicate(tts_text, cfg.voice,
+                                                     rate=f"{cfg.rate:+d}%").save(str(mp3)),
+                        i, cancel)
                     core.to_wav(mp3, wav)
                 elif cfg.engine == "eleven":
                     mp3 = tmp / f"c{i:02d}.mp3"
-                    core.synth_elevenlabs(tts_text, cfg.eleven_voice_id, cfg.eleven_key, mp3,
-                                          speed=1.0 + cfg.rate / 100.0)
+                    await _synth_with_retries(
+                        lambda: asyncio.to_thread(
+                            core.synth_elevenlabs, tts_text, cfg.eleven_voice_id,
+                            cfg.eleven_key, mp3, 1.0 + cfg.rate / 100.0),
+                        i, cancel)
                     core.to_wav(mp3, wav)
                 else:
                     raise ValueError(f"неизвестный движок: {cfg.engine}")
@@ -610,9 +706,9 @@ def build_file(chunks, extras, tts_hints, out, cfg, step, cancel):
               "translation": extras.get("translation", {}),
               "notes": extras.get("notes", {}),
               "entries": timeline}
-        sp.timeline_path(out).write_text(json.dumps(tl, ensure_ascii=False), encoding="utf-8")
-    except Exception:
-        pass
+        atomic_write_text(sp.timeline_path(out), json.dumps(tl, ensure_ascii=False))
+    except Exception as e:
+        log_event(f"Не удалось записать тайминги для {out}: {e}")
     step("Склейка завершена")
     return real, expected
 
@@ -772,7 +868,11 @@ class PreviewPlayer:
 # Проигрывание отрезка готового mp3 (предпрослушивание в редакторе)
 # --------------------------------------------------------------------------
 class SegmentPlayer:
-    """Декодирует mp3 один раз и играет заданный отрезок [t0, t1]."""
+    """Декодирует только нужный отрезок mp3 (по таймингам) и играет его.
+
+    Так редактор не держит в памяти весь файл (20 минут ≈ 100 МБ), а грузит
+    небольшой кусок вокруг выбранной фразы.
+    """
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -784,6 +884,7 @@ class SegmentPlayer:
         self._stream = None
         self._stream_sr = None
         self._src = None
+        self._range = None  # (начало, конец) загруженного куска в секундах
 
     @staticmethod
     def _pick_sr():
@@ -796,11 +897,16 @@ class SegmentPlayer:
             return 44100
 
     @staticmethod
-    def _decode(path, sr):
-        r = subprocess.run(
-            ["ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-ar", str(sr),
-             "-f", "s16le", "-"],
-            capture_output=True, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    def _decode(path, sr, start=0.0, dur=None):
+        cmd = ["ffmpeg", "-v", "error"]
+        if start > 0:
+            cmd += ["-ss", f"{start:.3f}"]
+        cmd += ["-i", str(path)]
+        if dur is not None:
+            cmd += ["-t", f"{dur:.3f}"]
+        cmd += ["-ac", "1", "-ar", str(sr), "-f", "s16le", "-"]
+        r = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL,
+                           creationflags=NO_WINDOW)
         if r.returncode != 0 or not r.stdout:
             raise RuntimeError("ffmpeg не смог прочитать звук")
         return r.stdout[: len(r.stdout) // 2 * 2]
@@ -810,24 +916,31 @@ class SegmentPlayer:
         p = Path(path)
         return (str(p), p.stat().st_mtime)
 
-    def loaded(self, path):
+    def loaded(self, path, t0, t1):
         try:
             key = self._key(path)
         except OSError:
             return False
         with self._lock:
-            return self._src == key and bool(self._pcm)
+            if not (self._src == key and self._pcm and self._range):
+                return False
+            return self._range[0] <= float(t0) and float(t1) <= self._range[1]
 
-    def ensure_loaded(self, path):
-        """Декодирует файл в память (можно вызывать из фонового потока)."""
+    def ensure_loaded(self, path, t0, t1):
+        """Декодирует кусок вокруг [t0, t1] (можно вызывать из фонового потока)."""
         key = self._key(path)
         with self._lock:
-            if self._src == key and self._pcm:
+            if (self._src == key and self._pcm and self._range
+                    and self._range[0] <= float(t0) and float(t1) <= self._range[1]):
                 return True
+        pad = 0.25
+        start = max(0.0, float(t0) - pad)
+        dur = max(0.4, float(t1) + pad - start)
         sr = self._pick_sr()
-        pcm = self._decode(path, sr)
+        pcm = self._decode(path, sr, start, dur)
         with self._lock:
             self._pcm, self._sr, self._src = pcm, sr, key
+            self._range = (start, start + len(pcm) / 2 / sr)
             self._pos = self._end = 0
             self._playing = False
         return True
@@ -836,9 +949,10 @@ class SegmentPlayer:
         with self._lock:
             if not self._pcm:
                 return False
+            base = self._range[0] if self._range else 0.0
             total = len(self._pcm) // 2
-            start = max(0, int(float(t0) * self._sr))
-            end = min(total, int(float(t1) * self._sr))
+            start = max(0, int((float(t0) - base) * self._sr))
+            end = min(total, int((float(t1) - base) * self._sr))
             if end <= start:
                 return False
             self._pos, self._end, self._playing = start, end, True
@@ -1270,26 +1384,28 @@ class VoicePicker(tk.Frame):
 # Свои окна в стиле программы (вместо системных messagebox / askdirectory)
 # --------------------------------------------------------------------------
 class MsgDialog(tk.Toplevel):
-    """Сообщение или подтверждение в цветах программы."""
+    """Сообщение, подтверждение или выбор из нескольких кнопок — в цветах программы."""
 
-    def __init__(self, master, pal, title, text, kind="info", confirm=False):
+    def __init__(self, master, pal, title, text, kind="info", confirm=False,
+                 choices=None, cancel_value=False):
         super().__init__(master)
         self.result = False
+        self._cancel_value = cancel_value
         self._pal = pal
         self.title(title)
         self.configure(bg=pal["app"])
         self.resizable(False, False)
         self.transient(master.winfo_toplevel())
-        self._build(title, text, kind, confirm)
+        self._build(title, text, kind, confirm, choices)
         self.protocol("WM_DELETE_WINDOW", self._cancel)
         self.bind("<Escape>", lambda e: self._cancel())
-        self.bind("<Return>", lambda e: self._ok())
+        self.bind("<Return>", lambda e: self._finish(getattr(self, "_default", True)))
         self.update_idletasks()
         self._center(master)
         self.grab_set()
         self.focus_force()
 
-    def _build(self, title, text, kind, confirm):
+    def _build(self, title, text, kind, confirm, choices=None):
         p = self._pal
         head = tk.Frame(self, bg=p["app"])
         head.pack(fill="x", padx=22, pady=(20, 0))
@@ -1305,7 +1421,17 @@ class MsgDialog(tk.Toplevel):
 
         row = tk.Frame(self, bg=p["app"])
         row.pack(fill="x", padx=22, pady=(20, 18))
-        if confirm:
+        self._default = True
+        if choices:
+            # Кнопки передаются слева направо; крайняя правая размещается первой.
+            for label, value, accent, is_default in reversed(choices):
+                b = ttk.Button(row, text=label, style="Accent.TButton" if accent else "TButton",
+                               command=lambda v=value: self._finish(v))
+                b.pack(side="right", padx=(8, 0))
+                if is_default:
+                    self._default = value
+                    b.focus_set()
+        elif confirm:
             ttk.Button(row, text="Отмена", command=self._cancel).pack(side="right")
             ok = ttk.Button(row, text="Да", style="Accent.TButton", command=self._ok)
             ok.pack(side="right", padx=(0, 8))
@@ -1325,13 +1451,15 @@ class MsgDialog(tk.Toplevel):
         except tk.TclError:
             pass
 
-    def _ok(self):
-        self.result = True
+    def _finish(self, value):
+        self.result = value
         self.destroy()
 
+    def _ok(self):
+        self._finish(True)
+
     def _cancel(self):
-        self.result = False
-        self.destroy()
+        self._finish(self._cancel_value)
 
 
 def show_msg(master, pal, text, title="Shadowing Studio", kind="info"):
@@ -1342,6 +1470,26 @@ def ask_confirm(master, pal, text, title="Shadowing Studio"):
     dlg = MsgDialog(master, pal, title, text, "warning", confirm=True)
     dlg.wait_window()
     return dlg.result
+
+
+def ask_save_changes(master, pal, text="Сохранить изменения перед закрытием?"):
+    """Три варианта: «Сохранить», «Не сохранять», «Отмена»."""
+    dlg = MsgDialog(
+        master, pal, "Несохранённые изменения", text, "warning", cancel_value="cancel",
+        choices=[("Отмена", "cancel", False, False),
+                 ("Не сохранять", "discard", False, False),
+                 ("Сохранить", "save", True, True)])
+    dlg.wait_window()
+    return dlg.result or "cancel"
+
+
+def short_path(path, limit=60):
+    """Сокращает длинный путь до «начало…конец», чтобы кнопки не растягивались."""
+    s = str(path)
+    if len(s) <= limit:
+        return s
+    keep = (limit - 1) // 2
+    return s[:keep] + "…" + s[-keep:]
 
 
 class FolderDialog(tk.Toplevel):
@@ -1359,6 +1507,7 @@ class FolderDialog(tk.Toplevel):
         self._build(title, initial)
         self.protocol("WM_DELETE_WINDOW", self._cancel)
         self.bind("<Escape>", lambda e: self._cancel())
+        self.bind("<Return>", lambda e: self._ok())
         self.update_idletasks()
         self._center(master)
         self.grab_set()
@@ -1381,8 +1530,13 @@ class FolderDialog(tk.Toplevel):
                      font=("Segoe UI", 9)).pack(fill="x", padx=22)
             box = tk.Frame(self, bg=p["app"])
             box.pack(fill="x", padx=22, pady=(4, 0))
+            seen = set()
             for path in self._recent[:5]:
-                b = ttk.Button(box, text=path, command=lambda v=path: self.path_var.set(v))
+                if path in seen:
+                    continue
+                seen.add(path)
+                b = ttk.Button(box, text=short_path(path),
+                               command=lambda v=path: self.path_var.set(v))
                 b.pack(fill="x", pady=1)
 
         row = tk.Frame(self, bg=p["app"])
@@ -1477,14 +1631,15 @@ def run_gui(problems, dnd):
     def P():
         return THEMES[state["theme"]]
 
-    def msg(text, title="Shadowing Studio", kind="info"):
-        show_msg(root, P(), text, title, kind)
+    def msg(text, title="Shadowing Studio", kind="info", parent=None):
+        show_msg(parent or root, P(), text, title, kind)
 
-    def warn(text, title="Shadowing Studio"):
-        show_msg(root, P(), text, title, "warning")
+    def warn(text, title="Shadowing Studio", parent=None):
+        show_msg(parent or root, P(), text, title, "warning")
 
-    def err(text, title="Shadowing Studio"):
-        show_msg(root, P(), text, title, "error")
+    def err(text, title="Shadowing Studio", parent=None):
+        log_event(text)
+        show_msg(parent or root, P(), text, title, "error")
 
     def pick_folder(title, initial, recent=()):
         dlg = FolderDialog(root, P(), title, initial, recent)
@@ -1553,6 +1708,22 @@ def run_gui(problems, dnd):
         st.configure("Treeview", background=p["input"], fieldbackground=p["input"], foreground=p["text"], rowheight=28, borderwidth=0)
         st.configure("Treeview.Heading", background=p["panel"], foreground=p["muted"], borderwidth=0, font=F_SMALL)
         st.map("Treeview", background=[("selected", p["sel"])], foreground=[("selected", p["text"])])
+
+        # Маленькая кнопка-«глаз» для показа скрытых файлов
+        st.configure("Eye.TButton", background=p["panel"], foreground=p["muted"],
+                     bordercolor=p["panel"], lightcolor=p["panel"], darkcolor=p["panel"],
+                     focuscolor=p["panel"], padding=(5, 1), font=("Segoe UI", 10),
+                     relief="flat", borderwidth=0)
+        st.map("Eye.TButton",
+               background=[("active", p["btn_h"]), ("pressed", p["btn_d"])],
+               foreground=[("active", p["text"])])
+        st.configure("EyeOn.TButton", background=p["accent"], foreground=p["white"],
+                     bordercolor=p["accent"], lightcolor=p["accent"], darkcolor=p["accent"],
+                     focuscolor=p["accent"], padding=(5, 1), font=("Segoe UI", 10),
+                     relief="flat", borderwidth=0)
+        st.map("EyeOn.TButton",
+               background=[("active", p["accent_h"]), ("pressed", p["accent_d"])],
+               foreground=[("active", p["white"])])
 
         root.option_add("*TCombobox*Listbox.background", p["input"])
         root.option_add("*TCombobox*Listbox.foreground", p["text"])
@@ -1625,10 +1796,36 @@ def run_gui(problems, dnd):
     fr.pack(fill="x", pady=(10, 0))
     label(fr, textvariable=info_var, fg="muted", font=F_SMALL).pack(side="left")
 
+    show_hidden = {"on": False}
+    eye_btn = ttk.Button(fr, text="👁", width=3, style="Eye.TButton",
+                         command=lambda: toggle_hidden())
+    eye_btn.pack(side="right")
+
     statuses = []
 
     def mp3_for(path):
-        return Path(out_var.get()) / (Path(path).stem + ".mp3")
+        out = out_var.get().strip()
+        base = Path(out) if out else (BASE / "__no_output__")
+        return base / (Path(path).stem + ".mp3")
+
+    def ensure_out_dir():
+        """Проверяет папку сохранения mp3. При проблеме объясняет и возвращает None."""
+        raw = out_var.get().strip()
+        if not raw:
+            warn("Укажите папку для готовых файлов (раздел «Сохранение»).")
+            return None
+        p = Path(raw)
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+            if not os.access(p, os.W_OK):
+                raise PermissionError("нет прав на запись")
+            probe = p / ".write_test"
+            probe.write_text("", encoding="utf-8")
+            probe.unlink()
+        except Exception as e:
+            err(f"Не удалось использовать папку для готовых файлов:\n{p}\n\n{e}")
+            return None
+        return p
 
     def file_status(path):
         mp3 = mp3_for(path)
@@ -1640,6 +1837,25 @@ def run_gui(problems, dnd):
             return 'ready'
         except OSError:
             return 'none'
+
+    wipa_cache = {}
+
+    def has_wipa(f):
+        """Есть ли в .ss транскрипция Wiktionary (результат кэшируется по времени файла)."""
+        try:
+            mt = os.path.getmtime(f)
+        except OSError:
+            return False
+        hit = wipa_cache.get(f)
+        if hit and hit[0] == mt:
+            return hit[1]
+        try:
+            data = Path(f).read_text(encoding="utf-8", errors="ignore")
+            flag = '"wiktionary_ipa"' in data
+        except OSError:
+            flag = False
+        wipa_cache[f] = (mt, flag)
+        return flag
 
     def refresh_list():
         p = P()
@@ -1658,7 +1874,7 @@ def run_gui(problems, dnd):
             else: prefix = ""
             
             tags = [st] if st in ("ready", "outdated") else []
-            ipa_icon = "✅" if os.path.exists(f) and '"wiktionary_ipa"' in Path(f).read_text(encoding="utf-8", errors="ignore") else "🔤"
+            ipa_icon = "✅" if has_wipa(f) else "🔤"
             if ipa_icon == "✅": tags.append("wipa")
             
             tree.insert("", "end", iid=str(i), values=(prefix, Path(f).name, ipa_icon), tags=tuple(tags))
@@ -1672,6 +1888,28 @@ def run_gui(problems, dnd):
             info = "Список пуст"
         info_var.set(info)
         update_gen_buttons()
+
+    def input_ss_files():
+        inp = BASE / "input"
+        if not inp.is_dir():
+            return []
+        return sorted(p for p in inp.iterdir()
+                      if p.is_file() and p.suffix.lower() in SUPPORTED_EXT)
+
+    def toggle_hidden():
+        """Показать/скрыть файлы, убранные из списка (они запомнены в настройках)."""
+        show_hidden["on"] = not show_hidden["on"]
+        inp = BASE / "input"
+        if show_hidden["on"]:
+            for p in input_ss_files():
+                if p.name in hidden_input and str(p) not in files:
+                    files.append(str(p))
+            eye_btn.configure(style="EyeOn.TButton")
+        else:
+            files[:] = [f for f in files
+                        if not (Path(f).parent == inp and Path(f).name in hidden_input)]
+            eye_btn.configure(style="Eye.TButton")
+        refresh_list()
 
     def on_tree_motion(event):
         region = tree.identify("region", event.x, event.y)
@@ -1725,7 +1963,7 @@ def run_gui(problems, dnd):
                 data = json.loads(Path(path).read_text("utf-8"))
                 for seg in data.get("segments", []):
                     seg["wiktionary_ipa"] = generate_wiktionary_ipa(seg.get("text", ""))
-                Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
+                atomic_write_text(Path(path), json.dumps(data, ensure_ascii=False, indent=2), backup=True)
                 q_ipa.put(("ok", i))
             except Exception as e:
                 q_ipa.put(("err", i, str(e)))
@@ -1847,7 +2085,7 @@ def run_gui(problems, dnd):
                 if not seg.get("id"):
                     seg["id"] = f"{i:02d}"
         except Exception as e:
-            err(f"Не удалось прочитать: {e}", "Ошибка")
+            err(f"Не удалось прочитать: {e}", "Ошибка", parent=dlg)
             dlg.destroy()
             return
 
@@ -1886,17 +2124,18 @@ def run_gui(problems, dnd):
         # По умолчанию: только текст + одна транскрипция (Wiktionary, если есть)
         has_wipa = any(norm_wipa(seg.get("wiktionary_ipa")) for seg in model["segments"])
         defaults = {"num": False, "ipa": not has_wipa, "wipa": has_wipa,
-                    "ru": False, "note": False}
+                    "ru": False, "note": False, "tts": False}
         show_vars = {}
         chk_row = tk.Frame(dlg, bg=p["app"])
         chk_row.pack(fill="x", padx=18, pady=(0, 8))
         tk.Label(chk_row, text="Показать:", bg=p["app"], fg=p["muted"], font=F_SMALL).pack(side="left")
         for key, lbl in (("num", "№"), ("ipa", "IPA"), ("wipa", "Wiktionary"),
-                         ("ru", "Ru"), ("note", "Note")):
+                         ("ru", "Ru"), ("note", "Note"), ("tts", "TTS")):
             show_vars[key] = tk.BooleanVar(value=defaults[key])
             CheckButton(chk_row, lbl, show_vars[key], P, bg_key="app").pack(side="left", padx=(10, 0))
 
         box = tk.Text(dlg, wrap="word", bd=0, relief="flat", highlightthickness=1, height=8,
+                      undo=True, maxundo=-1, autoseparators=True,
                       highlightbackground=p["border"], highlightcolor=p["accent"], bg=p["input"],
                       fg=p["text"], insertbackground=p["text"], selectbackground=p["sel"],
                       font=("Segoe UI", 11), padx=10, pady=8)
@@ -1907,7 +2146,9 @@ def run_gui(problems, dnd):
         box.tag_configure("text", font=("Segoe UI", 12))
         box.tag_configure("ipa", foreground=p["accent_h"], font=("Segoe UI", 10))
         box.tag_configure("wipa", foreground="#20c997", font=("Segoe UI", 10))
-        box.tag_configure("meta", foreground=p["muted"], font=("Segoe UI", 9, "italic"))
+        box.tag_configure("ru", foreground=p["muted"], font=("Segoe UI", 9, "italic"))
+        box.tag_configure("note", foreground=p["muted"], font=("Segoe UI", 9, "italic"))
+        box.tag_configure("tts", foreground=p["muted"], font=("Segoe UI", 9, "italic"))
 
         def trans_for(seg):
             """Список (поле, строка) для показа транскрипции в сегменте."""
@@ -1926,16 +2167,13 @@ def run_gui(problems, dnd):
                 return [("ipa", f"/{ipa}/")]
             return []
 
-        block_fields = []  # какие поля реально выведены в каждом блоке (для collect)
+        saved = {"text": "", "name": stem}
 
         def render():
             box.delete("1.0", "end")
-            block_fields.clear()
             for bi, seg in enumerate(model["segments"]):
-                fields = []
                 if show_vars["num"].get():
                     box.insert("end", f"{str(seg.get('id', '')).zfill(2)}\n", "id")
-                    fields.append("id")
                 if audio_state != "none":
                     tag = f"seg{bi}"
                     box.insert("end", "▶  ", (tag,))
@@ -1945,71 +2183,98 @@ def run_gui(problems, dnd):
                     box.tag_bind(tag, "<Enter>", lambda e: box.configure(cursor="hand2"))
                     box.tag_bind(tag, "<Leave>", lambda e: box.configure(cursor=""))
                 box.insert("end", f"{seg.get('text', '')}\n", "text")
-                fields.append("text")
                 for key, line in trans_for(seg):
                     box.insert("end", line + "\n", key)
-                    fields.append(key)
                 if show_vars["ru"].get() and seg.get("translation"):
-                    box.insert("end", f"RU: {seg['translation']}\n", "meta")
-                    fields.append("ru")
+                    box.insert("end", f"RU: {seg['translation']}\n", ("ru",))
                 if show_vars["note"].get() and seg.get("note"):
-                    box.insert("end", f"NOTE: {seg['note']}\n", "meta")
-                    fields.append("note")
+                    box.insert("end", f"NOTE: {seg['note']}\n", ("note",))
+                if show_vars["tts"].get() and seg.get("tts_hint"):
+                    box.insert("end", f"TTS: {seg['tts_hint']}\n", ("tts",))
                 box.insert("end", "\n")
-                block_fields.append(tuple(fields))
+            saved["text"] = box.get("1.0", "end-1c")
+            saved["name"] = name_var.get().strip()
+
+        def line_tags(ln):
+            """Теги, которыми строка была выведена (надёжнее, чем догадки по тексту)."""
+            raw = box.get(f"{ln}.0", f"{ln}.end")
+            tags = set(box.tag_names(f"{ln}.0"))
+            m = re.match(r"\s*▶\s*", raw)
+            if m:
+                tags |= set(box.tag_names(f"{ln}.{m.end()}"))
+            return tags
 
         def collect():
-            """Разбирает видимое содержимое Text обратно в модель; скрытые поля не затираются."""
+            """Разбирает видимое содержимое обратно в модель.
+
+            Тип строки определяется тегом (id/ipa/wipa/ru/note/tts), а не видом текста:
+            так английская фраза с «/…/» или началом «RU:» не превращается в служебную.
+            """
             segs = model.get("segments", [])
-            blocks = box.get("1.0", "end-1c").strip().split("\n\n")
             new_segs = []
-            for bi, block in enumerate(blocks):
-                lines = [l.strip() for l in block.splitlines() if l.strip()]
-                if not lines:
-                    continue
-                fields = block_fields[bi] if bi < len(block_fields) else ()
-                prev = segs[bi] if bi < len(segs) else {}
-                seg = dict(prev)
-                # ID: если номер выводился, первая строка блока — номер
-                sid = None
-                if "id" in fields and re.fullmatch(r"\d{1,4}", lines[0]):
-                    sid = str(int(lines.pop(0))).zfill(2)
-                if sid is None:
-                    sid = str(prev.get("id") or "").zfill(2) or f"{bi + 1:02d}"
-                seg["id"] = sid
-                text_parts, ipa_lines = [], []
-                for line in lines:
-                    line = re.sub(r"^▶\s*", "", line)  # значок прослушивания не часть текста
-                    if not line:
-                        continue
-                    if len(line) > 2 and line.startswith("/") and line.endswith("/"):
-                        ipa_lines.append(line)
-                    elif line.startswith("RU:"):
-                        seg["translation"] = line[3:].strip()
-                    elif line.startswith("NOTE:"):
-                        seg["note"] = line[5:].strip()
-                    else:
-                        text_parts.append(line)
-                seg["text"] = " ".join(text_parts)
-                # Транскрипция: поля берём в том порядке, в каком они были выведены
-                keys = [f for f in fields if f in ("ipa", "wipa")]
-                if keys:
-                    for j, key in enumerate(keys):
-                        val = ipa_lines[j] if j < len(ipa_lines) else ""
-                        if key == "wipa":
-                            seg["wiktionary_ipa"] = norm_wipa(val)
-                        else:
-                            seg["ipa"] = val.strip("/")
-                elif ipa_lines:
-                    # Пользователь добавил транскрипцию там, где её не было
-                    if show_vars["wipa"].get():
-                        seg["wiktionary_ipa"] = norm_wipa(ipa_lines[0])
-                    else:
-                        seg["ipa"] = ipa_lines[0].strip("/")
+
+            def finalize(seg):
+                if seg is None:
+                    return
+                seg["text"] = " ".join(seg.pop("_text", []))
+                if not str(seg.get("id") or "").strip():
+                    seg["id"] = f"{len(new_segs) + 1:02d}"
                 for k in ("ipa", "wiktionary_ipa", "translation", "note", "tts_hint"):
                     seg.setdefault(k, "")
                 new_segs.append(seg)
+
+            cur = None
+            last = int(box.index("end-1c").split(".")[0])
+            for ln in range(1, last + 1):
+                raw = box.get(f"{ln}.0", f"{ln}.end")
+                line = raw.strip()
+                if not line:
+                    finalize(cur)
+                    cur = None
+                    continue
+                if cur is None:
+                    bi = len(new_segs)
+                    # Скрытые поля (не выведенные на экран) сохраняем как были
+                    cur = dict(segs[bi]) if bi < len(segs) else {}
+                    cur["_text"] = []
+                tags = line_tags(ln)
+                if "id" in tags and re.fullmatch(r"\d{1,4}", line) and not cur["_text"]:
+                    cur["id"] = str(int(line)).zfill(2)
+                    continue
+                if "ru" in tags:
+                    cur["translation"] = line[3:].strip() if line.startswith("RU:") else line
+                elif "note" in tags:
+                    cur["note"] = line[5:].strip() if line.startswith("NOTE:") else line
+                elif "tts" in tags:
+                    cur["tts_hint"] = line[4:].strip() if line.startswith("TTS:") else line
+                elif not tags and line.startswith("RU:"):
+                    cur["translation"] = line[3:].strip()
+                elif not tags and line.startswith("NOTE:"):
+                    cur["note"] = line[5:].strip()
+                elif not tags and line.startswith("TTS:"):
+                    cur["tts_hint"] = line[4:].strip()
+                else:
+                    line = re.sub(r"^▶\s*", "", line)
+                    if "ipa" in tags:
+                        cur["ipa"] = line.strip("/").strip()
+                    elif "wipa" in tags:
+                        cur["wiktionary_ipa"] = norm_wipa(line)
+                    elif not tags and len(line) > 2 and line.startswith("/") and line.endswith("/"):
+                        # Строка без тегов (например, вставлена вручную)
+                        if show_vars["wipa"].get() and not show_vars["ipa"].get():
+                            cur["wiktionary_ipa"] = norm_wipa(line)
+                        else:
+                            cur["ipa"] = line.strip("/").strip()
+                    else:
+                        cur["_text"].append(line)
+            finalize(cur)
             model["segments"] = new_segs
+
+        def is_dirty():
+            collect()
+            return (box.get("1.0", "end-1c") != saved["text"]
+                    or name_var.get().strip() != saved["name"])
+
 
         def on_toggle(*_):
             collect()
@@ -2083,7 +2348,11 @@ def run_gui(problems, dnd):
             if seg_player.playing and play_state["i"] == i:
                 stop_audio()
                 return "break"
-            if seg_player.loaded(mp3_path):
+            take = first_take.get(i)
+            if not take:
+                play_status.configure(text="нет таймингов")
+                return "break"
+            if seg_player.loaded(mp3_path, take["t0"], take["t1"]):
                 start_audio(i)
                 return "break"
             if play_state["loading"] == i:
@@ -2093,7 +2362,7 @@ def run_gui(problems, dnd):
 
             def worker():
                 try:
-                    seg_player.ensure_loaded(mp3_path)
+                    seg_player.ensure_loaded(mp3_path, take["t0"], take["t1"])
                     q_play.put(("loaded", i))
                 except Exception as e:
                     q_play.put(("error", str(e)))
@@ -2128,15 +2397,36 @@ def run_gui(problems, dnd):
         play_status.configure(text=default_hint())
         dlg.after(120, poll_play)
 
-        def close_editor():
+        def close_editor(force=False):
+            if not force and is_dirty():
+                choice = ask_save_changes(dlg, P())
+                if choice == "cancel":
+                    return
+                if choice == "save" and not save("save"):
+                    return
             seg_player.close()
             dlg.destroy()
+
+        def rename_audio(old_ss, new_ss):
+            """Переименовывает готовое аудио вместе с .ss, чтобы его не пришлось создавать заново."""
+            try:
+                old_mp3 = mp3_for(old_ss)
+                new_mp3 = mp3_for(new_ss)
+                if old_mp3 != new_mp3 and old_mp3.exists() and not new_mp3.exists():
+                    old_mp3.replace(new_mp3)
+                    old_tl = sp.timeline_path(old_mp3)
+                    if old_tl.exists():
+                        old_tl.replace(sp.timeline_path(new_mp3))
+            except OSError as e:
+                log_event(f"Не удалось переименовать аудио: {e}")
 
         dlg.protocol("WM_DELETE_WINDOW", close_editor)
 
         def save(mode="save"):
+            nonlocal path, stem
             if not box.get("1.0", "end-1c").strip():
-                return
+                warn("Текст пуст — сохранять нечего.", parent=dlg)
+                return False
             collect()
             model["metadata"] = model.get("metadata", {})
             model["metadata"]["title"] = name_var.get().strip() or stem
@@ -2149,7 +2439,7 @@ def run_gui(problems, dnd):
                     initialdir=str(Path(path).parent), initialfile=suggested,
                     filetypes=[("Файлы Shadowing Studio", "*.ss"), ("Все файлы", "*.*")])
                 if not picked:
-                    return
+                    return False
                 target = Path(picked)
                 if target.suffix.lower() != ".ss":
                     target = target.with_suffix(".ss")
@@ -2162,17 +2452,45 @@ def run_gui(problems, dnd):
                     target = base.with_name(f"{name}_{k}{base.suffix}")
                     k += 1
             else:
-                target = Path(path)
+                base = Path(path)
+                new_stem = _clean_name(base.stem)
+                if new_stem == base.stem:
+                    target = base
+                else:
+                    target = base.with_name(f"{new_stem}{base.suffix}")
+                    k = 2
+                    while target.exists():
+                        target = base.with_name(f"{new_stem}_{k}{base.suffix}")
+                        k += 1
 
             try:
-                target.write_text(body, encoding="utf-8")
+                atomic_write_text(target, body, backup=True)
             except Exception as e:
-                err(f"Не удалось сохранить: {e}", "Ошибка")
-                return
-            if target != Path(path):
-                add_paths([str(target)])
-            close_editor()
+                err(f"Не удалось сохранить: {e}", "Ошибка", parent=dlg)
+                return False
+            old_path = Path(path)
+            if target != old_path:
+                rename_audio(old_path, target)
+                old_s = str(old_path)
+                if old_s in files:
+                    files[files.index(old_s)] = str(target)
+                else:
+                    add_paths([str(target)])
+                path, stem = str(target), target.stem
+                name_var.set(stem)
+                _update_name_preview()
+            saved["text"] = box.get("1.0", "end-1c")
+            saved["name"] = name_var.get().strip()
+            close_editor(force=True)
             refresh_list()
+            return True
+
+        def _ctrl_s(_e=None):
+            save("save")
+            return "break"
+
+        box.bind("<Control-s>", _ctrl_s)
+        dlg.bind("<Control-s>", _ctrl_s)
 
         ttk.Button(row, text="Отмена", command=close_editor).pack(side="right")
         ttk.Button(row, text="Сохранить", style="Accent.TButton",
@@ -2186,6 +2504,13 @@ def run_gui(problems, dnd):
     def remove_files():
         input_dir = BASE / "input"
         sel = [int(i) for i in tree.selection()]
+        if not sel:
+            return
+        hidden_here = [i for i in sel if Path(files[i]).parent == input_dir]
+        note = ("\n\nФайлы из папки input будут скрыты из списка — вернуть их можно кнопкой 👁."
+                if hidden_here else "")
+        if not ask_confirm(root, P(), f"Убрать из списка файлов: {len(sel)}?{note}"):
+            return
         for idx in reversed(sel):
             f = Path(files[idx])
             if f.parent == input_dir:
@@ -2520,7 +2845,10 @@ def run_gui(problems, dnd):
 
     def update_gen_buttons(*_):
         try:
-            gen_sel_btn.configure(state="normal" if tree.selection() else "disabled")
+            if busy["mode"]:
+                gen_sel_btn.configure(state="disabled")
+            else:
+                gen_sel_btn.configure(state="normal" if tree.selection() else "disabled")
         except tk.TclError:
             pass
 
@@ -2587,6 +2915,7 @@ def run_gui(problems, dnd):
 
     q = queue.Queue()
     cancel = threading.Event()
+    busy = {"mode": None}
 
     def work(jobs, cfg, total):
         done = 0
@@ -2613,6 +2942,7 @@ def run_gui(problems, dnd):
             q.put(("error", friendly_error(e)))
 
     def finish(text):
+        busy["mode"] = None
         status_var.set(text)
         gen_all_btn.configure(state="normal")
         vlc_btn.configure(state="normal")
@@ -2629,17 +2959,27 @@ def run_gui(problems, dnd):
                 elif m[0] == "log":
                     log_line(m[1])
                 elif m[0] == "vlc_done":
+                    done, total, base_dir = m[1], m[2], m[3]
+                    was_cancelled = len(m) > 4 and m[4]
+                    busy["mode"] = None
+                    cancel_btn.configure(state="disabled")
                     gen_all_btn.configure(state="normal")
                     gen_sel_btn.configure(state="normal" if tree.selection() else "disabled")
                     vlc_btn.configure(state="normal")
-                    status_var.set(f"Для VLC готово: {m[1]} из {m[2]}")
-                    if m[1] and open_var.get():
+                    if was_cancelled:
+                        status_var.set(f"Экспорт остановлен: готово {done} из {total}")
+                    else:
+                        status_var.set(f"Для VLC готово: {done} из {total}")
+                    if done == 0 and not was_cancelled:
+                        warn("Не удалось экспортировать ни одного урока.\n"
+                             "Подробности — в журнале внизу окна.")
+                    elif done and open_var.get():
                         try:
                             if os.name == "nt":
-                                os.startfile(m[3])
+                                os.startfile(base_dir)
                             else:
                                 subprocess.Popen(["open" if sys.platform == "darwin"
-                                                  else "xdg-open", m[3]])
+                                                  else "xdg-open", base_dir])
                         except Exception as e:
                             log_line(f"Не удалось открыть папку: {e}")
                 elif m[0] == "done":
@@ -2701,8 +3041,7 @@ def run_gui(problems, dnd):
                 return None
         return cfg
 
-    def make_jobs(cfg, indices):
-        outdir = Path(out_var.get())
+    def make_jobs(cfg, indices, outdir):
         jobs, total = [], 0
         for i in indices:
             if not 0 <= i < len(files):
@@ -2718,12 +3057,19 @@ def run_gui(problems, dnd):
             except Exception as e:
                 log_line(f"✖ Не удалось прочитать {name}: {e}")
                 continue
+            empty = [str(k).zfill(2) for k, c in enumerate(chunks, 1) if not str(c).strip()]
+            if empty:
+                log_line(f"⚠ {name}: пустой текст в сегментах {', '.join(empty)} — файл пропущен")
+                continue
             log_line(f"≡ {name}: {tp.describe(chunks)}")
             total += len(chunks) + 1
             jobs.append((f, str(target), chunks, extras, tts_hints))
         return jobs, total
 
     def start(indices=None):
+        if busy["mode"]:
+            warn("Дождитесь завершения текущей операции.")
+            return
         if not files:
             warn("Сначала добавьте файлы .ss.")
             return
@@ -2736,16 +3082,20 @@ def run_gui(problems, dnd):
                 return
         cfg = read_cfg()
         if cfg is None: return
+        out_dir = ensure_out_dir()
+        if out_dir is None:
+            return
         collect_settings()
         save_settings(settings)
         if not find_ffmpeg():
             err("Не найден ffmpeg.")
             return
-        jobs, total = make_jobs(cfg, indices)
+        jobs, total = make_jobs(cfg, indices, out_dir)
         if not jobs:
             status_var.set("Нечего делать: все файлы уже готовы или не читаются")
             return
         cancel.clear()
+        busy["mode"] = "gen"
         bar["value"], bar["maximum"] = 0, total
         gen_all_btn.configure(state="disabled")
         gen_sel_btn.configure(state="disabled")
@@ -2755,6 +3105,9 @@ def run_gui(problems, dnd):
         threading.Thread(target=work, args=(jobs, cfg, total), daemon=True).start()
 
     def export_for_vlc():
+        if busy["mode"]:
+            warn("Дождитесь завершения текущей операции.")
+            return
         if not files:
             warn("Сначала добавьте файлы .ss.")
             return
@@ -2785,14 +3138,20 @@ def run_gui(problems, dnd):
         base = Path(picked)
         settings["vlc_out"] = str(base)
         save_settings(settings)
+        cancel.clear()
+        busy["mode"] = "vlc"
+        bar["value"], bar["maximum"] = 0, len(ready)
         gen_all_btn.configure(state="disabled")
         gen_sel_btn.configure(state="disabled")
         vlc_btn.configure(state="disabled")
+        cancel_btn.configure(state="normal")
         status_var.set("Экспорт для VLC…")
 
         def worker():
             done = 0
-            for name, mp3, tl in ready:
+            for k, (name, mp3, tl) in enumerate(ready, 1):
+                if cancel.is_set():
+                    break
                 try:
                     folder = base / Path(mp3).stem
                     q.put(("log", f"⤓ {name}: папка {folder.name}…"))
@@ -2802,13 +3161,14 @@ def run_gui(problems, dnd):
                     done += 1
                 except Exception as e:
                     q.put(("log", f"✖ {name}: {e}"))
-            q.put(("vlc_done", done, len(ready), str(base)))
+                q.put(("progress", k, len(ready), f"Экспорт: {name}"))
+            q.put(("vlc_done", done, len(ready), str(base), cancel.is_set()))
 
         threading.Thread(target=worker, daemon=True).start()
 
     def stop():
         cancel.set()
-        status_var.set("Останавливаю…")
+        status_var.set("Останавливаю экспорт…" if busy["mode"] == "vlc" else "Останавливаю…")
 
     def on_close():
         try: preview_player.stop()
