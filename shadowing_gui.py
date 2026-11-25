@@ -444,6 +444,73 @@ def prepare_job(path):
     return chunks, extras, tts_hints
 
 
+# --------------------------------------------------------------------------
+# Экспорт для телефона (VLC): mp4 с зашитыми субтитрами + srt
+# --------------------------------------------------------------------------
+def _srt_time(t):
+    t = max(0.0, float(t))
+    ms = int(round(t * 1000))
+    h, rem = divmod(ms, 3_600_000)
+    m, rem = divmod(rem, 60_000)
+    s, ms = divmod(rem, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def build_srt(timeline):
+    """SRT-субтитры по таймингам: каждый повтор фрагмента — отдельная реплика."""
+    texts = timeline.get("texts") or []
+    cues = []
+    for e in timeline.get("entries", []):
+        try:
+            i = int(e["i"])
+            t0, t2 = float(e["t0"]), float(e["t2"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not 0 <= i < len(texts):
+            continue
+        text = re.sub(r"\s+", " ", str(texts[i])).strip()
+        if text:
+            cues.append((t0, t2, text))
+    cues.sort(key=lambda c: c[0])
+    out = []
+    for n, (t0, t2, text) in enumerate(cues, 1):
+        out.append(f"{n}\n{_srt_time(t0)} --> {_srt_time(t2)}\n{text}\n")
+    return "\n".join(out)
+
+
+def export_vlc(mp3, timeline, outdir):
+    """Готовит пару файлов для телефона:
+    <имя>.mp4 — видео с зашитыми субтитрами (аудио копируется без перекодирования),
+    <имя>.srt — те же субтитры отдельным файлом.
+    """
+    mp3 = Path(mp3)
+    outdir = Path(outdir)
+    srt_text = build_srt(timeline)
+    if not srt_text:
+        raise ValueError("в timeline нет реплик")
+    outdir.mkdir(parents=True, exist_ok=True)
+    srt_path = outdir / (mp3.stem + ".srt")
+    srt_path.write_text(srt_text, encoding="utf-8")
+    mp4_path = outdir / (mp3.stem + ".mp4")
+    style = ("FontName=Arial,FontSize=26,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
+             "BackColour=&H80000000,BorderStyle=3,Outline=1,Shadow=0,WrapStyle=0,"
+             "MarginV=36,MarginL=48,MarginR=48")
+    sub_name = srt_path.name.replace("'", r"\'")
+    vf = f"subtitles='{sub_name}':force_style='{style}'"
+    ff = shutil.which("ffmpeg") or "ffmpeg"
+    r = subprocess.run(
+        [ff, "-y", "-f", "lavfi", "-i", "color=c=black:s=1280x720:r=5",
+         "-i", str(mp3), "-vf", vf, "-map", "0:v", "-map", "1:a",
+         "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage",
+         "-crf", "30", "-pix_fmt", "yuv420p", "-c:a", "copy", "-shortest", str(mp4_path)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, cwd=str(outdir))
+    if r.returncode != 0 or not mp4_path.exists():
+        tail = (r.stderr or "").strip().splitlines()
+        raise RuntimeError(tail[-1] if tail else "ffmpeg не смог собрать mp4")
+    return srt_path, mp4_path
+
+
 def build_file(chunks, extras, tts_hints, out, cfg, step, cancel):
     if not chunks:
         raise ValueError("нет отрывков для озвучки")
@@ -2241,6 +2308,8 @@ def run_gui(problems, dnd):
     gen_sel_btn = ttk.Button(acts, text="▶  Выбранные",
                              command=lambda: start([int(i) for i in tree.selection()]))
     gen_sel_btn.pack(side="left", padx=(10, 0))
+    vlc_btn = ttk.Button(acts, text="⤓  Для VLC", command=lambda: export_for_vlc())
+    vlc_btn.pack(side="left", padx=(10, 0))
     cancel_btn = ttk.Button(acts, text="■  Остановить", state="disabled")
     cancel_btn.pack(side="left", padx=(10, 0))
     status_var = tk.StringVar(value="Готово к работе")
@@ -2343,6 +2412,7 @@ def run_gui(problems, dnd):
     def finish(text):
         status_var.set(text)
         gen_all_btn.configure(state="normal")
+        vlc_btn.configure(state="normal")
         cancel_btn.configure(state="disabled")
         refresh_list()
 
@@ -2355,6 +2425,14 @@ def run_gui(problems, dnd):
                     status_var.set(m[3])
                 elif m[0] == "log":
                     log_line(m[1])
+                elif m[0] == "vlc_done":
+                    gen_all_btn.configure(state="normal")
+                    gen_sel_btn.configure(state="normal" if tree.selection() else "disabled")
+                    vlc_btn.configure(state="normal")
+                    status_var.set(f"Для VLC готово: {m[1]} из {m[2]}")
+                    if m[1] and open_var.get():
+                        try: reveal(m[3])
+                        except Exception as e: log_line(f"Не удалось открыть папку: {e}")
                 elif m[0] == "done":
                     finish(f"Готово! Файлов создано: {len(m[1])}")
                     bar["value"] = bar["maximum"]
@@ -2462,9 +2540,53 @@ def run_gui(problems, dnd):
         bar["value"], bar["maximum"] = 0, total
         gen_all_btn.configure(state="disabled")
         gen_sel_btn.configure(state="disabled")
+        vlc_btn.configure(state="disabled")
         cancel_btn.configure(state="normal")
         status_var.set("Начинаю…")
         threading.Thread(target=work, args=(jobs, cfg, total), daemon=True).start()
+
+    def export_for_vlc():
+        if not files:
+            messagebox.showwarning("Shadowing Studio", "Сначала добавьте файлы .ss.")
+            return
+        sel = [int(i) for i in tree.selection()]
+        indices = sel or list(range(len(files)))
+        ready = []
+        for i in indices:
+            if not 0 <= i < len(files):
+                continue
+            f = files[i]
+            mp3 = mp3_for(f)
+            tl = sp.load_timeline(str(mp3))
+            if not mp3.exists():
+                log_line(f"⚠ {Path(f).name}: аудио не создано")
+                continue
+            if tl is None:
+                log_line(f"⚠ {Path(f).name}: нет таймингов — создайте аудио заново")
+                continue
+            ready.append((Path(f).name, mp3, tl))
+        if not ready:
+            status_var.set("Нечего экспортировать для VLC")
+            return
+        outdir = Path(out_var.get()) / "mobile"
+        gen_all_btn.configure(state="disabled")
+        gen_sel_btn.configure(state="disabled")
+        vlc_btn.configure(state="disabled")
+        status_var.set("Экспорт для VLC…")
+
+        def worker():
+            done = 0
+            for name, mp3, tl in ready:
+                try:
+                    q.put(("log", f"⤓ {name}: готовлю mp4 и srt…"))
+                    srt, mp4 = export_vlc(mp3, tl, outdir)
+                    q.put(("log", f"✔ {mp4.name} + {srt.name}"))
+                    done += 1
+                except Exception as e:
+                    q.put(("log", f"✖ {name}: {e}"))
+            q.put(("vlc_done", done, len(ready), str(outdir)))
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def stop():
         cancel.set()
