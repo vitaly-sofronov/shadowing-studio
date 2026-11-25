@@ -460,10 +460,15 @@ def _srt_time(t):
 def build_srt(timeline, lang="en"):
     """SRT-субтитры по таймингам: каждый повтор фрагмента — отдельная реплика.
 
-    lang="en" — оригинальный текст, lang="ru" — перевод (если он есть).
+    lang="en" — оригинальный текст, lang="ru" — перевод, lang="notes" — заметки.
     """
     texts = timeline.get("texts") or []
-    trans = timeline.get("translation") or {}
+    if lang == "ru":
+        source = timeline.get("translation") or {}
+    elif lang == "notes":
+        source = timeline.get("notes") or {}
+    else:
+        source = None
     cues = []
     for e in timeline.get("entries", []):
         try:
@@ -473,7 +478,10 @@ def build_srt(timeline, lang="en"):
             continue
         if not 0 <= i < len(texts):
             continue
-        raw = trans.get(str(i + 1).zfill(2), "") if lang == "ru" else texts[i]
+        if source is None:
+            raw = texts[i]
+        else:
+            raw = source.get(str(i + 1).zfill(2), "")
         text = re.sub(r"\s+", " ", str(raw or "")).strip()
         if text:
             cues.append((t0, t2, text))
@@ -486,9 +494,10 @@ def build_srt(timeline, lang="en"):
 
 def export_vlc(mp3, timeline, outdir):
     """Готовит урок для телефона в отдельной папке:
-    <имя>.mp4 — видео с двумя переключаемыми дорожками субтитров
-                (English — по умолчанию, Русский — по желанию),
-    <имя>.en.srt / <имя>.ru.srt — те же субтитры отдельными файлами.
+    <имя>.mp4 — видео с тремя переключаемыми дорожками субтитров
+                (English — по умолчанию, Русский и Заметки — по желанию),
+    srt/<имя>.*.srt — те же субтитры отдельными файлами (в подпапке,
+                чтобы VLC не подхватывал их автоматически и не дублировал дорожки).
     Аудио копируется без перекодирования.
     """
     mp3 = Path(mp3)
@@ -496,37 +505,44 @@ def export_vlc(mp3, timeline, outdir):
     srt_en_text = build_srt(timeline, "en")
     if not srt_en_text:
         raise ValueError("в timeline нет реплик")
-    srt_ru_text = build_srt(timeline, "ru")
     outdir.mkdir(parents=True, exist_ok=True)
-    srt_en = outdir / (mp3.stem + ".en.srt")
-    srt_en.write_text(srt_en_text, encoding="utf-8")
+    srt_dir = outdir / "srt"
+    srt_dir.mkdir(parents=True, exist_ok=True)
+
+    streams = []  # (файл srt, заголовок дорожки, язык, включена по умолчанию)
+    specs = (("en", "English", "eng", True, srt_en_text),
+             ("ru", "Русский", "rus", False, build_srt(timeline, "ru")),
+             ("notes", "Заметки", "rus", False, build_srt(timeline, "notes")))
+    for suffix, title, lang, default, text in specs:
+        if not text:
+            continue
+        p = srt_dir / f"{mp3.stem}.{suffix}.srt"
+        p.write_text(text, encoding="utf-8")
+        streams.append((p, title, lang, default))
 
     mp4_path = outdir / (mp3.stem + ".mp4")
     ff = shutil.which("ffmpeg") or "ffmpeg"
     cmd = [ff, "-y", "-f", "lavfi", "-i", "color=c=black:s=1280x720:r=5",
-           "-i", str(mp3), "-i", srt_en.name]
-    maps = ["-map", "0:v", "-map", "1:a", "-map", "2:s"]
-    srt_ru = None
-    if srt_ru_text:
-        srt_ru = outdir / (mp3.stem + ".ru.srt")
-        srt_ru.write_text(srt_ru_text, encoding="utf-8")
-        cmd += ["-i", srt_ru.name]
-        maps += ["-map", "3:s"]
+           "-i", str(mp3)]
+    for p, _t, _l, _d in streams:
+        cmd += ["-i", str(p.relative_to(outdir))]
+    maps = ["-map", "0:v", "-map", "1:a"]
+    for k in range(len(streams)):
+        maps += ["-map", f"{2 + k}:s"]
     cmd += maps
     cmd += ["-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage",
-            "-crf", "30", "-pix_fmt", "yuv420p", "-c:a", "copy", "-c:s", "mov_text",
-            "-metadata:s:s:0", "language=eng", "-metadata:s:s:0", "title=English",
-            "-disposition:s:0", "default"]
-    if srt_ru_text:
-        cmd += ["-metadata:s:s:1", "language=rus", "-metadata:s:s:1", "title=Русский",
-                "-disposition:s:1", "0"]
+            "-crf", "30", "-pix_fmt", "yuv420p", "-c:a", "copy", "-c:s", "mov_text"]
+    for k, (_p, title, lang, default) in enumerate(streams):
+        cmd += [f"-metadata:s:s:{k}", f"language={lang}",
+                f"-metadata:s:s:{k}", f"title={title}",
+                f"-disposition:s:{k}", "default" if default else "0"]
     cmd += ["-shortest", str(mp4_path)]
     r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                        stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, cwd=str(outdir))
     if r.returncode != 0 or not mp4_path.exists():
         tail = (r.stderr or "").strip().splitlines()
         raise RuntimeError(tail[-1] if tail else "ffmpeg не смог собрать mp4")
-    return srt_en, srt_ru, mp4_path
+    return [p for p, _t, _l, _d in streams], mp4_path
 
 
 def build_file(chunks, extras, tts_hints, out, cfg, step, cancel):
@@ -2611,9 +2627,9 @@ def run_gui(problems, dnd):
                 try:
                     folder = base / Path(mp3).stem
                     q.put(("log", f"⤓ {name}: папка {folder.name}…"))
-                    srt_en, srt_ru, mp4 = export_vlc(mp3, tl, folder)
-                    extra = f" + {srt_ru.name}" if srt_ru else ""
-                    q.put(("log", f"✔ {mp4.name} + {srt_en.name}{extra}"))
+                    srts, mp4 = export_vlc(mp3, tl, folder)
+                    names = ", ".join(p.name for p in srts)
+                    q.put(("log", f"✔ {mp4.name} (дорожек: {len(srts)}) + srt/: {names}"))
                     done += 1
                 except Exception as e:
                     q.put(("log", f"✖ {name}: {e}"))
