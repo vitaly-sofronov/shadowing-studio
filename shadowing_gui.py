@@ -1267,6 +1267,160 @@ class VoicePicker(tk.Frame):
 
 
 # --------------------------------------------------------------------------
+# Свои окна в стиле программы (вместо системных messagebox / askdirectory)
+# --------------------------------------------------------------------------
+class MsgDialog(tk.Toplevel):
+    """Сообщение или подтверждение в цветах программы."""
+
+    def __init__(self, master, pal, title, text, kind="info", confirm=False):
+        super().__init__(master)
+        self.result = False
+        self._pal = pal
+        self.title(title)
+        self.configure(bg=pal["app"])
+        self.resizable(False, False)
+        self.transient(master.winfo_toplevel())
+        self._build(title, text, kind, confirm)
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+        self.bind("<Escape>", lambda e: self._cancel())
+        self.bind("<Return>", lambda e: self._ok())
+        self.update_idletasks()
+        self._center(master)
+        self.grab_set()
+        self.focus_force()
+
+    def _build(self, title, text, kind, confirm):
+        p = self._pal
+        head = tk.Frame(self, bg=p["app"])
+        head.pack(fill="x", padx=22, pady=(20, 0))
+        icon = {"info": "ℹ", "warning": "⚠", "error": "✖"}.get(kind, "ℹ")
+        color = {"info": p["accent_h"], "warning": "#e8a04c", "error": "#e05c5c"}.get(kind, p["accent_h"])
+        tk.Label(head, text=icon, bg=p["app"], fg=color,
+                 font=("Segoe UI Semibold", 18)).pack(side="left", padx=(0, 12))
+        tk.Label(head, text=title, bg=p["app"], fg=p["text"], anchor="w",
+                 font=("Segoe UI Semibold", 12)).pack(side="left")
+
+        tk.Label(self, text=text, bg=p["app"], fg=p["text"], anchor="w", justify="left",
+                 wraplength=420, font=("Segoe UI", 10)).pack(fill="x", padx=22, pady=(12, 0))
+
+        row = tk.Frame(self, bg=p["app"])
+        row.pack(fill="x", padx=22, pady=(20, 18))
+        if confirm:
+            ttk.Button(row, text="Отмена", command=self._cancel).pack(side="right")
+            ok = ttk.Button(row, text="Да", style="Accent.TButton", command=self._ok)
+            ok.pack(side="right", padx=(0, 8))
+            ok.focus_set()
+        else:
+            ok = ttk.Button(row, text="ОК", style="Accent.TButton", command=self._ok)
+            ok.pack(side="right")
+            ok.focus_set()
+
+    def _center(self, master):
+        try:
+            w, h = self.winfo_reqwidth(), self.winfo_reqheight()
+            top = master.winfo_toplevel()
+            x = top.winfo_rootx() + (top.winfo_width() - w) // 2
+            y = top.winfo_rooty() + (top.winfo_height() - h) // 3
+            self.geometry(f"+{max(0, x)}+{max(0, y)}")
+        except tk.TclError:
+            pass
+
+    def _ok(self):
+        self.result = True
+        self.destroy()
+
+    def _cancel(self):
+        self.result = False
+        self.destroy()
+
+
+def show_msg(master, pal, text, title="Shadowing Studio", kind="info"):
+    MsgDialog(master, pal, title, text, kind).wait_window()
+
+
+def ask_confirm(master, pal, text, title="Shadowing Studio"):
+    dlg = MsgDialog(master, pal, title, text, "warning", confirm=True)
+    dlg.wait_window()
+    return dlg.result
+
+
+class FolderDialog(tk.Toplevel):
+    """Выбор папки в стиле программы: недавние папки + «Обзор…» (системный диалог)."""
+
+    def __init__(self, master, pal, title, initial, recent):
+        super().__init__(master)
+        self.result = None
+        self._pal = pal
+        self._recent = [str(r) for r in recent if r]
+        self.title(title)
+        self.configure(bg=pal["app"])
+        self.resizable(False, False)
+        self.transient(master.winfo_toplevel())
+        self._build(title, initial)
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+        self.bind("<Escape>", lambda e: self._cancel())
+        self.update_idletasks()
+        self._center(master)
+        self.grab_set()
+        self.focus_force()
+
+    def _build(self, title, initial):
+        p = self._pal
+        tk.Label(self, text=title, bg=p["app"], fg=p["text"], anchor="w",
+                 font=("Segoe UI Semibold", 12)).pack(fill="x", padx=22, pady=(20, 10))
+
+        tk.Label(self, text="Папка:", bg=p["app"], fg=p["muted"], anchor="w",
+                 font=("Segoe UI", 9)).pack(fill="x", padx=22)
+        self.path_var = tk.StringVar(value=str(initial or ""))
+        ent = ttk.Entry(self, textvariable=self.path_var, width=58)
+        ent.pack(fill="x", padx=22, pady=(4, 10))
+        ent.focus_set()
+
+        if self._recent:
+            tk.Label(self, text="Недавние:", bg=p["app"], fg=p["muted"], anchor="w",
+                     font=("Segoe UI", 9)).pack(fill="x", padx=22)
+            box = tk.Frame(self, bg=p["app"])
+            box.pack(fill="x", padx=22, pady=(4, 0))
+            for path in self._recent[:5]:
+                b = ttk.Button(box, text=path, command=lambda v=path: self.path_var.set(v))
+                b.pack(fill="x", pady=1)
+
+        row = tk.Frame(self, bg=p["app"])
+        row.pack(fill="x", padx=22, pady=(18, 18))
+        ttk.Button(row, text="Отмена", command=self._cancel).pack(side="right")
+        ok = ttk.Button(row, text="Выбрать", style="Accent.TButton", command=self._ok)
+        ok.pack(side="right", padx=(0, 8))
+        ttk.Button(row, text="Обзор…", command=self._browse).pack(side="left")
+
+    def _browse(self):
+        picked = filedialog.askdirectory(parent=self, title=self.title(),
+                                         initialdir=self.path_var.get() or None)
+        if picked:
+            self.path_var.set(picked)
+
+    def _center(self, master):
+        try:
+            w, h = self.winfo_reqwidth(), self.winfo_reqheight()
+            top = master.winfo_toplevel()
+            x = top.winfo_rootx() + (top.winfo_width() - w) // 2
+            y = top.winfo_rooty() + (top.winfo_height() - h) // 3
+            self.geometry(f"+{max(0, x)}+{max(0, y)}")
+        except tk.TclError:
+            pass
+
+    def _ok(self):
+        path = self.path_var.get().strip()
+        if not path:
+            return
+        self.result = path
+        self.destroy()
+
+    def _cancel(self):
+        self.result = None
+        self.destroy()
+
+
+# --------------------------------------------------------------------------
 # Интерфейс
 # --------------------------------------------------------------------------
 def run_gui(problems, dnd):
@@ -1322,6 +1476,20 @@ def run_gui(problems, dnd):
 
     def P():
         return THEMES[state["theme"]]
+
+    def msg(text, title="Shadowing Studio", kind="info"):
+        show_msg(root, P(), text, title, kind)
+
+    def warn(text, title="Shadowing Studio"):
+        show_msg(root, P(), text, title, "warning")
+
+    def err(text, title="Shadowing Studio"):
+        show_msg(root, P(), text, title, "error")
+
+    def pick_folder(title, initial, recent=()):
+        dlg = FolderDialog(root, P(), title, initial, recent)
+        dlg.wait_window()
+        return dlg.result
 
     def reg(w, **m):
         themed.append((w, m))
@@ -1547,7 +1715,7 @@ def run_gui(problems, dnd):
         if i >= len(files): return
         path = files[i]
         if not path.lower().endswith(".ss"):
-            messagebox.showinfo("IPA", "Генерация Wiktonary IPA доступна только для .ss файлов.")
+            msg("Генерация Wiktonary IPA доступна только для .ss файлов.", "IPA")
             return
             
         tree.set(str(i), "ipa", "⏳")
@@ -1585,10 +1753,10 @@ def run_gui(problems, dnd):
         mp3 = mp3_for(f)
         st_file = statuses[i] if i < len(statuses) else file_status(f)
         if st_file == 'none':
-            messagebox.showinfo("Shadowing Studio", "Аудио для этого файла ещё не создано.")
+            msg("Аудио для этого файла ещё не создано.")
             return
         if st_file == 'outdated':
-            messagebox.showinfo("Shadowing Studio", "Аудио устарело...")
+            msg("Аудио устарело...")
             return
         old = players.get(str(mp3))
         if old is not None:
@@ -1679,7 +1847,7 @@ def run_gui(problems, dnd):
                 if not seg.get("id"):
                     seg["id"] = f"{i:02d}"
         except Exception as e:
-            messagebox.showerror("Ошибка", f"Не удалось прочитать: {e}", parent=dlg)
+            err(f"Не удалось прочитать: {e}", "Ошибка")
             dlg.destroy()
             return
 
@@ -1999,7 +2167,7 @@ def run_gui(problems, dnd):
             try:
                 target.write_text(body, encoding="utf-8")
             except Exception as e:
-                messagebox.showerror("Ошибка", f"Не удалось сохранить: {e}", parent=dlg)
+                err(f"Не удалось сохранить: {e}", "Ошибка")
                 return
             if target != Path(path):
                 add_paths([str(target)])
@@ -2315,7 +2483,8 @@ def run_gui(problems, dnd):
     out_var.trace_add("write", lambda *_: refresh_list())
 
     def pick_out():
-        d = filedialog.askdirectory(title="Папка для mp3", initialdir=out_var.get())
+        d = pick_folder("Папка для mp3", out_var.get(),
+                        [out_var.get(), settings.get("vlc_out")])
         if d: out_var.set(d)
 
     def open_out():
@@ -2486,7 +2655,7 @@ def run_gui(problems, dnd):
                 elif m[0] == "error":
                     finish("Ошибка")
                     log_line("✖ " + m[1])
-                    messagebox.showerror("Shadowing Studio", m[1])
+                    err(m[1])
         except queue.Empty:
             pass
         root.after(100, poll)
@@ -2521,14 +2690,14 @@ def run_gui(problems, dnd):
                 dry=False,
             )
         except (tk.TclError, ValueError):
-            messagebox.showwarning("Shadowing Studio", "Проверьте числа в настройках.")
+            warn("Проверьте числа в настройках.")
             return None
         if cfg.engine == "eleven":
             if not cfg.eleven_voice_id:
-                messagebox.showwarning("Shadowing Studio", "Выберите голос ElevenLabs.")
+                warn("Выберите голос ElevenLabs.")
                 return None
             if not cfg.eleven_key:
-                messagebox.showwarning("Shadowing Studio", "Для ElevenLabs нужен API-ключ.")
+                warn("Для ElevenLabs нужен API-ключ.")
                 return None
         return cfg
 
@@ -2556,21 +2725,21 @@ def run_gui(problems, dnd):
 
     def start(indices=None):
         if not files:
-            messagebox.showwarning("Shadowing Studio", "Сначала добавьте файлы .ss.")
+            warn("Сначала добавьте файлы .ss.")
             return
         if indices is None:
             indices = list(range(len(files)))
         else:
             indices = sorted(set(indices))
             if not indices:
-                messagebox.showwarning("Shadowing Studio", "Выберите файл в списке.")
+                warn("Выберите файл в списке.")
                 return
         cfg = read_cfg()
         if cfg is None: return
         collect_settings()
         save_settings(settings)
         if not find_ffmpeg():
-            messagebox.showerror("Shadowing Studio", "Не найден ffmpeg.")
+            err("Не найден ffmpeg.")
             return
         jobs, total = make_jobs(cfg, indices)
         if not jobs:
@@ -2587,7 +2756,7 @@ def run_gui(problems, dnd):
 
     def export_for_vlc():
         if not files:
-            messagebox.showwarning("Shadowing Studio", "Сначала добавьте файлы .ss.")
+            warn("Сначала добавьте файлы .ss.")
             return
         sel = [int(i) for i in tree.selection()]
         indices = sel or list(range(len(files)))
@@ -2609,8 +2778,8 @@ def run_gui(problems, dnd):
             status_var.set("Нечего экспортировать для VLC")
             return
         initial = settings.get("vlc_out") or out_var.get()
-        picked = filedialog.askdirectory(title="Куда сохранить уроки для телефона",
-                                         initialdir=initial)
+        picked = pick_folder("Куда сохранить уроки для телефона", initial,
+                             [settings.get("vlc_out"), out_var.get()])
         if not picked:
             return
         base = Path(picked)
