@@ -56,7 +56,9 @@ def parse_ss_file(raw_text):
         tts_dict = {}
 
         for i, seg in enumerate(segments, 1):
-            seg_id = str(seg.get("id", i)).zfill(2)
+            # Доп. данные храним по порядковому номеру (01, 02, …), а не по полю id:
+            # плеер и субтитры ищут их именно по номеру, поэтому id не должен влиять.
+            seg_id = f"{i:02d}"
             chunks.append(seg.get("text", ""))
             if seg.get("ipa"):
                 ipa_dict[seg_id] = seg["ipa"]
