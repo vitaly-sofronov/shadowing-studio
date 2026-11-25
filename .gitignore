@@ -12,9 +12,16 @@ output/
 # Личные тексты .ss (остаются на диске, но не в репозитории)
 input/*.ss
 
-# Локальные настройки и логи
+# Локальные настройки, логи и резервные копии
 settings.json
 error.log
+shadowing.log
+shadowing.old.log
+*.bak
+*.tmp
+
+# Личный ключ ElevenLabs
+elevenlabs.key
 
 # Служебное
 .venv/
