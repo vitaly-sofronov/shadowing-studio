@@ -574,16 +574,23 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
     color: var(--accent-ink); font-weight: 700; font-size: 13px;
     display: grid; place-items: center; flex: 0 0 auto;
   }
-  .title { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .title {
+    font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    background: none; border: 0; padding: 4px 0; margin: 0; color: inherit; font-family: inherit;
+    text-align: left; cursor: pointer; min-width: 0;
+  }
+  .title:active { color: var(--accent); }
   .counter { margin-left: auto; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
-  .gear {
+  .gear, .star {
     width: 32px; height: 32px; flex: 0 0 auto; display: grid; place-items: center;
     border: 1px solid transparent; border-radius: 8px; background: transparent;
     color: var(--muted); cursor: pointer; padding: 0;
   }
-  .gear svg { width: 18px; height: 18px; }
-  .gear:active { background: var(--card); }
+  .gear svg, .star svg { width: 18px; height: 18px; }
+  .gear:active, .star:active { background: var(--card); }
   .gear[aria-expanded="true"] { color: var(--accent); border-color: var(--line); background: var(--card); }
+  .star[aria-pressed="true"] { color: var(--accent); }
+  .star[aria-pressed="true"] svg { fill: var(--accent); }
 
   main { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; gap: 10px; min-height: 120px; overflow-y: auto; }
   .phrase {
@@ -642,7 +649,10 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
 <body>
 <header>
   <div class="logo">Ss</div>
-  <div class="title">__TITLE__</div>
+  <button class="title" id="title" title="В начало урока">__TITLE__</button>
+  <button class="star" id="star" aria-label="В избранное" aria-pressed="false" title="В избранное">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+  </button>
   <button class="gear" id="gear" aria-label="Настройки" aria-expanded="false" aria-controls="settings">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
   </button>
@@ -688,6 +698,10 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
     <button class="chip" id="smaller" aria-label="Мельче">A−</button>
     <button class="chip" id="bigger" aria-label="Крупнее">A+</button>
   </div>
+
+  <div class="row">
+    <button class="chip" id="download" aria-label="Скачать избранное">★ Скачать избранное</button>
+  </div>
 </div>
 
 <div class="hint" id="hint"></div>
@@ -722,6 +736,7 @@ const stLeft = document.getElementById('st-left');
 const barFill = document.getElementById('bar-fill');
 
 const KEY = 'ss-player:' + DATA.key;
+const FAV_KEY = 'ss-favorites:' + DATA.key;
 const SIZES = [22, 26, 32];
 const SPEEDS = [0.75, 0.8, 0.85, 0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.2, 1.25];
 const TRACKS = ['ru', 'ipa', 'notes'];
@@ -735,6 +750,69 @@ const state = {
   playing: false,
   settings: false,
 };
+
+// Избранные фрагменты: номера фраз (с нуля), хранятся в памяти телефона
+let favorites = [];
+
+function loadFavorites() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(FAV_KEY) || '[]');
+    if (Array.isArray(saved)) {
+      favorites = saved.filter(n => Number.isInteger(n) && n >= 0 && n < DATA.phrases.length);
+    }
+  } catch (e) { favorites = []; }
+}
+
+function saveFavorites() {
+  try { localStorage.setItem(FAV_KEY, JSON.stringify(favorites)); } catch (e) {}
+}
+
+function isFavorite(i) { return favorites.indexOf(i) >= 0; }
+
+function toggleFavorite() {
+  const i = state.i;
+  const k = favorites.indexOf(i);
+  if (k >= 0) favorites.splice(k, 1); else favorites.push(i);
+  favorites.sort((a, b) => a - b);
+  saveFavorites();
+  render();
+  hintEl.textContent = k >= 0 ? 'убрано из избранного' : 'добавлено в избранное';
+}
+
+function downloadFavorites() {
+  if (!favorites.length) { hintEl.textContent = 'пока ничего не отмечено'; return; }
+  const stamp = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  const data = {
+    format: 'shadowing-favorites',
+    version: 1,
+    lesson: DATA.title,
+    exported: stamp.getFullYear() + '-' + pad(stamp.getMonth() + 1) + '-' + pad(stamp.getDate())
+              + 'T' + pad(stamp.getHours()) + ':' + pad(stamp.getMinutes()) + ':' + pad(stamp.getSeconds()),
+    phrases: favorites.map(i => {
+      const p = DATA.phrases[i] || {};
+      return {
+        n: i + 1,
+        en: p.en || '',
+        ru: p.ru || '',
+        ipa: p.ipa || '',
+        notes: p.notes || '',
+        t0: p.t0 || 0,
+        t1: p.t1 || 0,
+      };
+    }),
+  };
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = DATA.key + '_favorites.json';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  hintEl.textContent = 'избранное сохранено: ' + a.download;
+}
 
 function load() {
   try {
@@ -801,6 +879,14 @@ function render() {
   document.getElementById('bigger').disabled = state.size >= SIZES.length - 1;
   document.getElementById('settings').classList.toggle('open', state.settings);
   document.getElementById('gear').setAttribute('aria-expanded', state.settings ? 'true' : 'false');
+  const star = document.getElementById('star');
+  const fav = isFavorite(state.i);
+  star.setAttribute('aria-pressed', fav ? 'true' : 'false');
+  star.setAttribute('aria-label', fav ? 'Убрать из избранного' : 'В избранное');
+  star.title = fav ? 'Убрать из избранного' : 'В избранное';
+  const dl = document.getElementById('download');
+  dl.disabled = !favorites.length;
+  dl.textContent = favorites.length ? '★ Скачать избранное (' + favorites.length + ')' : '★ Скачать избранное';
   audio.playbackRate = state.speed;
   updateStatus();
   save();
@@ -897,6 +983,17 @@ document.getElementById('gear').addEventListener('click', () => {
   state.settings = !state.settings;
   render();
 });
+document.getElementById('star').addEventListener('click', toggleFavorite);
+document.getElementById('download').addEventListener('click', downloadFavorites);
+
+// Клик по названию — вернуться в самое начало урока
+document.getElementById('title').addEventListener('click', () => {
+  stop();
+  state.i = 0;
+  try { audio.currentTime = phrase().t0 || 0; } catch (e) {}
+  render();
+  hintEl.textContent = 'начало урока';
+});
 
 // Экран не гаснет, пока идёт занятие
 let wakeLock = null;
@@ -921,6 +1018,7 @@ if ('mediaSession' in navigator) {
 }
 
 load();
+loadFavorites();
 render();
 if ('mediaSession' in navigator) {
   navigator.mediaSession.metadata = new MediaMetadata({ title: DATA.title, artist: 'Shadowing Studio' });
