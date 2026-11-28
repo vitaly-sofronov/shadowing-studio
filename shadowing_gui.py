@@ -569,24 +569,22 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
     padding: env(safe-area-inset-top) 16px calc(16px + env(safe-area-inset-bottom));
   }
   header { display: flex; align-items: center; gap: 10px; padding: 14px 0 10px; }
-  .logo {
-    width: 28px; height: 28px; border-radius: 8px; background: var(--accent);
-    color: var(--accent-ink); font-weight: 700; font-size: 13px;
-    display: grid; place-items: center; flex: 0 0 auto;
-  }
   .title {
-    font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    background: none; border: 0; padding: 4px 0; margin: 0; color: inherit; font-family: inherit;
-    text-align: left; cursor: pointer; min-width: 0;
+    flex: 1 1 auto; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; background: none; border: 0; padding: 4px 0; margin: 0; color: inherit;
+    font-family: inherit; text-align: center; cursor: pointer; min-width: 0;
   }
   .title:active { color: var(--accent); }
   .counter { margin-left: auto; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .gear, .star {
-    width: 32px; height: 32px; flex: 0 0 auto; display: grid; place-items: center;
+    flex: 0 0 auto; display: grid; place-items: center;
     border: 1px solid transparent; border-radius: 8px; background: transparent;
     color: var(--muted); cursor: pointer; padding: 0;
   }
-  .gear svg, .star svg { width: 18px; height: 18px; }
+  .star { width: 36px; height: 36px; }
+  .gear { width: 32px; height: 32px; }
+  .gear svg { width: 18px; height: 18px; }
+  .star svg { width: 22px; height: 22px; }
   .gear:active, .star:active { background: var(--card); }
   .gear[aria-expanded="true"] { color: var(--accent); border-color: var(--line); background: var(--card); }
   .star[aria-pressed="true"] { color: var(--accent); }
@@ -633,7 +631,6 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   .chip.on { border-color: var(--accent); color: var(--accent); }
   .label { font-size: 12px; color: var(--muted); }
   .speed { font-variant-numeric: tabular-nums; min-width: 46px; text-align: center; font-size: 13px; }
-  .hint { font-size: 12px; color: var(--muted); text-align: center; min-height: 16px; }
 
   .status { flex: 0 0 auto; padding: 10px 0 2px; }
   .status-line {
@@ -648,11 +645,10 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
 </head>
 <body>
 <header>
-  <div class="logo">Ss</div>
-  <button class="title" id="title" title="В начало урока">__TITLE__</button>
   <button class="star" id="star" aria-label="В избранное" aria-pressed="false" title="В избранное">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
   </button>
+  <button class="title" id="title" title="В начало урока">__TITLE__</button>
   <button class="gear" id="gear" aria-label="Настройки" aria-expanded="false" aria-controls="settings">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
   </button>
@@ -704,8 +700,6 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   </div>
 </div>
 
-<div class="hint" id="hint"></div>
-
 <div class="status">
   <div class="status-line">
     <span id="st-phrase">1 / 1</span>
@@ -726,7 +720,6 @@ const subEls = {
   ru: document.getElementById('sub-ru'),
   notes: document.getElementById('sub-notes'),
 };
-const hintEl = document.getElementById('hint');
 const playIcon = document.getElementById('playIcon');
 const autoBtn = document.getElementById('auto');
 const speedEl = document.getElementById('speed');
@@ -776,11 +769,10 @@ function toggleFavorite() {
   favorites.sort((a, b) => a - b);
   saveFavorites();
   render();
-  hintEl.textContent = k >= 0 ? 'убрано из избранного' : 'добавлено в избранное';
 }
 
 function downloadFavorites() {
-  if (!favorites.length) { hintEl.textContent = 'пока ничего не отмечено'; return; }
+  if (!favorites.length) return;
   const stamp = new Date();
   const pad = n => String(n).padStart(2, '0');
   const data = {
@@ -811,7 +803,6 @@ function downloadFavorites() {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
-  hintEl.textContent = 'избранное сохранено: ' + a.download;
 }
 
 function load() {
@@ -902,17 +893,11 @@ function setPlaying(on) {
 
 function playCurrent() {
   const p = phrase();
-  if (!p || p.t1 <= p.t0) { hintEl.textContent = 'нет таймингов для этой фразы'; return; }
+  if (!p || p.t1 <= p.t0) return;
   try { audio.currentTime = p.t0; } catch (e) {}
   audio.playbackRate = state.speed;
-  audio.play().then(() => { hintEl.textContent = ''; setPlaying(true); })
-    .catch(err => {
-      const name = (err && err.name) || '';
-      if (name === 'NotAllowedError') hintEl.textContent = 'нажмите ещё раз — браузер ждёт касания';
-      else if (name === 'NotSupportedError' || audio.error) hintEl.textContent = 'аудио не открылось: ' + (audio.error ? 'код ' + audio.error.code : 'формат');
-      else hintEl.textContent = 'не удалось запустить звук (' + (name || 'ошибка') + ')';
-      setPlaying(false);
-    });
+  audio.play().then(() => { setPlaying(true); })
+    .catch(() => { setPlaying(false); });
 }
 
 function stop() {
@@ -944,12 +929,6 @@ audio.addEventListener('timeupdate', () => {
 });
 audio.addEventListener('loadedmetadata', updateStatus);
 audio.addEventListener('ended', () => { setPlaying(false); updateStatus(); });
-audio.addEventListener('error', () => {
-  const code = audio.error ? audio.error.code : 0;
-  hintEl.textContent = code === 4
-    ? 'аудио не открылось: браузер не читает mp3 из файла — откройте урок через локальный сервер'
-    : 'аудио не найдено рядом с плеером (код ' + code + ')';
-});
 
 document.getElementById('play').addEventListener('click', () => {
   if (state.playing) stop(); else playCurrent();
@@ -992,7 +971,6 @@ document.getElementById('title').addEventListener('click', () => {
   state.i = 0;
   try { audio.currentTime = phrase().t0 || 0; } catch (e) {}
   render();
-  hintEl.textContent = 'начало урока';
 });
 
 // Экран не гаснет, пока идёт занятие
