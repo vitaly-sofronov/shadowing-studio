@@ -6,6 +6,7 @@
 Нужен только Python и рядом файл make_shadowing_mp3.py.
 """
 import asyncio
+import base64
 import hashlib
 import importlib
 import importlib.util
@@ -78,7 +79,9 @@ DEFAULTS = {
     "eleven_previews": {},
     "rate": 0, "repeats": 3, "pause": 20,
     "out": str(BASE / "output"), "open_after": True, "overwrite": False,
+    "add_player": True,
     "vlc_out": "",
+    "player_out": "",
     "player_font": 30, "player_speed": 1.0, "player_show_wipa": False,
     "fav_voices": [],
     "hidden_input_files": [],
@@ -533,6 +536,381 @@ def build_srt(timeline, lang="en"):
     for n, (t0, t2, text) in enumerate(cues, 1):
         out.append(f"{n}\n{_srt_time(t0)} --> {_srt_time(t2)}\n{text}\n")
     return "\n".join(out)
+
+
+def _js_json(data):
+    """JSON, безопасный для вставки внутрь <script>."""
+    return json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+
+
+def html_escape(text):
+    return (str(text).replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace('"', "&quot;"))
+
+
+PLAYER_TEMPLATE = """<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#171512">
+<title>__TITLE__</title>
+<style>
+  :root {
+    --bg: #171512; --card: #211e19; --line: #3a342c; --text: #f4eee7;
+    --muted: #a79d91; --accent: #f08a3c; --accent-ink: #1a120a;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    display: flex; flex-direction: column;
+    padding: env(safe-area-inset-top) 16px calc(16px + env(safe-area-inset-bottom));
+  }
+  header { display: flex; align-items: center; gap: 10px; padding: 14px 0 10px; }
+  .logo {
+    width: 28px; height: 28px; border-radius: 8px; background: var(--accent);
+    color: var(--accent-ink); font-weight: 700; font-size: 13px;
+    display: grid; place-items: center; flex: 0 0 auto;
+  }
+  .title { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .counter { margin-left: auto; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .gear {
+    width: 32px; height: 32px; flex: 0 0 auto; display: grid; place-items: center;
+    border: 1px solid transparent; border-radius: 8px; background: transparent;
+    color: var(--muted); cursor: pointer; padding: 0;
+  }
+  .gear svg { width: 18px; height: 18px; }
+  .gear:active { background: var(--card); }
+  .gear[aria-expanded="true"] { color: var(--accent); border-color: var(--line); background: var(--card); }
+
+  main { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; gap: 14px; min-height: 120px; overflow-y: auto; }
+  .phrase {
+    font-size: var(--size, 26px); line-height: 1.35; font-weight: 600;
+    text-align: center; overflow-wrap: anywhere;
+  }
+  .sub { font-size: calc(var(--size, 26px) * 0.55); line-height: 1.4; color: var(--muted); text-align: center; }
+  .sub:empty { display: none; }
+
+  .tracks { display: flex; gap: 8px; justify-content: center; flex-wrap: nowrap; margin-top: 26px; }
+  .track {
+    flex: 1 1 0; min-width: 0; max-width: 96px;
+    border: 1px solid var(--line); background: transparent; color: var(--muted);
+    border-radius: 999px; padding: 8px 6px; font: inherit; font-size: 13px;
+    text-align: center; white-space: nowrap; cursor: pointer;
+  }
+  .track[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+
+  .controls { display: flex; align-items: center; justify-content: center; gap: 26px; padding: 34px 0 4px; }
+  .ctrl {
+    width: 64px; height: 64px; border-radius: 50%; border: 1px solid var(--line);
+    background: var(--card); color: var(--text); display: grid; place-items: center; cursor: pointer;
+  }
+  .ctrl:active { background: var(--line); }
+  .ctrl.play { width: 88px; height: 88px; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .ctrl svg { width: 30px; height: 30px; }
+  .ctrl.play svg { width: 38px; height: 38px; }
+
+  .settings { display: none; flex-direction: column; gap: 10px; padding-top: 6px; }
+  .settings.open { display: flex; }
+  .row { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; }
+  .chip {
+    border: 1px solid var(--line); background: var(--card); color: var(--text);
+    border-radius: 10px; padding: 8px 12px; font: inherit; font-size: 13px; cursor: pointer;
+    min-width: 44px;
+  }
+  .chip:disabled { opacity: .45; cursor: default; }
+  .chip.on { border-color: var(--accent); color: var(--accent); }
+  .label { font-size: 12px; color: var(--muted); }
+  .speed { font-variant-numeric: tabular-nums; min-width: 46px; text-align: center; font-size: 13px; }
+  .hint { font-size: 12px; color: var(--muted); text-align: center; min-height: 16px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">Ss</div>
+  <div class="title">__TITLE__</div>
+  <div class="counter" id="counter">1 / 1</div>
+  <button class="gear" id="gear" aria-label="Настройки" aria-expanded="false" aria-controls="settings">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+  </button>
+</header>
+
+<main>
+  <div class="phrase" id="phrase"></div>
+  <div class="sub" id="sub"></div>
+</main>
+
+<div class="tracks" id="tracks">
+  <button class="track" data-track="en" aria-pressed="true">Eng</button>
+  <button class="track" data-track="ru" aria-pressed="false">Rus</button>
+  <button class="track" data-track="ipa" aria-pressed="false">IPA</button>
+  <button class="track" data-track="notes" aria-pressed="false">Notes</button>
+</div>
+
+<div class="controls">
+  <button class="ctrl" id="prev" aria-label="Предыдущая фраза">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></svg>
+  </button>
+  <button class="ctrl play" id="play" aria-label="Плей">
+    <svg id="playIcon" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4 20 12 7 20 7 4"/></svg>
+  </button>
+  <button class="ctrl" id="next" aria-label="Следующая фраза">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+  </button>
+</div>
+
+<div class="settings" id="settings">
+  <div class="row">
+    <button class="chip" id="auto" aria-pressed="true">Авто</button>
+    <span class="label">Скорость</span>
+    <button class="chip" id="slower" aria-label="Медленнее">−</button>
+    <span class="speed" id="speed">100%</span>
+    <button class="chip" id="faster" aria-label="Быстрее">+</button>
+  </div>
+
+  <div class="row">
+    <span class="label">Текст</span>
+    <button class="chip" id="smaller" aria-label="Мельче">A−</button>
+    <button class="chip" id="bigger" aria-label="Крупнее">A+</button>
+  </div>
+</div>
+
+<div class="hint" id="hint"></div>
+
+<audio id="audio" preload="auto" src="__AUDIO__"></audio>
+
+<script>
+const DATA = __DATA__;
+const audio = document.getElementById('audio');
+const phraseEl = document.getElementById('phrase');
+const subEl = document.getElementById('sub');
+const counterEl = document.getElementById('counter');
+const hintEl = document.getElementById('hint');
+const playIcon = document.getElementById('playIcon');
+const autoBtn = document.getElementById('auto');
+const speedEl = document.getElementById('speed');
+
+const KEY = 'ss-player:' + DATA.key;
+const SIZES = [22, 26, 32];
+const SPEEDS = [0.75, 0.8, 0.85, 0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.2, 1.25];
+const TRACKS = ['en', 'ru', 'notes', 'ipa'];
+
+const state = {
+  i: 0,
+  track: 'en',
+  auto: true,
+  size: 1,
+  speed: 1,
+  playing: false,
+  settings: false,
+};
+
+function load() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY) || '{}');
+    if (Number.isInteger(saved.i) && saved.i >= 0 && saved.i < DATA.phrases.length) state.i = saved.i;
+    if (TRACKS.includes(saved.track)) state.track = saved.track;
+    if (typeof saved.auto === 'boolean') state.auto = saved.auto;
+    if (Number.isInteger(saved.size) && saved.size >= 0 && saved.size < SIZES.length) state.size = saved.size;
+    if (typeof saved.speed === 'number' && SPEEDS.includes(saved.speed)) state.speed = saved.speed;
+  } catch (e) {}
+}
+
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
+}
+
+function phrase() { return DATA.phrases[state.i] || { en: '', ru: '', notes: '', ipa: '', t0: 0, t1: 0 }; }
+
+function render() {
+  const p = phrase();
+  phraseEl.textContent = p.en || '';
+  const sub = state.track === 'en' ? '' : (p[state.track] || '');
+  subEl.textContent = sub;
+  counterEl.textContent = (state.i + 1) + ' / ' + DATA.phrases.length;
+  document.documentElement.style.setProperty('--size', SIZES[state.size] + 'px');
+  speedEl.textContent = Math.round(state.speed * 100) + '%';
+  autoBtn.setAttribute('aria-pressed', state.auto ? 'true' : 'false');
+  autoBtn.classList.toggle('on', state.auto);
+  document.querySelectorAll('.track').forEach(b => {
+    b.setAttribute('aria-pressed', b.dataset.track === state.track ? 'true' : 'false');
+  });
+  document.getElementById('slower').disabled = state.speed <= SPEEDS[0];
+  document.getElementById('faster').disabled = state.speed >= SPEEDS[SPEEDS.length - 1];
+  document.getElementById('smaller').disabled = state.size <= 0;
+  document.getElementById('bigger').disabled = state.size >= SIZES.length - 1;
+  document.getElementById('settings').classList.toggle('open', state.settings);
+  document.getElementById('gear').setAttribute('aria-expanded', state.settings ? 'true' : 'false');
+  audio.playbackRate = state.speed;
+  save();
+}
+
+function setPlaying(on) {
+  state.playing = on;
+  playIcon.innerHTML = on
+    ? '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>'
+    : '<polygon points="7 4 20 12 7 20 7 4"/>';
+  document.getElementById('play').setAttribute('aria-label', on ? 'Пауза' : 'Плей');
+}
+
+function playCurrent() {
+  const p = phrase();
+  if (!p || p.t1 <= p.t0) { hintEl.textContent = 'нет таймингов для этой фразы'; return; }
+  try { audio.currentTime = p.t0; } catch (e) {}
+  audio.playbackRate = state.speed;
+  audio.play().then(() => { hintEl.textContent = ''; setPlaying(true); })
+    .catch(err => {
+      const name = (err && err.name) || '';
+      if (name === 'NotAllowedError') hintEl.textContent = 'нажмите ещё раз — браузер ждёт касания';
+      else if (name === 'NotSupportedError' || audio.error) hintEl.textContent = 'аудио не открылось: ' + (audio.error ? 'код ' + audio.error.code : 'формат');
+      else hintEl.textContent = 'не удалось запустить звук (' + (name || 'ошибка') + ')';
+      setPlaying(false);
+    });
+}
+
+function stop() {
+  audio.pause();
+  setPlaying(false);
+}
+
+function go(delta) {
+  const wasPlaying = state.playing;
+  stop();
+  state.i = Math.min(DATA.phrases.length - 1, Math.max(0, state.i + delta));
+  render();
+  if (wasPlaying) playCurrent();
+}
+
+audio.addEventListener('timeupdate', () => {
+  if (!state.playing) return;
+  const p = phrase();
+  if (audio.currentTime >= p.t1 - 0.02) {
+    if (state.auto && state.i < DATA.phrases.length - 1) {
+      state.i += 1;
+      render();
+      playCurrent();
+    } else {
+      stop();
+    }
+  }
+});
+audio.addEventListener('ended', () => setPlaying(false));
+audio.addEventListener('error', () => {
+  const code = audio.error ? audio.error.code : 0;
+  hintEl.textContent = code === 4
+    ? 'аудио не открылось: браузер не читает mp3 из файла — откройте урок через локальный сервер'
+    : 'аудио не найдено рядом с плеером (код ' + code + ')';
+});
+
+document.getElementById('play').addEventListener('click', () => {
+  if (state.playing) stop(); else playCurrent();
+});
+document.getElementById('prev').addEventListener('click', () => go(-1));
+document.getElementById('next').addEventListener('click', () => go(1));
+autoBtn.addEventListener('click', () => { state.auto = !state.auto; render(); });
+document.getElementById('slower').addEventListener('click', () => {
+  const k = SPEEDS.indexOf(state.speed);
+  if (k > 0) { state.speed = SPEEDS[k - 1]; render(); }
+});
+document.getElementById('faster').addEventListener('click', () => {
+  const k = SPEEDS.indexOf(state.speed);
+  if (k >= 0 && k < SPEEDS.length - 1) { state.speed = SPEEDS[k + 1]; render(); }
+});
+document.getElementById('smaller').addEventListener('click', () => {
+  if (state.size > 0) { state.size -= 1; render(); }
+});
+document.getElementById('bigger').addEventListener('click', () => {
+  if (state.size < SIZES.length - 1) { state.size += 1; render(); }
+});
+document.querySelectorAll('.track').forEach(b => {
+  b.addEventListener('click', () => { state.track = b.dataset.track; render(); });
+});
+document.getElementById('gear').addEventListener('click', () => {
+  state.settings = !state.settings;
+  render();
+});
+
+// Экран не гаснет, пока идёт занятие
+let wakeLock = null;
+async function keepAwake() {
+  try {
+    if ('wakeLock' in navigator && !wakeLock) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    }
+  } catch (e) {}
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && state.playing) keepAwake();
+});
+
+// Кнопки на заблокированном экране
+if ('mediaSession' in navigator) {
+  navigator.mediaSession.setActionHandler('play', () => playCurrent());
+  navigator.mediaSession.setActionHandler('pause', () => stop());
+  navigator.mediaSession.setActionHandler('previoustrack', () => go(-1));
+  navigator.mediaSession.setActionHandler('nexttrack', () => go(1));
+}
+
+load();
+render();
+if ('mediaSession' in navigator) {
+  navigator.mediaSession.metadata = new MediaMetadata({ title: DATA.title, artist: 'Shadowing Studio' });
+}
+</script>
+</body>
+</html>
+"""
+
+
+def build_player_html(title, audio_name, timeline, audio_path=None):
+    """Собирает <название>_player.html: данные фраз внутри, аудио — рядом или внутри файла.
+
+    audio_path задан — mp3 встраивается в HTML (base64), и файл открывается
+    на телефоне без сервера. Иначе плеер ссылается на соседний файл audio_name.
+    """
+    texts = timeline.get("texts") or []
+    ru = timeline.get("translation") or {}
+    notes = timeline.get("notes") or {}
+    ipa = timeline.get("ipa") or {}
+    wipa = timeline.get("wiktionary_ipa") or {}
+    spans = {}
+    for e in timeline.get("entries", []):
+        try:
+            i = int(e["i"])
+            t0, t1 = float(e["t0"]), float(e["t1"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if i not in spans:
+            spans[i] = [t0, t1]
+        else:
+            spans[i][1] = max(spans[i][1], t1)
+    phrases = []
+    for i, text in enumerate(texts):
+        t0, t1 = spans.get(i, (0.0, 0.0))
+        key = str(i + 1).zfill(2)
+        # Транскрипция: Wiktionary, если есть; иначе обычная IPA
+        trans = str(wipa.get(key, "") or "").strip() or str(ipa.get(key, "") or "").strip()
+        phrases.append({
+            "en": re.sub(r"\s+", " ", str(text or "")).strip(),
+            "ru": re.sub(r"\s+", " ", str(ru.get(key, "") or "")).strip(),
+            "notes": re.sub(r"\s+", " ", str(notes.get(key, "") or "")).strip(),
+            "ipa": re.sub(r"\s+", " ", trans).strip(),
+            "t0": round(t0, 3),
+            "t1": round(t1, 3),
+        })
+    data = {"title": title, "key": title, "phrases": phrases}
+    if audio_path is not None:
+        src = "data:audio/mpeg;base64," + base64.b64encode(Path(audio_path).read_bytes()).decode("ascii")
+    else:
+        src = audio_name
+    html = (PLAYER_TEMPLATE
+            .replace("__TITLE__", html_escape(title))
+            .replace("__AUDIO__", html_escape(src))
+            .replace("__DATA__", _js_json(data)))
+    return html
 
 
 def export_vlc(mp3, timeline, outdir):
@@ -2794,11 +3172,14 @@ def run_gui(problems, dnd):
 
     over_var = tk.BooleanVar(value=bool(settings["overwrite"]))
     open_var = tk.BooleanVar(value=bool(settings["open_after"]))
+    player_var = tk.BooleanVar(value=bool(settings.get("add_player", True)))
 
     CheckButton(sbody, "Перезаписывать готовые mp3", over_var, P).grid(
         row=6, column=0, columnspan=3, sticky="w", pady=(10, 2))
     CheckButton(sbody, "Открыть папку после завершения", open_var, P).grid(
         row=7, column=0, columnspan=3, sticky="w", pady=2)
+    CheckButton(sbody, "Добавлять плеер при экспорте для VLC", player_var, P).grid(
+        row=8, column=0, columnspan=3, sticky="w", pady=2)
 
     out_panel, obody = panel(right, "Сохранение")
     out_panel.pack(fill="x", pady=(14, 0))
@@ -2838,6 +3219,8 @@ def run_gui(problems, dnd):
     gen_sel_btn.pack(side="left", padx=(10, 0))
     vlc_btn = ttk.Button(acts, text="⤓  Для VLC", command=lambda: export_for_vlc())
     vlc_btn.pack(side="left", padx=(10, 0))
+    player_btn = ttk.Button(acts, text="📱  Плеер", command=lambda: export_player())
+    player_btn.pack(side="left", padx=(10, 0))
     cancel_btn = ttk.Button(acts, text="■  Остановить", state="disabled")
     cancel_btn.pack(side="left", padx=(10, 0))
     status_var = tk.StringVar(value="Готово к работе")
@@ -2946,6 +3329,7 @@ def run_gui(problems, dnd):
         status_var.set(text)
         gen_all_btn.configure(state="normal")
         vlc_btn.configure(state="normal")
+        player_btn.configure(state="normal")
         cancel_btn.configure(state="disabled")
         refresh_list()
 
@@ -2958,6 +3342,31 @@ def run_gui(problems, dnd):
                     status_var.set(m[3])
                 elif m[0] == "log":
                     log_line(m[1])
+                elif m[0] == "player_done":
+                    done, total, base_dir = m[1], m[2], m[3]
+                    was_cancelled = len(m) > 4 and m[4]
+                    busy["mode"] = None
+                    cancel_btn.configure(state="disabled")
+                    gen_all_btn.configure(state="normal")
+                    gen_sel_btn.configure(state="normal" if tree.selection() else "disabled")
+                    vlc_btn.configure(state="normal")
+                    player_btn.configure(state="normal")
+                    if was_cancelled:
+                        status_var.set(f"Сборка плеера остановлена: готово {done} из {total}")
+                    else:
+                        status_var.set(f"Плеер готов: {done} из {total}")
+                    if done == 0 and not was_cancelled:
+                        warn("Не удалось собрать ни одного плеера.\n"
+                             "Подробности — в журнале внизу окна.")
+                    elif done and open_var.get():
+                        try:
+                            if os.name == "nt":
+                                os.startfile(base_dir)
+                            else:
+                                subprocess.Popen(["open" if sys.platform == "darwin"
+                                                  else "xdg-open", base_dir])
+                        except Exception as e:
+                            log_line(f"Не удалось открыть папку: {e}")
                 elif m[0] == "vlc_done":
                     done, total, base_dir = m[1], m[2], m[3]
                     was_cancelled = len(m) > 4 and m[4]
@@ -2966,6 +3375,7 @@ def run_gui(problems, dnd):
                     gen_all_btn.configure(state="normal")
                     gen_sel_btn.configure(state="normal" if tree.selection() else "disabled")
                     vlc_btn.configure(state="normal")
+                    player_btn.configure(state="normal")
                     if was_cancelled:
                         status_var.set(f"Экспорт остановлен: готово {done} из {total}")
                     else:
@@ -3007,6 +3417,7 @@ def run_gui(problems, dnd):
         else: settings.update(voice=voice_var.get().strip())
         settings.update(theme=state["theme"], engine=engine, out=out_var.get(),
                         open_after=bool(open_var.get()), overwrite=bool(over_var.get()),
+                        add_player=bool(player_var.get()),
                         fav_voices=sorted(fav_voices),
                         eleven_voices_cache=dict(eleven_map),
                         eleven_previews=dict(eleven_previews),
@@ -3100,6 +3511,7 @@ def run_gui(problems, dnd):
         gen_all_btn.configure(state="disabled")
         gen_sel_btn.configure(state="disabled")
         vlc_btn.configure(state="disabled")
+        player_btn.configure(state="disabled")
         cancel_btn.configure(state="normal")
         status_var.set("Начинаю…")
         threading.Thread(target=work, args=(jobs, cfg, total), daemon=True).start()
@@ -3144,6 +3556,7 @@ def run_gui(problems, dnd):
         gen_all_btn.configure(state="disabled")
         gen_sel_btn.configure(state="disabled")
         vlc_btn.configure(state="disabled")
+        player_btn.configure(state="disabled")
         cancel_btn.configure(state="normal")
         status_var.set("Экспорт для VLC…")
 
@@ -3158,11 +3571,82 @@ def run_gui(problems, dnd):
                     srts, mp4 = export_vlc(mp3, tl, folder)
                     names = ", ".join(p.name for p in srts)
                     q.put(("log", f"✔ {mp4.name} (дорожек: {len(srts)}) + srt/: {names}"))
+                    if player_var.get():
+                        player = folder / f"{Path(mp3).stem}_player.html"
+                        atomic_write_text(player, build_player_html(Path(mp3).stem, mp3.name, tl))
+                        q.put(("log", f"✔ {player.name} — плеер для телефона"))
                     done += 1
                 except Exception as e:
                     q.put(("log", f"✖ {name}: {e}"))
                 q.put(("progress", k, len(ready), f"Экспорт: {name}"))
             q.put(("vlc_done", done, len(ready), str(base), cancel.is_set()))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def export_player():
+        """Отдельный экспорт: <название>_player.html со встроенным звуком — открывается на телефоне без сервера."""
+        if busy["mode"]:
+            warn("Дождитесь завершения текущей операции.")
+            return
+        if not files:
+            warn("Сначала добавьте файлы .ss.")
+            return
+        sel = [int(i) for i in tree.selection()]
+        indices = sel or list(range(len(files)))
+        ready = []
+        for i in indices:
+            if not 0 <= i < len(files):
+                continue
+            f = files[i]
+            mp3 = mp3_for(f)
+            tl = sp.load_timeline(str(mp3))
+            if not mp3.exists():
+                log_line(f"⚠ {Path(f).name}: аудио не создано")
+                continue
+            if tl is None:
+                log_line(f"⚠ {Path(f).name}: нет таймингов — создайте аудио заново")
+                continue
+            ready.append((Path(f).name, mp3, tl))
+        if not ready:
+            status_var.set("Нечего экспортировать в плеер")
+            return
+        initial = settings.get("player_out") or settings.get("vlc_out") or out_var.get()
+        picked = pick_folder("Куда сохранить плеер для телефона", initial,
+                             [settings.get("player_out"), settings.get("vlc_out"), out_var.get()])
+        if not picked:
+            return
+        base = Path(picked)
+        settings["player_out"] = str(base)
+        save_settings(settings)
+        cancel.clear()
+        busy["mode"] = "player"
+        bar["value"], bar["maximum"] = 0, len(ready)
+        gen_all_btn.configure(state="disabled")
+        gen_sel_btn.configure(state="disabled")
+        vlc_btn.configure(state="disabled")
+        player_btn.configure(state="disabled")
+        cancel_btn.configure(state="normal")
+        status_var.set("Сборка плеера…")
+
+        def worker():
+            done = 0
+            for k, (name, mp3, tl) in enumerate(ready, 1):
+                if cancel.is_set():
+                    break
+                try:
+                    folder = base / Path(mp3).stem
+                    folder.mkdir(parents=True, exist_ok=True)
+                    target = folder / f"{Path(mp3).stem}_player.html"
+                    q.put(("log", f"⤓ {name}: собираю плеер…"))
+                    atomic_write_text(target, build_player_html(Path(mp3).stem, mp3.name, tl,
+                                                                audio_path=mp3))
+                    size = target.stat().st_size / 1024 / 1024
+                    q.put(("log", f"✔ {folder.name}/{target.name} ({size:.1f} МБ, звук внутри)"))
+                    done += 1
+                except Exception as e:
+                    q.put(("log", f"✖ {name}: {e}"))
+                q.put(("progress", k, len(ready), f"Плеер: {name}"))
+            q.put(("player_done", done, len(ready), str(base), cancel.is_set()))
 
         threading.Thread(target=worker, daemon=True).start()
 
