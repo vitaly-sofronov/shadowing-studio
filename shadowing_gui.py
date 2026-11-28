@@ -585,13 +585,15 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   .gear:active { background: var(--card); }
   .gear[aria-expanded="true"] { color: var(--accent); border-color: var(--line); background: var(--card); }
 
-  main { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; gap: 14px; min-height: 120px; overflow-y: auto; }
+  main { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; gap: 10px; min-height: 120px; overflow-y: auto; }
   .phrase {
     font-size: var(--size, 26px); line-height: 1.35; font-weight: 600;
     text-align: center; overflow-wrap: anywhere;
   }
   .sub { font-size: calc(var(--size, 26px) * 0.55); line-height: 1.4; color: var(--muted); text-align: center; }
   .sub:empty { display: none; }
+  .sub.ipa { color: var(--accent); font-size: calc(var(--size, 26px) * 0.5); }
+  .sub.notes { font-style: italic; font-size: calc(var(--size, 26px) * 0.45); }
 
   .tracks { display: flex; gap: 8px; justify-content: center; flex-wrap: nowrap; margin-top: 26px; }
   .track {
@@ -625,13 +627,22 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   .label { font-size: 12px; color: var(--muted); }
   .speed { font-variant-numeric: tabular-nums; min-width: 46px; text-align: center; font-size: 13px; }
   .hint { font-size: 12px; color: var(--muted); text-align: center; min-height: 16px; }
+
+  .status { flex: 0 0 auto; padding: 10px 0 2px; }
+  .status-line {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums;
+    letter-spacing: 0.01em; margin-bottom: 6px;
+  }
+  .status-line span { white-space: nowrap; }
+  .bar { height: 2px; border-radius: 1px; background: var(--line); overflow: hidden; }
+  .bar-fill { width: 0; height: 100%; background: var(--accent); border-radius: 1px; }
 </style>
 </head>
 <body>
 <header>
   <div class="logo">Ss</div>
   <div class="title">__TITLE__</div>
-  <div class="counter" id="counter">1 / 1</div>
   <button class="gear" id="gear" aria-label="Настройки" aria-expanded="false" aria-controls="settings">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
   </button>
@@ -639,11 +650,13 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
 
 <main>
   <div class="phrase" id="phrase"></div>
-  <div class="sub" id="sub"></div>
+  <div class="sub ipa" id="sub-ipa"></div>
+  <div class="sub" id="sub-ru"></div>
+  <div class="sub notes" id="sub-notes"></div>
 </main>
 
 <div class="tracks" id="tracks">
-  <button class="track" data-track="en" aria-pressed="true">Eng</button>
+  <button class="track" data-track="en" aria-pressed="true" disabled title="Английский текст показывается всегда">Eng</button>
   <button class="track" data-track="ru" aria-pressed="false">Rus</button>
   <button class="track" data-track="ipa" aria-pressed="false">IPA</button>
   <button class="track" data-track="notes" aria-pressed="false">Notes</button>
@@ -679,27 +692,43 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
 
 <div class="hint" id="hint"></div>
 
+<div class="status">
+  <div class="status-line">
+    <span id="st-phrase">1 / 1</span>
+    <span id="st-time">0:00 / 0:00</span>
+    <span id="st-left">−0:00</span>
+  </div>
+  <div class="bar"><div class="bar-fill" id="bar-fill"></div></div>
+</div>
+
 <audio id="audio" preload="auto" src="__AUDIO__"></audio>
 
 <script>
 const DATA = __DATA__;
 const audio = document.getElementById('audio');
 const phraseEl = document.getElementById('phrase');
-const subEl = document.getElementById('sub');
-const counterEl = document.getElementById('counter');
+const subEls = {
+  ipa: document.getElementById('sub-ipa'),
+  ru: document.getElementById('sub-ru'),
+  notes: document.getElementById('sub-notes'),
+};
 const hintEl = document.getElementById('hint');
 const playIcon = document.getElementById('playIcon');
 const autoBtn = document.getElementById('auto');
 const speedEl = document.getElementById('speed');
+const stPhrase = document.getElementById('st-phrase');
+const stTime = document.getElementById('st-time');
+const stLeft = document.getElementById('st-left');
+const barFill = document.getElementById('bar-fill');
 
 const KEY = 'ss-player:' + DATA.key;
 const SIZES = [22, 26, 32];
 const SPEEDS = [0.75, 0.8, 0.85, 0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.2, 1.25];
-const TRACKS = ['en', 'ru', 'notes', 'ipa'];
+const TRACKS = ['ru', 'ipa', 'notes'];
 
 const state = {
   i: 0,
-  track: 'en',
+  tracks: { ru: false, ipa: false, notes: false },
   auto: true,
   size: 1,
   speed: 1,
@@ -711,7 +740,9 @@ function load() {
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) || '{}');
     if (Number.isInteger(saved.i) && saved.i >= 0 && saved.i < DATA.phrases.length) state.i = saved.i;
-    if (TRACKS.includes(saved.track)) state.track = saved.track;
+    if (saved.tracks && typeof saved.tracks === 'object') {
+      TRACKS.forEach(k => { if (typeof saved.tracks[k] === 'boolean') state.tracks[k] = saved.tracks[k]; });
+    }
     if (typeof saved.auto === 'boolean') state.auto = saved.auto;
     if (Number.isInteger(saved.size) && saved.size >= 0 && saved.size < SIZES.length) state.size = saved.size;
     if (typeof saved.speed === 'number' && SPEEDS.includes(saved.speed)) state.speed = saved.speed;
@@ -724,18 +755,45 @@ function save() {
 
 function phrase() { return DATA.phrases[state.i] || { en: '', ru: '', notes: '', ipa: '', t0: 0, t1: 0 }; }
 
+function fmt(sec) {
+  sec = Math.max(0, Math.floor(sec || 0));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return m + ':' + String(s).padStart(2, '0');
+}
+
+function total() {
+  const d = audio.duration;
+  if (isFinite(d) && d > 0) return d;
+  return DATA.duration || 0;
+}
+
+function updateStatus() {
+  const p = phrase();
+  const all = total();
+  // Пока не играем — показываем начало текущей фразы, чтобы индикатор не прыгал
+  const pos = state.playing ? audio.currentTime : p.t0;
+  stPhrase.textContent = (state.i + 1) + ' / ' + DATA.phrases.length;
+  stTime.textContent = fmt(pos) + ' / ' + fmt(all);
+  stLeft.textContent = '−' + fmt(all - pos);
+  barFill.style.width = (all > 0 ? Math.min(100, Math.max(0, pos / all * 100)) : 0) + '%';
+}
+
 function render() {
   const p = phrase();
   phraseEl.textContent = p.en || '';
-  const sub = state.track === 'en' ? '' : (p[state.track] || '');
-  subEl.textContent = sub;
-  counterEl.textContent = (state.i + 1) + ' / ' + DATA.phrases.length;
+  TRACKS.forEach(k => {
+    const el = subEls[k];
+    el.textContent = state.tracks[k] ? (p[k] || '') : '';
+  });
   document.documentElement.style.setProperty('--size', SIZES[state.size] + 'px');
   speedEl.textContent = Math.round(state.speed * 100) + '%';
   autoBtn.setAttribute('aria-pressed', state.auto ? 'true' : 'false');
   autoBtn.classList.toggle('on', state.auto);
   document.querySelectorAll('.track').forEach(b => {
-    b.setAttribute('aria-pressed', b.dataset.track === state.track ? 'true' : 'false');
+    const k = b.dataset.track;
+    const on = k === 'en' ? true : !!state.tracks[k];
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
   });
   document.getElementById('slower').disabled = state.speed <= SPEEDS[0];
   document.getElementById('faster').disabled = state.speed >= SPEEDS[SPEEDS.length - 1];
@@ -744,6 +802,7 @@ function render() {
   document.getElementById('settings').classList.toggle('open', state.settings);
   document.getElementById('gear').setAttribute('aria-expanded', state.settings ? 'true' : 'false');
   audio.playbackRate = state.speed;
+  updateStatus();
   save();
 }
 
@@ -784,6 +843,7 @@ function go(delta) {
 }
 
 audio.addEventListener('timeupdate', () => {
+  updateStatus();
   if (!state.playing) return;
   const p = phrase();
   if (audio.currentTime >= p.t1 - 0.02) {
@@ -796,7 +856,8 @@ audio.addEventListener('timeupdate', () => {
     }
   }
 });
-audio.addEventListener('ended', () => setPlaying(false));
+audio.addEventListener('loadedmetadata', updateStatus);
+audio.addEventListener('ended', () => { setPlaying(false); updateStatus(); });
 audio.addEventListener('error', () => {
   const code = audio.error ? audio.error.code : 0;
   hintEl.textContent = code === 4
@@ -825,7 +886,12 @@ document.getElementById('bigger').addEventListener('click', () => {
   if (state.size < SIZES.length - 1) { state.size += 1; render(); }
 });
 document.querySelectorAll('.track').forEach(b => {
-  b.addEventListener('click', () => { state.track = b.dataset.track; render(); });
+  b.addEventListener('click', () => {
+    const k = b.dataset.track;
+    if (k === 'en') return;  // английский текст виден всегда
+    state.tracks[k] = !state.tracks[k];
+    render();
+  });
 });
 document.getElementById('gear').addEventListener('click', () => {
   state.settings = !state.settings;
@@ -901,7 +967,8 @@ def build_player_html(title, audio_name, timeline, audio_path=None):
             "t0": round(t0, 3),
             "t1": round(t1, 3),
         })
-    data = {"title": title, "key": title, "phrases": phrases}
+    data = {"title": title, "key": title, "duration": round(float(timeline.get("duration") or 0), 3),
+            "phrases": phrases}
     if audio_path is not None:
         src = "data:audio/mpeg;base64," + base64.b64encode(Path(audio_path).read_bytes()).decode("ascii")
     else:
