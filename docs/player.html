@@ -114,21 +114,17 @@
     font-size: 13px; font-weight: 600; padding-bottom: 10px;
   }
   .sheet-title { flex: 1 1 auto; min-width: 0; }
-  .sheet-close {
-    border: 0; background: transparent; color: var(--muted); font: inherit;
-    font-size: 20px; line-height: 1; padding: 0 4px; cursor: pointer;
-  }
   .head-btn {
-    flex: 0 0 auto; width: 34px; height: 34px; display: grid; place-items: center;
-    border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer;
+    flex: 0 0 auto; width: 38px; height: 38px; display: grid; place-items: center;
+    border: 0; border-radius: 9px; background: transparent; color: var(--text); cursor: pointer;
     position: relative;
   }
   .head-btn:active { background: var(--line); }
-  .head-btn svg { width: 19px; height: 19px; }
+  .head-btn svg { width: 22px; height: 22px; }
   .head-btn.on { color: var(--accent); }
   .head-btn.on svg { fill: currentColor; }
   .head-btn .badge {
-    position: absolute; top: 1px; right: 0; min-width: 15px; height: 15px; padding: 0 3px;
+    position: absolute; top: 0; right: 0; min-width: 15px; height: 15px; padding: 0 3px;
     border-radius: 8px; background: var(--accent); color: var(--accent-ink);
     font-size: 10px; font-weight: 700; line-height: 15px; text-align: center;
   }
@@ -144,6 +140,7 @@
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .lesson.current .lesson-name { color: var(--accent); font-weight: 600; }
+  .lesson-plays { flex: 0 0 auto; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .lesson-del, .lesson-star, .lesson-back, .lesson-kill {
     flex: 0 0 auto; width: 36px; height: 36px; display: grid; place-items: center;
     border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer;
@@ -179,7 +176,11 @@
   .sync-btn.done .ico-check { display: block; }
   .sync-btn.fail { border-color: #e05c5c; color: #e05c5c; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  .sheet-note { font-size: 11px; color: var(--muted); text-align: center; padding-top: 8px; }
+  .sheet-note {
+    font-size: 11px; color: var(--muted); text-align: center; padding-top: 8px;
+    transition: opacity .6s ease; min-height: 15px;
+  }
+  .sheet-note.fade { opacity: 0; }
 </style>
 </head>
 <body>
@@ -267,11 +268,13 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
       </button>
       <span class="sheet-title" id="sheet-title">Уроки</span>
+      <button class="head-btn" id="sort-btn" title="Сортировка: по времени добавления" aria-label="Сортировка">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16"/><polyline points="3 8 7 4 11 8"/><path d="M17 20V4"/><polyline points="13 16 17 20 21 16"/></svg>
+      </button>
       <button class="head-btn" id="trash-open" title="Корзина" aria-label="Корзина">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
         <span class="badge" id="trash-badge" hidden>0</span>
       </button>
-      <button class="sheet-close" id="sheet-close" aria-label="Закрыть">×</button>
     </div>
     <div class="lessons" id="lessons"></div>
     <div class="sheet-foot">
@@ -280,6 +283,7 @@
         <svg class="ico-sync" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
         <svg class="ico-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
       </button>
+      <button class="add-btn" id="trash-back" hidden>← Назад</button>
     </div>
     <div class="sheet-note" id="sheet-note">Файлы уроков: .lesson</div>
   </div>
@@ -485,7 +489,10 @@ function playCurrent() {
   if (!p || p.t1 <= p.t0) return;
   try { audio.currentTime = p.t0; } catch (e) {}
   audio.playbackRate = state.speed;
-  audio.play().then(() => { setPlaying(true); })
+  audio.play().then(() => {
+    setPlaying(true);
+    countPlay(DATA.key);
+  })
     .catch(() => { setPlaying(false); });
 }
 
@@ -707,6 +714,56 @@ async function buildLessonZip(data, audioBlob) {
 let lessons = [];
 let favOnly = false;   // показывать только избранные
 let trashMode = false; // открыт список корзины
+let sortMode = 'added'; // 'added' — по времени добавления, 'plays' — по прослушиваниям
+
+// Счётчики прослушиваний: локальные (ещё не записанные в GitHub) и из stats.json
+const PLAYS_KEY = 'ss-player:plays';
+const PLAYS_PENDING = 'ss-player:plays-pending';
+let plays = {};        // {ключ урока: всего прослушиваний}
+let playsPending = {}; // {ключ урока: сколько ещё не записано в GitHub}
+let playedThisSession = {}; // уроки, уже засчитанные в этой сессии
+
+function loadPlays() {
+  try {
+    const a = JSON.parse(localStorage.getItem(PLAYS_KEY) || '{}');
+    if (a && typeof a === 'object') plays = a;
+  } catch (e) { plays = {}; }
+  try {
+    const b = JSON.parse(localStorage.getItem(PLAYS_PENDING) || '{}');
+    if (b && typeof b === 'object') playsPending = b;
+  } catch (e) { playsPending = {}; }
+}
+
+function savePlays() {
+  try { localStorage.setItem(PLAYS_KEY, JSON.stringify(plays)); } catch (e) {}
+  try { localStorage.setItem(PLAYS_PENDING, JSON.stringify(playsPending)); } catch (e) {}
+}
+
+function playCount(key) { return Number(plays[key]) || 0; }
+
+function countPlay(key) {
+  if (!key || playedThisSession[key]) return;
+  playedThisSession[key] = true;
+  plays[key] = playCount(key) + 1;
+  playsPending[key] = (Number(playsPending[key]) || 0) + 1;
+  savePlays();
+  refreshLessons();
+}
+
+// Подсказка под кнопками: показывается и плавно гаснет через 5 секунд
+let noteTimer = null;
+function note(text) {
+  const el = document.getElementById('sheet-note');
+  if (!el) return;
+  if (noteTimer) { clearTimeout(noteTimer); noteTimer = null; }
+  el.classList.remove('fade');
+  el.textContent = text || '';
+  if (!text) return;
+  noteTimer = setTimeout(() => {
+    noteTimer = null;
+    el.classList.add('fade');
+  }, 5000);
+}
 
 const ICON = {
   star: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
@@ -730,21 +787,41 @@ function isTrashed(item) { return !!(item && item.trashed); }
 function refreshLessons() {
   const titleEl = document.getElementById('sheet-title');
   const favBtn = document.getElementById('fav-filter');
+  const sortBtn = document.getElementById('sort-btn');
   const trashBtn = document.getElementById('trash-open');
   const badge = document.getElementById('trash-badge');
+  const addBtn = document.getElementById('add');
+  const syncBtn = document.getElementById('sync');
+  const backBtn = document.getElementById('trash-back');
   const trashed = lessons.filter(isTrashed);
 
   titleEl.textContent = trashMode ? 'Корзина' : 'Уроки';
   favBtn.hidden = trashMode;
   favBtn.classList.toggle('on', favOnly);
   favBtn.setAttribute('aria-pressed', favOnly ? 'true' : 'false');
+  sortBtn.hidden = trashMode;
+  sortBtn.classList.toggle('on', sortMode === 'plays');
+  sortBtn.title = sortMode === 'plays'
+    ? 'Сортировка: по прослушиваниям (меньше — сверху)'
+    : 'Сортировка: по времени добавления (новые — сверху)';
   trashBtn.classList.toggle('on', trashMode);
   badge.hidden = !trashed.length;
   badge.textContent = String(trashed.length);
+  // В корзине вместо «Добавить» и синхронизации — возврат к урокам
+  addBtn.hidden = trashMode;
+  syncBtn.hidden = trashMode;
+  backBtn.hidden = !trashMode;
 
   lessonsEl.innerHTML = '';
-  const list = trashMode ? trashed
+  let list = trashMode ? trashed
     : lessons.filter(x => !isTrashed(x) && (!favOnly || isFav(x)));
+  if (sortMode === 'plays' && !trashMode) {
+    list = list.slice().sort((a, b) => playCount(a.key) - playCount(b.key)
+      || (b.added || 0) - (a.added || 0));
+  } else {
+    list = list.slice().sort((a, b) => (b.added || 0) - (a.added || 0)
+      || (a.title || '').localeCompare(b.title || ''));
+  }
   if (!list.length) {
     const d = document.createElement('div');
     d.className = 'empty';
@@ -762,7 +839,14 @@ function refreshLessons() {
     name.textContent = item.title || item.key;
 
     if (trashMode) {
-      // Слева — череп (удалить насовсем), справа — возврат в «Уроки»
+      // Слева — вернуть в «Уроки», справа — череп (удалить насовсем)
+      const back = document.createElement('button');
+      back.className = 'lesson-back';
+      back.innerHTML = ICON.back;
+      back.title = 'Вернуть в «Уроки»';
+      back.setAttribute('aria-label', back.title);
+      back.addEventListener('click', () => restoreLesson(item.key));
+
       const kill = document.createElement('button');
       kill.className = 'lesson-kill';
       kill.innerHTML = ICON.skull;
@@ -771,17 +855,10 @@ function refreshLessons() {
       kill.disabled = !hasToken();
       kill.addEventListener('click', () => killLesson(item.key));
 
-      const back = document.createElement('button');
-      back.className = 'lesson-back';
-      back.innerHTML = ICON.back;
-      back.title = 'Вернуть в «Уроки»';
-      back.setAttribute('aria-label', back.title);
-      back.addEventListener('click', () => restoreLesson(item.key));
-
       name.addEventListener('click', () => { closeSheet(); openLesson(item.key); });
-      row.appendChild(kill);
-      row.appendChild(name);
       row.appendChild(back);
+      row.appendChild(name);
+      row.appendChild(kill);
     } else {
       const star = document.createElement('button');
       star.className = 'lesson-star' + (isFav(item) ? ' on' : '');
@@ -801,6 +878,13 @@ function refreshLessons() {
       name.addEventListener('click', () => { closeSheet(); openLesson(item.key); });
       row.appendChild(star);
       row.appendChild(name);
+      const n = playCount(item.key);
+      if (n > 0) {
+        const cnt = document.createElement('span');
+        cnt.className = 'lesson-plays';
+        cnt.textContent = '· ' + n;
+        row.appendChild(cnt);
+      }
       row.appendChild(del);
     }
     lessonsEl.appendChild(row);
@@ -903,11 +987,6 @@ async function killLesson(key) {
   note('Урок «' + title + '» удалён.');
 }
 
-function note(text) {
-  const el = document.getElementById('sheet-note');
-  if (el) el.textContent = text;
-}
-
 async function importFiles(files) {
   let ok = 0;
   const errors = [];
@@ -917,7 +996,7 @@ async function importFiles(files) {
       const key = data.key || f.name.replace(/[.]lesson$/i, '');
       data.key = key;
       await dbPut({ key, title: data.title || key, data, blob,
-                    favorite: !!data.favorite, trashed: false });
+                    favorite: !!data.favorite, trashed: false, added: Date.now() });
       ok += 1;
     } catch (e) {
       errors.push(f.name + ': ' + (e.message || e));
@@ -930,9 +1009,9 @@ async function importFiles(files) {
   }
   refreshLessons();
   if (errors.length) {
-    document.getElementById('sheet-note').textContent = 'Не добавлено: ' + errors.join('; ');
+    note('Не добавлено: ' + errors.join('; '));
   } else if (ok) {
-    document.getElementById('sheet-note').textContent = 'Добавлено уроков: ' + ok;
+    note('Добавлено уроков: ' + ok);
   }
 }
 
@@ -1000,8 +1079,7 @@ async function syncFromManifest(manual) {
   if (syncing) return;
   syncing = true;
   setSyncState('busy');
-  const note = document.getElementById('sheet-note');
-  let added = 0, updated = 0, failed = 0;
+  let addedCount = 0, updated = 0, failed = 0;
   try {
     const res = await fetchLesson(MANIFEST, '?t=' + Date.now());
     const manifest = await res.json();
@@ -1019,14 +1097,15 @@ async function syncFromManifest(manual) {
         // Пометки, сделанные на этом устройстве, важнее старых из файла
         const fav = have && typeof have.favorite === 'boolean' ? have.favorite : !!data.favorite;
         const trashed = have ? !!have.trashed : false;
+        const addedAt = have && have.added ? have.added : Date.now();
         await dbPut({ key, title: data.title || key, data, blob, stamp: item.stamp || '',
-                      file: item.file, favorite: fav, trashed });
-        if (have) updated += 1; else added += 1;
+                      file: item.file, favorite: fav, trashed, added: addedAt });
+        if (have) updated += 1; else addedCount += 1;
       } catch (e) {
         failed += 1;
       }
     }
-    if (added || updated) {
+    if (addedCount || updated) {
       await loadLessons();
       if (!DATA.key) {
         const first = lessons.find(x => !isTrashed(x));
@@ -1034,19 +1113,75 @@ async function syncFromManifest(manual) {
       }
       refreshLessons();
     }
+    // Счётчики прослушиваний: забираем общие из GitHub и дописываем свои
+    await syncPlays();
     if (failed) {
       setSyncState('fail');
-      note.textContent = 'Не скачано уроков: ' + failed + ' — нажмите ⟳, чтобы повторить';
+      note('Не скачано уроков: ' + failed + ' — нажмите ⟳, чтобы повторить');
     } else {
       setSyncState('done');
-      note.textContent = 'С компьютера: новых ' + added + ', обновлено ' + updated;
+      note('С компьютера: новых ' + addedCount + ', обновлено ' + updated);
     }
   } catch (e) {
     setSyncState('fail');
-    if (manual) note.textContent = 'Синхронизация не удалась: ' + (e.message || e);
+    if (manual) note('Синхронизация не удалась: ' + (e.message || e));
   } finally {
     syncing = false;
   }
+}
+
+// --- Счётчики прослушиваний в stats.json ---
+// Один файл на все уроки. Пишем редко: при синхронизации и при закрытии плеера.
+const STATS = 'stats.json';
+
+function pendingTotal() {
+  return Object.keys(playsPending).reduce((n, k) => n + (Number(playsPending[k]) || 0), 0);
+}
+
+async function readStats() {
+  try {
+    const r = await fetchLesson(STATS, '?t=' + Date.now());
+    const data = await r.json();
+    return data && typeof data.plays === 'object' && data.plays ? data.plays : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+// Забирает общие счётчики из GitHub и дописывает прослушивания этого устройства.
+async function syncPlays() {
+  if (!hasToken()) return;
+  if (!gh.repo) ghFromLocation();
+  if (!gh.repo) return;
+  try {
+    const remote = await readStats();
+    const merged = {};
+    const keys = new Set([...Object.keys(remote), ...Object.keys(plays)]);
+    keys.forEach(k => {
+      merged[k] = Math.max(Number(remote[k]) || 0, playCount(k));
+    });
+    plays = merged;
+    savePlays();
+    if (pendingTotal() > 0) await pushStats();
+    refreshLessons();
+  } catch (e) {
+    // Без сети счётчики останутся на телефоне до следующей синхронизации
+  }
+}
+
+async function pushStats() {
+  if (!hasToken() || !gh.repo) return false;
+  if (pendingTotal() <= 0) return true;
+  const remote = await readStats();
+  const merged = {};
+  const keys = new Set([...Object.keys(remote), ...Object.keys(plays)]);
+  keys.forEach(k => { merged[k] = Math.max(Number(remote[k]) || 0, playCount(k)); });
+  await ghPutFile(STATS, new TextEncoder().encode(JSON.stringify({ version: 1, plays: merged }, null, 1)),
+    'Прослушивания: обновлены');
+  plays = merged;
+  playsPending = {};
+  savePlays();
+  return true;
 }
 
 // --- GitHub: токен, пометки избранного и удаление уроков ---
@@ -1277,10 +1412,19 @@ titleBtn.addEventListener('click', () => {
   }, 260);
 });
 
-document.getElementById('sheet-close').addEventListener('click', closeSheet);
 sheet.addEventListener('click', e => { if (e.target === sheet) closeSheet(); });
 document.getElementById('add').addEventListener('click', () => fileInput.click());
 document.getElementById('sync').addEventListener('click', () => syncFromManifest(true));
+document.getElementById('trash-back').addEventListener('click', () => {
+  trashMode = false;
+  refreshLessons();
+});
+
+// Сортировка: по времени добавления → по прослушиваниям → по времени добавления
+document.getElementById('sort-btn').addEventListener('click', () => {
+  sortMode = sortMode === 'added' ? 'plays' : 'added';
+  refreshLessons();
+});
 
 // Только избранные
 document.getElementById('fav-filter').addEventListener('click', () => {
@@ -1337,6 +1481,7 @@ if ('mediaSession' in navigator) {
 // Старт: настройки, список уроков, последний открытый урок
 load();
 loadGh();
+loadPlays();
 if (!gh.repo) ghFromLocation();
 ghStatus(gh.token ? 'Токен сохранён на этом устройстве' : 'Токен нужен для удаления уроков и пометок избранного');
 render();
@@ -1354,6 +1499,15 @@ render();
     openSheet();
   }
 })();
+
+// Прослушивания записываем в GitHub при уходе со страницы (закрыли вкладку,
+// свернули браузер) — так история репозитория не засоряется.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && pendingTotal() > 0) pushStats().catch(() => {});
+});
+window.addEventListener('pagehide', () => {
+  if (pendingTotal() > 0) pushStats().catch(() => {});
+});
 </script>
 </body>
 </html>
