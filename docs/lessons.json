@@ -2,6 +2,12 @@
  "version": 1,
  "lessons": [
   {
+   "key": "Cooking Without Recipes",
+   "title": "Cooking Without Recipes",
+   "file": "Cooking Without Recipes.lesson",
+   "stamp": "d0d77b38ed0024e5"
+  },
+  {
    "key": "Fun",
    "title": "Fun",
    "file": "Fun.lesson",
@@ -12,6 +18,12 @@
    "title": "How to Make Almost Anything Taste Good",
    "file": "How to Make Almost Anything Taste Good.lesson",
    "stamp": "b24b5f6b358388f3"
+  },
+  {
+   "key": "Talking About Money",
+   "title": "Talking About Money",
+   "file": "Talking About Money.lesson",
+   "stamp": "aa16812f0e4136e9"
   }
  ]
 }
