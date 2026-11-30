@@ -81,6 +81,10 @@
   .chip:disabled { opacity: .45; cursor: default; }
   .chip.on { border-color: var(--accent); color: var(--accent); }
   .label { font-size: 12px; color: var(--muted); }
+  .gh-input {
+    flex: 1 1 140px; min-width: 0; border: 1px solid var(--line); background: var(--card);
+    color: var(--text); border-radius: 10px; padding: 8px 10px; font: inherit; font-size: 13px;
+  }
   .speed { font-variant-numeric: tabular-nums; min-width: 46px; text-align: center; font-size: 13px; }
 
   .status { flex: 0 0 auto; padding: 10px 0 2px; }
@@ -106,16 +110,31 @@
     padding: 14px 16px calc(14px + env(safe-area-inset-bottom));
   }
   .sheet-head {
-    display: flex; align-items: center; justify-content: space-between;
+    display: flex; align-items: center; gap: 6px;
     font-size: 13px; font-weight: 600; padding-bottom: 10px;
   }
+  .sheet-title { flex: 1 1 auto; min-width: 0; }
   .sheet-close {
     border: 0; background: transparent; color: var(--muted); font: inherit;
     font-size: 20px; line-height: 1; padding: 0 4px; cursor: pointer;
   }
+  .head-btn {
+    flex: 0 0 auto; width: 34px; height: 34px; display: grid; place-items: center;
+    border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer;
+    position: relative;
+  }
+  .head-btn:active { background: var(--line); }
+  .head-btn svg { width: 19px; height: 19px; }
+  .head-btn.on { color: var(--accent); }
+  .head-btn.on svg { fill: currentColor; }
+  .head-btn .badge {
+    position: absolute; top: 1px; right: 0; min-width: 15px; height: 15px; padding: 0 3px;
+    border-radius: 8px; background: var(--accent); color: var(--accent-ink);
+    font-size: 10px; font-weight: 700; line-height: 15px; text-align: center;
+  }
   .lessons { flex: 1 1 auto; overflow-y: auto; margin: 0 -4px; }
   .lesson {
-    display: flex; align-items: center; gap: 10px;
+    display: flex; align-items: center; gap: 4px;
     border-bottom: 1px solid var(--line); padding: 2px 4px;
   }
   .lesson:last-child { border-bottom: 0; }
@@ -125,12 +144,19 @@
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .lesson.current .lesson-name { color: var(--accent); font-weight: 600; }
-  .lesson-del {
+  .lesson-del, .lesson-star, .lesson-back, .lesson-kill {
     flex: 0 0 auto; width: 36px; height: 36px; display: grid; place-items: center;
     border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer;
   }
-  .lesson-del:active { background: var(--line); color: var(--text); }
-  .lesson-del svg { width: 18px; height: 18px; }
+  .lesson-del:active, .lesson-star:active, .lesson-back:active, .lesson-kill:active {
+    background: var(--line); color: var(--text);
+  }
+  .lesson-del svg, .lesson-star svg, .lesson-back svg, .lesson-kill svg { width: 18px; height: 18px; }
+  .lesson-star.on { color: var(--accent); }
+  .lesson-star.on svg { fill: currentColor; }
+  .lesson-kill { color: #e05c5c; }
+  .lesson-kill:disabled { opacity: .35; cursor: default; }
+  .lesson-kill:disabled:active { background: transparent; }
   .empty { color: var(--muted); font-size: 13px; text-align: center; padding: 22px 0; }
   .sheet-foot { padding-top: 12px; display: flex; gap: 8px; }
   .add-btn {
@@ -211,6 +237,16 @@
   <div class="row">
     <button class="chip" id="download" aria-label="Скачать избранное">★ Скачать избранное</button>
   </div>
+
+  <div class="row">
+    <span class="label">GitHub</span>
+    <input class="gh-input" id="gh-token" type="password" placeholder="токен для удаления уроков" autocomplete="off" spellcheck="false">
+    <button class="chip" id="gh-save">Сохранить</button>
+    <button class="chip" id="gh-check">Проверить</button>
+  </div>
+  <div class="row">
+    <span class="label" id="gh-status">Токен нужен для удаления уроков и пометок избранного</span>
+  </div>
 </div>
 
 <div class="status">
@@ -227,7 +263,14 @@
 <div class="sheet" id="sheet">
   <div class="sheet-body">
     <div class="sheet-head">
-      <span>Уроки</span>
+      <button class="head-btn" id="fav-filter" aria-pressed="false" title="Только избранные" aria-label="Только избранные">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+      </button>
+      <span class="sheet-title" id="sheet-title">Уроки</span>
+      <button class="head-btn" id="trash-open" title="Корзина" aria-label="Корзина">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+        <span class="badge" id="trash-badge" hidden>0</span>
+      </button>
       <button class="sheet-close" id="sheet-close" aria-label="Закрыть">×</button>
     </div>
     <div class="lessons" id="lessons"></div>
@@ -512,6 +555,25 @@ function dbDelete(key) {
   }));
 }
 
+// Пометки урока: избранное и корзина. Хранятся в самом уроке (IndexedDB),
+// а избранное ещё и в файле .lesson на GitHub — чтобы пережить смену устройства.
+function dbPatch(key, patch) {
+  return db().then(d => new Promise((resolve, reject) => {
+    const tx = d.transaction(DB_STORE, 'readwrite');
+    const store = tx.objectStore(DB_STORE);
+    const req = store.get(key);
+    req.onsuccess = () => {
+      const item = req.result;
+      if (!item) return;
+      Object.assign(item, patch);
+      if (item.data) Object.assign(item.data, patch);
+      store.put(item);
+    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  }));
+}
+
 // --- Разбор .lesson (zip: lesson.json + audio.mp3) ---
 function u16(b, o) { return b[o] | (b[o + 1] << 8); }
 function u32(b, o) { return (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0; }
@@ -572,8 +634,86 @@ function lessonFromZip(files) {
   return { data, blob: new Blob([sound], { type: 'audio/mpeg' }) };
 }
 
+// --- Сборка .lesson (zip без сжатия: lesson.json + audio.mp3) ---
+// Нужна, чтобы записать пометку избранного прямо в файл урока на GitHub.
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(bytes) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+async function buildLessonZip(data, audioBlob) {
+  const enc = new TextEncoder();
+  const meta = enc.encode(JSON.stringify(data));
+  const sound = new Uint8Array(await audioBlob.arrayBuffer());
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  const put = (name, bytes) => {
+    const nameBytes = enc.encode(name);
+    const crc = crc32(bytes);
+    const local = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true);   // имена в UTF-8
+    lv.setUint16(8, 0, true);        // без сжатия
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, bytes.length, true);
+    lv.setUint32(22, bytes.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    local.set(nameBytes, 30);
+    parts.push(local, bytes);
+    const cd = new Uint8Array(46 + nameBytes.length);
+    const cv = new DataView(cd.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, bytes.length, true);
+    cv.setUint32(24, bytes.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint32(42, offset, true);
+    cd.set(nameBytes, 46);
+    central.push(cd);
+    offset += local.length + bytes.length;
+  };
+  put('lesson.json', meta);
+  put(data.audio || 'audio.mp3', sound);
+  const cdSize = central.reduce((n, b) => n + b.length, 0);
+  const end = new Uint8Array(22);
+  const ev = new DataView(end.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, 2, true);
+  ev.setUint16(10, 2, true);
+  ev.setUint32(12, cdSize, true);
+  ev.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, end], { type: 'application/zip' });
+}
+
 // --- Меню уроков ---
 let lessons = [];
+let favOnly = false;   // показывать только избранные
+let trashMode = false; // открыт список корзины
+
+const ICON = {
+  star: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>',
+  back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>',
+  skull: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a8 8 0 0 0-8 8c0 2.6 1.2 4.4 3 5.6V19a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3.4c1.8-1.2 3-3 3-5.6a8 8 0 0 0-8-8z"/><circle cx="9" cy="11" r="1.4"/><circle cx="15" cy="11" r="1.4"/><path d="M10 20v-2M14 20v-2"/></svg>',
+};
 
 function openSheet() {
   sheet.classList.add('open');
@@ -584,33 +724,85 @@ function closeSheet() {
   sheet.classList.remove('open');
 }
 
+function isFav(item) { return !!(item && item.favorite); }
+function isTrashed(item) { return !!(item && item.trashed); }
+
 function refreshLessons() {
+  const titleEl = document.getElementById('sheet-title');
+  const favBtn = document.getElementById('fav-filter');
+  const trashBtn = document.getElementById('trash-open');
+  const badge = document.getElementById('trash-badge');
+  const trashed = lessons.filter(isTrashed);
+
+  titleEl.textContent = trashMode ? 'Корзина' : 'Уроки';
+  favBtn.hidden = trashMode;
+  favBtn.classList.toggle('on', favOnly);
+  favBtn.setAttribute('aria-pressed', favOnly ? 'true' : 'false');
+  trashBtn.classList.toggle('on', trashMode);
+  badge.hidden = !trashed.length;
+  badge.textContent = String(trashed.length);
+
   lessonsEl.innerHTML = '';
-  if (!lessons.length) {
+  const list = trashMode ? trashed
+    : lessons.filter(x => !isTrashed(x) && (!favOnly || isFav(x)));
+  if (!list.length) {
     const d = document.createElement('div');
     d.className = 'empty';
-    d.textContent = 'Уроков пока нет. Нажмите «Добавить».';
+    d.textContent = trashMode ? 'Корзина пуста.'
+      : favOnly ? 'Нет уроков в избранном.' : 'Уроков пока нет. Нажмите «Добавить».';
     lessonsEl.appendChild(d);
     return;
   }
-  lessons.forEach(item => {
+  list.forEach(item => {
     const row = document.createElement('div');
     row.className = 'lesson' + (item.key === DATA.key ? ' current' : '');
 
     const name = document.createElement('button');
     name.className = 'lesson-name';
     name.textContent = item.title || item.key;
-    name.addEventListener('click', () => { closeSheet(); openLesson(item.key); });
 
-    const del = document.createElement('button');
-    del.className = 'lesson-del';
-    del.setAttribute('aria-label', 'Удалить урок');
-    del.title = 'Удалить урок';
-    del.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
-    del.addEventListener('click', () => removeLesson(item.key));
+    if (trashMode) {
+      // Слева — череп (удалить насовсем), справа — возврат в «Уроки»
+      const kill = document.createElement('button');
+      kill.className = 'lesson-kill';
+      kill.innerHTML = ICON.skull;
+      kill.title = hasToken() ? 'Удалить насовсем' : 'Удалить насовсем (нужен токен в настройках)';
+      kill.setAttribute('aria-label', kill.title);
+      kill.disabled = !hasToken();
+      kill.addEventListener('click', () => killLesson(item.key));
 
-    row.appendChild(name);
-    row.appendChild(del);
+      const back = document.createElement('button');
+      back.className = 'lesson-back';
+      back.innerHTML = ICON.back;
+      back.title = 'Вернуть в «Уроки»';
+      back.setAttribute('aria-label', back.title);
+      back.addEventListener('click', () => restoreLesson(item.key));
+
+      name.addEventListener('click', () => { closeSheet(); openLesson(item.key); });
+      row.appendChild(kill);
+      row.appendChild(name);
+      row.appendChild(back);
+    } else {
+      const star = document.createElement('button');
+      star.className = 'lesson-star' + (isFav(item) ? ' on' : '');
+      star.innerHTML = ICON.star;
+      star.title = isFav(item) ? 'Убрать из избранного' : 'В избранное';
+      star.setAttribute('aria-label', star.title);
+      star.setAttribute('aria-pressed', isFav(item) ? 'true' : 'false');
+      star.addEventListener('click', () => toggleLessonFav(item.key));
+
+      const del = document.createElement('button');
+      del.className = 'lesson-del';
+      del.innerHTML = ICON.trash;
+      del.title = 'В корзину';
+      del.setAttribute('aria-label', 'В корзину');
+      del.addEventListener('click', () => trashLesson(item.key));
+
+      name.addEventListener('click', () => { closeSheet(); openLesson(item.key); });
+      row.appendChild(star);
+      row.appendChild(name);
+      row.appendChild(del);
+    }
     lessonsEl.appendChild(row);
   });
 }
@@ -642,22 +834,78 @@ async function openLesson(key) {
   render();
 }
 
-async function removeLesson(key) {
+// Убирает открытый урок с экрана (после удаления или отправки в корзину)
+function clearCurrent() {
+  stop();
+  if (audioUrl) { URL.revokeObjectURL(audioUrl); audioUrl = null; }
+  audio.removeAttribute('src');
+  DATA = { title: '', key: '', duration: 0, phrases: [] };
+  favorites = [];
+  titleBtn.textContent = 'Уроки';
+  document.title = 'Уроки';
+  render();
+}
+
+async function trashLesson(key) {
+  try { await dbPatch(key, { trashed: true }); } catch (e) {}
+  await loadLessons();
+  if (key === DATA.key) {
+    clearCurrent();
+    const next = lessons.find(x => !isTrashed(x));
+    if (next) await openLesson(next.key);
+  }
+  refreshLessons();
+}
+
+async function restoreLesson(key) {
+  try { await dbPatch(key, { trashed: false }); } catch (e) {}
+  await loadLessons();
+  refreshLessons();
+}
+
+async function toggleLessonFav(key) {
+  const item = lessons.find(x => x.key === key);
+  if (!item) return;
+  const value = !isFav(item);
+  try { await dbPatch(key, { favorite: value }); } catch (e) {}
+  await loadLessons();
+  refreshLessons();
+  // Пометка уходит в файл урока на GitHub — тогда её видно на любом устройстве
+  pushFavorite(key, value);
+}
+
+async function killLesson(key) {
+  const item = lessons.find(x => x.key === key);
+  if (!item) return;
+  const title = item.title || key;
+  if (!hasToken()) {
+    note('Для удаления нужен токен GitHub — добавьте его в настройках.');
+    return;
+  }
+  if (!confirm('Удалить урок «' + title + '» насовсем?\n\n'
+    + 'Он исчезнет из плеера, а файл удалится из GitHub. Отменить это нельзя.')) return;
+  note('Удаляю «' + title + '»…');
+  try {
+    await ghDeleteLesson(item);
+  } catch (e) {
+    note('Не удалось удалить из GitHub: ' + (e.message || e) + '. Урок остался в корзине.');
+    return;
+  }
   try { await dbDelete(key); } catch (e) {}
   try { localStorage.removeItem('ss-favorites:' + key); } catch (e) {}
   await loadLessons();
   if (key === DATA.key) {
-    stop();
-    if (audioUrl) { URL.revokeObjectURL(audioUrl); audioUrl = null; }
-    audio.removeAttribute('src');
-    DATA = { title: '', key: '', duration: 0, phrases: [] };
-    favorites = [];
-    titleBtn.textContent = 'Уроки';
-    document.title = 'Уроки';
-    render();
-    if (lessons.length) await openLesson(lessons[0].key);
+    clearCurrent();
+    const next = lessons.find(x => !isTrashed(x));
+    if (next) await openLesson(next.key);
   }
   refreshLessons();
+  note('Урок «' + title + '» удалён.');
+}
+
+function note(text) {
+  const el = document.getElementById('sheet-note');
+  if (el) el.textContent = text;
 }
 
 async function importFiles(files) {
@@ -668,14 +916,18 @@ async function importFiles(files) {
       const { data, blob } = await parseLesson(f);
       const key = data.key || f.name.replace(/[.]lesson$/i, '');
       data.key = key;
-      await dbPut({ key, title: data.title || key, data, blob });
+      await dbPut({ key, title: data.title || key, data, blob,
+                    favorite: !!data.favorite, trashed: false });
       ok += 1;
     } catch (e) {
       errors.push(f.name + ': ' + (e.message || e));
     }
   }
   await loadLessons();
-  if (ok && !DATA.key && lessons.length) await openLesson(lessons[0].key);
+  if (ok && !DATA.key) {
+    const first = lessons.find(x => !isTrashed(x));
+    if (first) await openLesson(first.key);
+  }
   refreshLessons();
   if (errors.length) {
     document.getElementById('sheet-note').textContent = 'Не добавлено: ' + errors.join('; ');
@@ -764,7 +1016,11 @@ async function syncFromManifest(manual) {
         const r = await fetchLesson(item.file);
         const { data, blob } = lessonFromZip(await readZip(await r.arrayBuffer()));
         data.key = key;
-        await dbPut({ key, title: data.title || key, data, blob, stamp: item.stamp || '' });
+        // Пометки, сделанные на этом устройстве, важнее старых из файла
+        const fav = have && typeof have.favorite === 'boolean' ? have.favorite : !!data.favorite;
+        const trashed = have ? !!have.trashed : false;
+        await dbPut({ key, title: data.title || key, data, blob, stamp: item.stamp || '',
+                      file: item.file, favorite: fav, trashed });
         if (have) updated += 1; else added += 1;
       } catch (e) {
         failed += 1;
@@ -772,7 +1028,10 @@ async function syncFromManifest(manual) {
     }
     if (added || updated) {
       await loadLessons();
-      if (!DATA.key && lessons.length) await openLesson(lessons[0].key);
+      if (!DATA.key) {
+        const first = lessons.find(x => !isTrashed(x));
+        if (first) await openLesson(first.key);
+      }
       refreshLessons();
     }
     if (failed) {
@@ -787,6 +1046,166 @@ async function syncFromManifest(manual) {
     if (manual) note.textContent = 'Синхронизация не удалась: ' + (e.message || e);
   } finally {
     syncing = false;
+  }
+}
+
+// --- GitHub: токен, пометки избранного и удаление уроков ---
+// Токен хранится только в памяти этого браузера (localStorage) и нужен для
+// записи пометок в файлы уроков и для удаления уроков из репозитория.
+const GH_KEY = 'ss-player:github';
+const GH_API = 'https://api.github.com';
+let gh = { token: '', repo: '', branch: 'main', dir: 'docs' };
+
+function loadGh() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(GH_KEY) || '{}');
+    if (saved && typeof saved === 'object') {
+      gh.token = String(saved.token || '');
+      gh.repo = String(saved.repo || '');
+      gh.branch = String(saved.branch || 'main');
+      gh.dir = String(saved.dir || 'docs');
+    }
+  } catch (e) {}
+}
+
+function saveGh() {
+  try { localStorage.setItem(GH_KEY, JSON.stringify(gh)); } catch (e) {}
+}
+
+function hasToken() { return !!gh.token; }
+
+function ghStatus(text) {
+  const el = document.getElementById('gh-status');
+  if (el) el.textContent = text;
+}
+
+async function ghRequest(method, path, body) {
+  const res = await fetch(GH_API + path, {
+    method,
+    cache: 'no-store',
+    headers: {
+      'Accept': 'application/vnd.github+json',
+      'Authorization': 'Bearer ' + gh.token,
+      'X-GitHub-Api-Version': '2022-11-28',
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let info = null;
+  try { info = await res.json(); } catch (e) {}
+  if (!res.ok) {
+    const msg = (info && info.message) || ('HTTP ' + res.status);
+    throw new Error(res.status === 401 ? 'токен не принят'
+      : res.status === 403 ? 'нет прав на запись (нужна галочка repo)'
+      : res.status === 404 ? 'файл или репозиторий не найден'
+      : msg);
+  }
+  return info;
+}
+
+// Репозиторий и папку определяем по адресу страницы: <владелец>.github.io/<репозиторий>/...
+function ghFromLocation() {
+  const host = location.hostname;
+  const parts = location.pathname.split('/').filter(Boolean);
+  if (host.endsWith('.github.io') && parts.length) {
+    gh.repo = host.split('.')[0] + '/' + parts[0];
+    gh.dir = parts.length > 1 ? parts[1] : '';
+  }
+}
+
+async function ghCheck() {
+  if (!gh.token) { ghStatus('Сначала вставьте токен'); return; }
+  ghStatus('Проверяю…');
+  try {
+    const me = await ghRequest('GET', '/user');
+    if (!gh.repo) ghFromLocation();
+    if (!gh.repo) { ghStatus('Не понял, какой репозиторий — откройте плеер с GitHub Pages'); return; }
+    await ghRequest('GET', '/repos/' + gh.repo);
+    ghStatus('Готово: доступ к ' + gh.repo + ' есть (' + (me && me.login) + ')');
+  } catch (e) {
+    ghStatus('Не получилось: ' + (e.message || e));
+  }
+}
+
+function ghPath(name) {
+  return (gh.dir ? gh.dir + '/' : '') + name;
+}
+
+async function ghGetFile(name) {
+  try {
+    return await ghRequest('GET', '/repos/' + gh.repo + '/contents/'
+      + encodeURIComponent(ghPath(name)).replace(/%2F/g, '/') + '?ref=' + encodeURIComponent(gh.branch));
+  } catch (e) {
+    if (String(e.message).indexOf('не найден') >= 0) return null;
+    throw e;
+  }
+}
+
+async function ghPutFile(name, bytes, message) {
+  const cur = await ghGetFile(name);
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  const body = { message, branch: gh.branch, content: btoa(bin) };
+  if (cur && cur.sha) body.sha = cur.sha;
+  await ghRequest('PUT', '/repos/' + gh.repo + '/contents/'
+    + encodeURIComponent(ghPath(name)).replace(/%2F/g, '/'), body);
+}
+
+async function ghDeleteFile(name, message) {
+  const cur = await ghGetFile(name);
+  if (!cur || !cur.sha) return;
+  await ghRequest('DELETE', '/repos/' + gh.repo + '/contents/'
+    + encodeURIComponent(ghPath(name)).replace(/%2F/g, '/'),
+    { message, branch: gh.branch, sha: cur.sha });
+}
+
+// Пересобирает .lesson с новым lesson.json (пометка избранного) и кладёт в GitHub.
+async function pushFavorite(key, value) {
+  if (!hasToken()) {
+    note('Пометка сохранена на телефоне. Чтобы она была на всех устройствах, добавьте токен в настройках.');
+    return;
+  }
+  const item = lessons.find(x => x.key === key);
+  if (!item || !item.file) {
+    note('Пометка сохранена на телефоне. В GitHub её можно записать после синхронизации.');
+    return;
+  }
+  try {
+    const data = Object.assign({}, item.data, { favorite: !!value });
+    const blob = await buildLessonZip(data, item.blob);
+    await ghPutFile(item.file, new Uint8Array(await blob.arrayBuffer()),
+      (value ? 'Избранное: ' : 'Не избранное: ') + key);
+    note(value ? 'Урок «' + key + '» в избранном (сохранено в GitHub)'
+      : 'Урок «' + key + '» убран из избранного (сохранено в GitHub)');
+  } catch (e) {
+    note('Пометка сохранена на телефоне, но в GitHub не записалась: ' + (e.message || e));
+  }
+}
+
+async function ghDeleteLesson(item) {
+  if (!hasToken()) throw new Error('нет токена');
+  if (!gh.repo) ghFromLocation();
+  if (!gh.repo) throw new Error('не понял, какой репозиторий');
+  if (item.file) await ghDeleteFile(item.file, 'Удалён урок: ' + item.key);
+  // Убираем урок из списка lessons.json, чтобы он не вернулся при синхронизации
+  try {
+    const cur = await ghGetFile(MANIFEST);
+    if (cur && cur.content) {
+      const bin = atob(cur.content.replace(/[ \t\r\n]/g, ''));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const manifest = JSON.parse(new TextDecoder().decode(bytes));
+      if (Array.isArray(manifest.lessons)) {
+        manifest.lessons = manifest.lessons.filter(x => (x.key || x.file) !== item.key);
+        await ghPutFile(MANIFEST, new TextEncoder().encode(JSON.stringify(manifest, null, 1)),
+          'Уроки: удалён ' + item.key);
+      }
+    }
+  } catch (e) {
+    // Манифест не обновился — урок всё равно удалён из плеера
   }
 }
 
@@ -862,6 +1281,31 @@ document.getElementById('sheet-close').addEventListener('click', closeSheet);
 sheet.addEventListener('click', e => { if (e.target === sheet) closeSheet(); });
 document.getElementById('add').addEventListener('click', () => fileInput.click());
 document.getElementById('sync').addEventListener('click', () => syncFromManifest(true));
+
+// Только избранные
+document.getElementById('fav-filter').addEventListener('click', () => {
+  favOnly = !favOnly;
+  refreshLessons();
+});
+
+// Корзина: открыть/закрыть список удалённых уроков
+document.getElementById('trash-open').addEventListener('click', () => {
+  trashMode = !trashMode;
+  refreshLessons();
+});
+
+// Токен GitHub для удаления уроков и записи пометок
+document.getElementById('gh-save').addEventListener('click', () => {
+  const input = document.getElementById('gh-token');
+  gh.token = input.value.trim();
+  if (!gh.repo) ghFromLocation();
+  saveGh();
+  input.value = '';
+  ghStatus(gh.token ? 'Токен сохранён на этом устройстве' : 'Токен удалён');
+  refreshLessons();
+});
+document.getElementById('gh-check').addEventListener('click', ghCheck);
+
 fileInput.addEventListener('change', () => {
   const files = Array.from(fileInput.files || []);
   fileInput.value = '';
@@ -892,13 +1336,17 @@ if ('mediaSession' in navigator) {
 
 // Старт: настройки, список уроков, последний открытый урок
 load();
+loadGh();
+if (!gh.repo) ghFromLocation();
+ghStatus(gh.token ? 'Токен сохранён на этом устройстве' : 'Токен нужен для удаления уроков и пометок избранного');
 render();
 (async () => {
   await loadLessons();
   await syncFromManifest(false);
   let last = null;
   try { last = localStorage.getItem(LAST_KEY); } catch (e) {}
-  const pick = lessons.find(x => x.key === last) || lessons[0];
+  const pick = lessons.find(x => x.key === last && !isTrashed(x))
+    || lessons.find(x => !isTrashed(x));
   if (pick) {
     await openLesson(pick.key);
   } else {
