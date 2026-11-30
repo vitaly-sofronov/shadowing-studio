@@ -678,12 +678,20 @@ async function importFiles(files) {
 const MANIFEST = 'lessons.json';
 let syncing = false;
 
+// Уроки лежат в папке docs/, а Pages отдаёт её как корень сайта.
+// Если плеер открыт из docs/, файлы берём рядом; иначе — из docs/.
+function lessonUrl(name) {
+  const here = location.pathname;
+  const base = here.endsWith('/') ? here : here.slice(0, here.lastIndexOf('/') + 1);
+  return base + (base.endsWith('/docs/') ? '' : 'docs/') + encodeURIComponent(name);
+}
+
 async function syncFromManifest() {
   if (syncing) return;
   syncing = true;
   const note = document.getElementById('sheet-note');
   try {
-    const res = await fetch(MANIFEST + '?t=' + Date.now(), { cache: 'no-store' });
+    const res = await fetch(lessonUrl(MANIFEST) + '?t=' + Date.now(), { cache: 'no-store' });
     if (!res.ok) throw new Error('нет ' + MANIFEST);
     const manifest = await res.json();
     const list = Array.isArray(manifest.lessons) ? manifest.lessons : [];
@@ -694,7 +702,7 @@ async function syncFromManifest() {
       if (!key || !item.file) continue;
       const have = known.get(key);
       if (have && have.stamp === item.stamp) continue;
-      const r = await fetch(item.file, { cache: 'no-store' });
+      const r = await fetch(lessonUrl(item.file), { cache: 'no-store' });
       if (!r.ok) throw new Error(item.file + ': ' + r.status);
       const { data, blob } = lessonFromZip(await readZip(await r.arrayBuffer()));
       data.key = key;
