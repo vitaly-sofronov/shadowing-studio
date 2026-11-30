@@ -11,6 +11,7 @@
     --muted: #a79d91; --accent: #f08a3c; --accent-ink: #1a120a;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  [hidden] { display: none !important; }
   html, body { margin: 0; height: 100%; }
   body {
     background: var(--bg); color: var(--text);
@@ -26,20 +27,20 @@
   }
   .title:active { color: var(--accent); }
   .counter { margin-left: auto; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
-  .gear, .star {
+  .logo {
+    flex: 0 0 auto; width: 36px; height: 36px; display: grid; place-items: center;
+    border-radius: 10px; background: var(--accent); color: var(--accent-ink);
+    font-size: 13px; font-weight: 800; letter-spacing: .02em; user-select: none;
+  }
+  .gear {
     flex: 0 0 auto; display: grid; place-items: center;
     border: 1px solid transparent; border-radius: 8px; background: transparent;
     color: var(--muted); cursor: pointer; padding: 0;
   }
-  .star { width: 36px; height: 36px; }
   .gear { width: 32px; height: 32px; }
   .gear svg { width: 18px; height: 18px; }
-  .star svg { width: 22px; height: 22px; }
-  .gear:active, .star:active { background: var(--card); }
+  .gear:active { background: var(--card); }
   .gear[aria-expanded="true"] { color: var(--accent); border-color: var(--line); background: var(--card); }
-  .star[aria-pressed="true"] { color: var(--accent); }
-  .star[aria-pressed="true"] svg { fill: var(--accent); }
-  .star:disabled { opacity: .35; cursor: default; }
 
   main { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; gap: 10px; min-height: 120px; overflow-y: auto; }
   .phrase {
@@ -59,6 +60,10 @@
     text-align: center; white-space: nowrap; cursor: pointer;
   }
   .track[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  .track.fav { display: grid; place-items: center; padding: 8px 6px; }
+  .track.fav svg { width: 17px; height: 17px; }
+  .track.fav[aria-pressed="true"] svg { fill: currentColor; }
+  .track.fav:disabled { opacity: .35; cursor: default; }
 
   .controls { display: flex; align-items: center; justify-content: center; gap: 26px; padding: 34px 0 4px; }
   .ctrl {
@@ -123,6 +128,9 @@
   .head-btn svg { width: 22px; height: 22px; }
   .head-btn.on { color: var(--accent); }
   .head-btn.on svg { fill: currentColor; }
+  .head-btn.sort { width: 32px; height: 32px; color: var(--muted); opacity: .7; }
+  .head-btn.sort svg { width: 18px; height: 18px; }
+  .head-btn.sort.on { color: var(--accent); opacity: 1; }
   .head-btn .badge {
     position: absolute; top: 0; right: 0; min-width: 15px; height: 15px; padding: 0 3px;
     border-radius: 8px; background: var(--accent); color: var(--accent-ink);
@@ -140,7 +148,10 @@
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .lesson.current .lesson-name { color: var(--accent); font-weight: 600; }
-  .lesson-plays { flex: 0 0 auto; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .lesson-plays {
+    flex: 0 0 auto; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums;
+    line-height: 1; margin-left: 1px; align-self: flex-start; padding-top: 12px;
+  }
   .lesson-del, .lesson-star, .lesson-back, .lesson-kill {
     flex: 0 0 auto; width: 36px; height: 36px; display: grid; place-items: center;
     border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer;
@@ -162,6 +173,7 @@
     font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
   }
   .add-btn:active { opacity: .85; }
+  .back-btn { background: transparent; color: var(--text); border-color: var(--line); }
   .sync-btn {
     border: 1px solid var(--line); background: transparent; color: var(--text);
     border-radius: 12px; padding: 13px 16px; font: inherit; font-size: 14px; cursor: pointer;
@@ -185,9 +197,7 @@
 </head>
 <body>
 <header>
-  <button class="star" id="star" aria-label="В избранное" aria-pressed="false" title="В избранное">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-  </button>
+  <span class="logo" aria-hidden="true">SS</span>
   <button class="title" id="title" title="Уроки: нажмите — список, двойной — в начало">Уроки</button>
   <button class="gear" id="gear" aria-label="Настройки" aria-expanded="false" aria-controls="settings">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -202,10 +212,12 @@
 </main>
 
 <div class="tracks" id="tracks">
-  <button class="track" data-track="en" aria-pressed="true" disabled title="Английский текст показывается всегда">Eng</button>
   <button class="track" data-track="ru" aria-pressed="false">Rus</button>
   <button class="track" data-track="ipa" aria-pressed="false">IPA</button>
   <button class="track" data-track="notes" aria-pressed="false">Notes</button>
+  <button class="track fav" id="star" aria-label="В избранное" aria-pressed="false" title="В избранное">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+  </button>
 </div>
 
 <div class="controls">
@@ -267,8 +279,8 @@
       <button class="head-btn" id="fav-filter" aria-pressed="false" title="Только избранные" aria-label="Только избранные">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
       </button>
-      <span class="sheet-title" id="sheet-title">Уроки</span>
-      <button class="head-btn" id="sort-btn" title="Сортировка: по времени добавления" aria-label="Сортировка">
+      <span class="sheet-title" id="sheet-title"></span>
+      <button class="head-btn sort" id="sort-btn" title="Сортировка: по времени добавления" aria-label="Сортировка">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16"/><polyline points="3 8 7 4 11 8"/><path d="M17 20V4"/><polyline points="13 16 17 20 21 16"/></svg>
       </button>
       <button class="head-btn" id="trash-open" title="Корзина" aria-label="Корзина">
@@ -279,11 +291,11 @@
     <div class="lessons" id="lessons"></div>
     <div class="sheet-foot">
       <button class="add-btn" id="add">Добавить</button>
+      <button class="add-btn back-btn" id="trash-back" hidden>← Назад</button>
       <button class="sync-btn" id="sync" title="Загрузить уроки, выгруженные с компьютера" aria-label="Синхронизировать уроки">
         <svg class="ico-sync" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
         <svg class="ico-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
       </button>
-      <button class="add-btn" id="trash-back" hidden>← Назад</button>
     </div>
     <div class="sheet-note" id="sheet-note">Файлы уроков: .lesson</div>
   </div>
@@ -453,8 +465,8 @@ function render() {
   autoBtn.classList.toggle('on', state.auto);
   document.querySelectorAll('.track').forEach(b => {
     const k = b.dataset.track;
-    const on = k === 'en' ? true : !!state.tracks[k];
-    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    if (!k) return;  // кнопка-звёздочка избранного — не дорожка
+    b.setAttribute('aria-pressed', state.tracks[k] ? 'true' : 'false');
   });
   document.getElementById('slower').disabled = state.speed <= SPEEDS[0];
   document.getElementById('faster').disabled = state.speed >= SPEEDS[SPEEDS.length - 1];
@@ -791,11 +803,10 @@ function refreshLessons() {
   const trashBtn = document.getElementById('trash-open');
   const badge = document.getElementById('trash-badge');
   const addBtn = document.getElementById('add');
-  const syncBtn = document.getElementById('sync');
   const backBtn = document.getElementById('trash-back');
   const trashed = lessons.filter(isTrashed);
 
-  titleEl.textContent = trashMode ? 'Корзина' : 'Уроки';
+  titleEl.textContent = '';
   favBtn.hidden = trashMode;
   favBtn.classList.toggle('on', favOnly);
   favBtn.setAttribute('aria-pressed', favOnly ? 'true' : 'false');
@@ -807,9 +818,8 @@ function refreshLessons() {
   trashBtn.classList.toggle('on', trashMode);
   badge.hidden = !trashed.length;
   badge.textContent = String(trashed.length);
-  // В корзине вместо «Добавить» и синхронизации — возврат к урокам
+  // В корзине вместо «Добавить» — «← Назад»; синхронизация остаётся справа
   addBtn.hidden = trashMode;
-  syncBtn.hidden = trashMode;
   backBtn.hidden = !trashMode;
 
   lessonsEl.innerHTML = '';
@@ -878,13 +888,12 @@ function refreshLessons() {
       name.addEventListener('click', () => { closeSheet(); openLesson(item.key); });
       row.appendChild(star);
       row.appendChild(name);
+      // Счётчик прослушиваний — как степень у названия: ¹² или ⁿᵉʷ
       const n = playCount(item.key);
-      if (n > 0) {
-        const cnt = document.createElement('span');
-        cnt.className = 'lesson-plays';
-        cnt.textContent = '· ' + n;
-        row.appendChild(cnt);
-      }
+      const cnt = document.createElement('span');
+      cnt.className = 'lesson-plays';
+      cnt.textContent = n > 0 ? String(n) : 'new';
+      row.appendChild(cnt);
       row.appendChild(del);
     }
     lessonsEl.appendChild(row);
@@ -1385,7 +1394,7 @@ document.getElementById('bigger').addEventListener('click', () => {
 document.querySelectorAll('.track').forEach(b => {
   b.addEventListener('click', () => {
     const k = b.dataset.track;
-    if (k === 'en') return;  // английский текст виден всегда
+    if (!k) return;  // звёздочка избранного обрабатывается отдельно
     state.tracks[k] = !state.tracks[k];
     render();
   });
