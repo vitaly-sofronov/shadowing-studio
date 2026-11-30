@@ -1,0 +1,17 @@
+{
+ "version": 1,
+ "lessons": [
+  {
+   "key": "Fun",
+   "title": "Fun",
+   "file": "Fun.lesson",
+   "stamp": "58f1de6784d4a009"
+  },
+  {
+   "key": "How to Make Almost Anything Taste Good",
+   "title": "How to Make Almost Anything Taste Good",
+   "file": "How to Make Almost Anything Taste Good.lesson",
+   "stamp": "70f2f5d7eca89b32"
+  }
+ ]
+}
