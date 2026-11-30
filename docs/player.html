@@ -142,8 +142,17 @@
   .sync-btn {
     border: 1px solid var(--line); background: transparent; color: var(--text);
     border-radius: 12px; padding: 13px 16px; font: inherit; font-size: 14px; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; min-width: 52px;
   }
   .sync-btn:active { background: var(--line); }
+  .sync-btn svg { width: 18px; height: 18px; }
+  .sync-btn .ico-check { display: none; }
+  .sync-btn.busy svg { animation: spin 1s linear infinite; }
+  .sync-btn.done { border-color: var(--accent); color: var(--accent); }
+  .sync-btn.done .ico-sync { display: none; }
+  .sync-btn.done .ico-check { display: block; }
+  .sync-btn.fail { border-color: #e05c5c; color: #e05c5c; }
+  @keyframes spin { to { transform: rotate(360deg); } }
   .sheet-note { font-size: 11px; color: var(--muted); text-align: center; padding-top: 8px; }
 </style>
 </head>
@@ -224,7 +233,10 @@
     <div class="lessons" id="lessons"></div>
     <div class="sheet-foot">
       <button class="add-btn" id="add">Добавить</button>
-      <button class="sync-btn" id="sync" title="Загрузить уроки, выгруженные с компьютера">⟳</button>
+      <button class="sync-btn" id="sync" title="Загрузить уроки, выгруженные с компьютера" aria-label="Синхронизировать уроки">
+        <svg class="ico-sync" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+        <svg class="ico-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+      </button>
     </div>
     <div class="sheet-note" id="sheet-note">Файлы уроков: .lesson</div>
   </div>
@@ -654,7 +666,7 @@ async function importFiles(files) {
   for (const f of files) {
     try {
       const { data, blob } = await parseLesson(f);
-      const key = data.key || f.name.replace(/\.lesson$/i, '');
+      const key = data.key || f.name.replace(/[.]lesson$/i, '');
       data.key = key;
       await dbPut({ key, title: data.title || key, data, blob });
       ok += 1;
@@ -679,44 +691,100 @@ const MANIFEST = 'lessons.json';
 let syncing = false;
 
 // Уроки лежат в папке docs/, а Pages отдаёт её как корень сайта.
-// Если плеер открыт из docs/, файлы берём рядом; иначе — из docs/.
+// Поэтому файлы ищем рядом с плеером, а если там нет — в docs/.
 function lessonUrl(name) {
   const here = location.pathname;
   const base = here.endsWith('/') ? here : here.slice(0, here.lastIndexOf('/') + 1);
-  return base + (base.endsWith('/docs/') ? '' : 'docs/') + encodeURIComponent(name);
+  return base + encodeURIComponent(name);
 }
 
-async function syncFromManifest() {
+function lessonUrlAlt(name) {
+  const here = location.pathname;
+  const base = here.endsWith('/') ? here : here.slice(0, here.lastIndexOf('/') + 1);
+  return base + 'docs/' + encodeURIComponent(name);
+}
+
+// Скачивание с повтором: на телефоне связь рвётся, и один сбой не должен
+// оставлять урок недокачанным.
+async function fetchRetry(url, tries = 3) {
+  let last = null;
+  for (let n = 0; n < tries; n++) {
+    try {
+      const r = await fetch(url, { cache: 'no-store' });
+      if (r.ok) return r;
+      last = new Error(r.status + ' ' + url);
+      if (r.status === 404) break;
+    } catch (e) {
+      last = e;
+    }
+    await new Promise(ok => setTimeout(ok, 700 * (n + 1)));
+  }
+  throw last || new Error('не удалось скачать ' + url);
+}
+
+// Пробует оба адреса: рядом с плеером и в docs/.
+async function fetchLesson(name, query) {
+  const q = query || '';
+  try {
+    return await fetchRetry(lessonUrl(name) + q);
+  } catch (e) {
+    return await fetchRetry(lessonUrlAlt(name) + q);
+  }
+}
+
+function setSyncState(kind) {
+  const btn = document.getElementById('sync');
+  if (!btn) return;
+  btn.classList.remove('busy', 'done', 'fail');
+  if (kind) btn.classList.add(kind);
+  btn.disabled = kind === 'busy';
+  btn.title = kind === 'busy' ? 'Синхронизация…'
+    : kind === 'done' ? 'Синхронизировано'
+    : kind === 'fail' ? 'Не удалось синхронизировать — нажмите, чтобы повторить'
+    : 'Загрузить уроки, выгруженные с компьютера';
+}
+
+async function syncFromManifest(manual) {
   if (syncing) return;
   syncing = true;
+  setSyncState('busy');
   const note = document.getElementById('sheet-note');
+  let added = 0, updated = 0, failed = 0;
   try {
-    const res = await fetch(lessonUrl(MANIFEST) + '?t=' + Date.now(), { cache: 'no-store' });
-    if (!res.ok) throw new Error('нет ' + MANIFEST);
+    const res = await fetchLesson(MANIFEST, '?t=' + Date.now());
     const manifest = await res.json();
     const list = Array.isArray(manifest.lessons) ? manifest.lessons : [];
     const known = new Map((await dbAll()).map(x => [x.key, x]));
-    let added = 0, updated = 0;
     for (const item of list) {
       const key = item.key || item.file;
       if (!key || !item.file) continue;
       const have = known.get(key);
       if (have && have.stamp === item.stamp) continue;
-      const r = await fetch(lessonUrl(item.file), { cache: 'no-store' });
-      if (!r.ok) throw new Error(item.file + ': ' + r.status);
-      const { data, blob } = lessonFromZip(await readZip(await r.arrayBuffer()));
-      data.key = key;
-      await dbPut({ key, title: data.title || key, data, blob, stamp: item.stamp || '' });
-      if (have) updated += 1; else added += 1;
+      try {
+        const r = await fetchLesson(item.file);
+        const { data, blob } = lessonFromZip(await readZip(await r.arrayBuffer()));
+        data.key = key;
+        await dbPut({ key, title: data.title || key, data, blob, stamp: item.stamp || '' });
+        if (have) updated += 1; else added += 1;
+      } catch (e) {
+        failed += 1;
+      }
     }
     if (added || updated) {
       await loadLessons();
       if (!DATA.key && lessons.length) await openLesson(lessons[0].key);
       refreshLessons();
+    }
+    if (failed) {
+      setSyncState('fail');
+      note.textContent = 'Не скачано уроков: ' + failed + ' — нажмите ⟳, чтобы повторить';
+    } else {
+      setSyncState('done');
       note.textContent = 'С компьютера: новых ' + added + ', обновлено ' + updated;
     }
   } catch (e) {
-    // Открыли файлом с телефона или без интернета — просто работаем с тем, что есть.
+    setSyncState('fail');
+    if (manual) note.textContent = 'Синхронизация не удалась: ' + (e.message || e);
   } finally {
     syncing = false;
   }
@@ -793,7 +861,7 @@ titleBtn.addEventListener('click', () => {
 document.getElementById('sheet-close').addEventListener('click', closeSheet);
 sheet.addEventListener('click', e => { if (e.target === sheet) closeSheet(); });
 document.getElementById('add').addEventListener('click', () => fileInput.click());
-document.getElementById('sync').addEventListener('click', () => syncFromManifest());
+document.getElementById('sync').addEventListener('click', () => syncFromManifest(true));
 fileInput.addEventListener('change', () => {
   const files = Array.from(fileInput.files || []);
   fileInput.value = '';
@@ -827,7 +895,7 @@ load();
 render();
 (async () => {
   await loadLessons();
-  await syncFromManifest();
+  await syncFromManifest(false);
   let last = null;
   try { last = localStorage.getItem(LAST_KEY); } catch (e) {}
   const pick = lessons.find(x => x.key === last) || lessons[0];
