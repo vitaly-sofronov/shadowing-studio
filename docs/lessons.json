@@ -2,6 +2,12 @@
  "version": 1,
  "lessons": [
   {
+   "key": "A Little Programme I Built",
+   "title": "A Little Programme I Built",
+   "file": "A Little Programme I Built.lesson",
+   "stamp": "80563e20ec8b380d"
+  },
+  {
    "key": "Fun",
    "title": "Fun",
    "file": "Fun.lesson",
