@@ -682,6 +682,10 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#171512">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
 <title>__TITLE__</title>
 <style>
   :root {
@@ -696,6 +700,7 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
     font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
     display: flex; flex-direction: column;
     padding: env(safe-area-inset-top) 16px calc(16px + env(safe-area-inset-bottom));
+    overscroll-behavior-y: contain;   /* без перезагрузки страницы свайпом сверху вниз */
   }
   header { display: flex; align-items: center; gap: 10px; padding: 14px 0 10px; }
   .title {
@@ -724,7 +729,10 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   .phrase {
     font-size: var(--size, 26px); line-height: 1.35; font-weight: 600;
     text-align: center; overflow-wrap: anywhere;
+    transition: color .2s ease;
   }
+  /* Закладка фразы: подсвечивается только текст */
+  .phrase.marked { color: var(--accent); }
   .sub { font-size: calc(var(--size, 26px) * 0.55); line-height: 1.4; color: var(--muted); text-align: center; }
   .sub:empty { display: none; }
   .sub.ipa { color: var(--accent); font-size: calc(var(--size, 26px) * 0.5); }
@@ -784,13 +792,28 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   .sheet {
     position: fixed; inset: 0; z-index: 20; display: none;
     background: rgba(0, 0, 0, .55);
+    opacity: 0; transition: opacity .22s ease;
   }
   .sheet.open { display: flex; align-items: flex-end; }
+  .sheet.shown { opacity: 1; }
   .sheet-body {
     width: 100%; max-height: 78vh; display: flex; flex-direction: column;
     background: var(--card); border-top: 1px solid var(--line);
     border-radius: 16px 16px 0 0;
     padding: 14px 16px calc(14px + env(safe-area-inset-bottom));
+    transform: translateY(100%);
+    transition: transform .26s cubic-bezier(.22, .8, .3, 1);
+    will-change: transform;
+  }
+  .sheet.shown .sheet-body { transform: translateY(0); }
+  .sheet-body.dragging { transition: none; }
+  /* Ручка: за неё шторка тянется вниз */
+  .grab {
+    flex: 0 0 auto; height: 18px; margin: -6px 0 2px; display: grid; place-items: center;
+    touch-action: none; cursor: grab;
+  }
+  .grab::before {
+    content: ''; width: 38px; height: 4px; border-radius: 2px; background: var(--line);
   }
   .sheet-head {
     display: flex; align-items: center; gap: 6px;
@@ -871,6 +894,26 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
     transition: opacity .6s ease; min-height: 15px;
   }
   .sheet-note.fade { opacity: 0; }
+
+  /* Список закладок фраз */
+  .marks-list { flex: 1 1 auto; overflow-y: auto; margin: 0 -4px; }
+  .mark-row {
+    display: flex; align-items: flex-start; gap: 8px;
+    border-bottom: 1px solid var(--line); padding: 10px 4px;
+  }
+  .mark-row:last-child { border-bottom: 0; }
+  .mark-btn {
+    flex: 0 0 auto; width: 34px; height: 34px; display: grid; place-items: center;
+    border: 0; border-radius: 8px; background: transparent; color: var(--accent); cursor: pointer;
+  }
+  .mark-btn:active { background: var(--line); }
+  .mark-btn svg { width: 18px; height: 18px; fill: currentColor; }
+  .mark-text { flex: 1 1 auto; min-width: 0; }
+  .mark-en { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+  .mark-ru { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  .mark-ipa { font-size: 12px; color: var(--accent); overflow-wrap: anywhere; }
+  .mark-note { font-size: 12px; color: var(--muted); font-style: italic; overflow-wrap: anywhere; }
+  .mark-lesson { font-size: 11px; color: var(--muted); padding-top: 2px; }
 </style>
 </head>
 <body>
@@ -893,9 +936,6 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   <button class="track" data-track="ru" aria-pressed="false">Rus</button>
   <button class="track" data-track="ipa" aria-pressed="false">IPA</button>
   <button class="track" data-track="notes" aria-pressed="false">Notes</button>
-  <button class="track fav" id="star" aria-label="Add to favorites" aria-pressed="false" title="Add to favorites">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-  </button>
 </div>
 
 <div class="controls">
@@ -926,7 +966,8 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   </div>
 
   <div class="row">
-    <button class="chip" id="download" aria-label="Download favorites">★ Download favorites</button>
+    <button class="chip" id="marks-lesson" aria-label="Download bookmarks of this lesson">Lesson marks</button>
+    <button class="chip" id="marks-all" aria-label="Download bookmarks of all lessons">All marks</button>
   </div>
 
   <div class="row">
@@ -936,7 +977,7 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
     <button class="chip" id="gh-check">Check</button>
   </div>
   <div class="row">
-    <span class="label" id="gh-status">A token is needed to delete lessons and save favorites</span>
+    <span class="label" id="gh-status">A token is needed to delete lessons and save marks</span>
   </div>
 </div>
 
@@ -953,6 +994,7 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
 
 <div class="sheet" id="sheet">
   <div class="sheet-body">
+    <div class="grab" id="sheet-grab"></div>
     <div class="sheet-head">
       <button class="head-btn" id="fav-filter" aria-pressed="false" title="Favorites only" aria-label="Favorites only">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
@@ -976,6 +1018,20 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
       </button>
     </div>
     <div class="sheet-note" id="sheet-note">Lesson files: .lesson</div>
+  </div>
+</div>
+
+<div class="sheet" id="marks-sheet">
+  <div class="sheet-body">
+    <div class="grab" id="marks-grab"></div>
+    <div class="sheet-head">
+      <span class="sheet-title" id="marks-title">Marks</span>
+    </div>
+    <div class="marks-list" id="marks-list"></div>
+    <div class="sheet-foot">
+      <button class="add-btn" id="marks-download">Download</button>
+    </div>
+    <div class="sheet-note" id="marks-note"></div>
   </div>
 </div>
 <input type="file" id="file" accept=".lesson" multiple hidden>
@@ -1020,68 +1076,45 @@ const state = {
   settings: false,
 };
 
-// Избранные фрагменты: номера фраз (с нуля), хранятся в памяти телефона
-let favorites = [];
+// Закладки фраз: marks[i] === true. Хранятся в памяти телефона и в файле
+// .lesson на GitHub (поле marks), чтобы пережить смену устройства.
+let marks = [];
 
-function favKey() { return 'ss-favorites:' + DATA.key; }
-
-function loadFavorites() {
-  favorites = [];
-  try {
-    const saved = JSON.parse(localStorage.getItem(favKey()) || '[]');
-    if (Array.isArray(saved)) {
-      favorites = saved.filter(n => Number.isInteger(n) && n >= 0 && n < DATA.phrases.length);
-    }
-  } catch (e) { favorites = []; }
+function loadMarks() {
+  marks = [];
+  const src = DATA && Array.isArray(DATA.marks) ? DATA.marks : [];
+  for (let i = 0; i < DATA.phrases.length; i++) marks.push(!!src[i]);
 }
 
-function saveFavorites() {
-  try { localStorage.setItem(favKey(), JSON.stringify(favorites)); } catch (e) {}
-}
+function isMarked(i) { return !!marks[i]; }
 
-function isFavorite(i) { return favorites.indexOf(i) >= 0; }
+function markCount() { return marks.reduce((n, v) => n + (v ? 1 : 0), 0); }
 
-function toggleFavorite() {
-  const i = state.i;
-  const k = favorites.indexOf(i);
-  if (k >= 0) favorites.splice(k, 1); else favorites.push(i);
-  favorites.sort((a, b) => a - b);
-  saveFavorites();
+// Двойной тап по английскому тексту: поставить или снять закладку
+function toggleMark(i) {
+  if (!DATA.key || i < 0 || i >= DATA.phrases.length) return;
+  marks[i] = !marks[i];
+  if (!Array.isArray(DATA.marks)) DATA.marks = [];
+  DATA.marks[i] = marks[i];
   render();
+  pushMarks();
 }
 
-function downloadFavorites() {
-  if (!favorites.length) return;
-  const stamp = new Date();
-  const pad = n => String(n).padStart(2, '0');
-  const data = {
-    format: 'shadowing-favorites',
-    version: 1,
-    lesson: DATA.title,
-    exported: stamp.getFullYear() + '-' + pad(stamp.getMonth() + 1) + '-' + pad(stamp.getDate())
-              + 'T' + pad(stamp.getHours()) + ':' + pad(stamp.getMinutes()) + ':' + pad(stamp.getSeconds()),
-    phrases: favorites.map(i => {
-      const p = DATA.phrases[i] || {};
-      return {
-        n: i + 1,
-        en: p.en || '',
-        ru: p.ru || '',
-        ipa: p.ipa || '',
-        notes: p.notes || '',
-        t0: p.t0 || 0,
-        t1: p.t1 || 0,
-      };
-    }),
-  };
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = DATA.key + '_favorites.json';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
+// Закладки уходят в файл урока на GitHub — тогда их видно на любом устройстве
+async function pushMarks() {
+  const key = DATA.key;
+  const item = lessons.find(x => x.key === key);
+  if (!item) return;
+  const value = marks.slice();
+  try { await dbPatch(key, { marks: value }); } catch (e) {}
+  if (!hasToken() || !item.file) return;
+  try {
+    const data = Object.assign({}, item.data, { marks: value });
+    const blob = await buildLessonZip(data, item.blob);
+    await ghPutFile(item.file, new Uint8Array(await blob.arrayBuffer()), 'Marks: ' + key);
+  } catch (e) {
+    note('Saved on this device, but not written to GitHub: ' + (e.message || e));
+  }
 }
 
 // --- Настройки плеера (общие для всех уроков) ---
@@ -1134,6 +1167,7 @@ function updateStatus() {
 function render() {
   const p = phrase();
   phraseEl.textContent = p.en || '';
+  phraseEl.classList.toggle('marked', isMarked(state.i));
   TRACKS.forEach(k => {
     const el = subEls[k];
     el.textContent = state.tracks[k] ? (p[k] || '') : '';
@@ -1144,7 +1178,7 @@ function render() {
   autoBtn.classList.toggle('on', state.auto);
   document.querySelectorAll('.track').forEach(b => {
     const k = b.dataset.track;
-    if (!k) return;  // кнопка-звёздочка избранного — не дорожка
+    if (!k) return;
     b.setAttribute('aria-pressed', state.tracks[k] ? 'true' : 'false');
   });
   document.getElementById('slower').disabled = state.speed <= SPEEDS[0];
@@ -1153,15 +1187,8 @@ function render() {
   document.getElementById('bigger').disabled = state.size >= SIZES.length - 1;
   document.getElementById('settings').classList.toggle('open', state.settings);
   document.getElementById('gear').setAttribute('aria-expanded', state.settings ? 'true' : 'false');
-  const star = document.getElementById('star');
-  const fav = isFavorite(state.i);
-  star.disabled = !DATA.key;
-  star.setAttribute('aria-pressed', fav ? 'true' : 'false');
-  star.setAttribute('aria-label', fav ? 'Remove from favorites' : 'Add to favorites');
-  star.title = fav ? 'Remove from favorites' : 'Add to favorites';
-  const dl = document.getElementById('download');
-  dl.disabled = !favorites.length;
-  dl.textContent = favorites.length ? '★ Download favorites (' + favorites.length + ')' : '★ Download favorites';
+  document.getElementById('marks-lesson').disabled = !DATA.key || !markCount();
+  document.getElementById('marks-all').disabled = !anyMarks();
   audio.playbackRate = state.speed;
   updateStatus();
   save();
@@ -1475,19 +1502,277 @@ const ICON = {
   trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>',
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>',
   skull: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a8 8 0 0 0-8 8c0 2.6 1.2 4.4 3 5.6V19a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3.4c1.8-1.2 3-3 3-5.6a8 8 0 0 0-8-8z"/><circle cx="9" cy="11" r="1.4"/><circle cx="15" cy="11" r="1.4"/><path d="M10 20v-2M14 20v-2"/></svg>',
+  mark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg>',
 };
 
 function openSheet() {
   sheet.classList.add('open');
+  requestAnimationFrame(() => sheet.classList.add('shown'));
   refreshLessons();
 }
 
 function closeSheet() {
-  sheet.classList.remove('open');
+  sheet.classList.remove('shown');
+  setTimeout(() => {
+    if (!sheet.classList.contains('shown')) sheet.classList.remove('open');
+  }, 260);
 }
+
+// --- Шторки: выезжают снизу, закрываются свайпом вниз ---
+// Свайп снизу вверх по нижней части экрана открывает меню уроков.
+function sheetDrag(overlay, body, grab, onClose) {
+  let startY = 0, dy = 0, active = false;
+
+  const begin = y => {
+    if (!overlay.classList.contains('shown')) return false;
+    startY = y; dy = 0; active = true;
+    body.classList.add('dragging');
+    return true;
+  };
+  const move = y => {
+    if (!active) return;
+    dy = Math.max(0, y - startY);
+    body.style.transform = 'translateY(' + dy + 'px)';
+  };
+  const end = () => {
+    if (!active) return;
+    active = false;
+    body.classList.remove('dragging');
+    body.style.transform = '';
+    if (dy > Math.min(140, body.offsetHeight * 0.3)) onClose();
+    dy = 0;
+  };
+
+  // Тянем за ручку
+  grab.addEventListener('touchstart', e => {
+    if (begin(e.touches[0].clientY)) e.preventDefault();
+  }, { passive: false });
+  grab.addEventListener('touchmove', e => {
+    if (!active) return;
+    e.preventDefault();
+    move(e.touches[0].clientY);
+  }, { passive: false });
+  grab.addEventListener('touchend', end);
+  grab.addEventListener('touchcancel', end);
+
+  // Тянем за содержимое, но только когда список прокручен в самый верх
+  body.addEventListener('touchstart', e => {
+    const list = e.target.closest('.lessons, .marks-list');
+    if (list && list.scrollTop > 0) return;
+    begin(e.touches[0].clientY);
+  }, { passive: true });
+  body.addEventListener('touchmove', e => {
+    if (!active) return;
+    const y = e.touches[0].clientY;
+    if (y - startY > 0) {
+      if (e.cancelable) e.preventDefault();
+      move(y);
+    }
+  }, { passive: false });
+  body.addEventListener('touchend', end);
+  body.addEventListener('touchcancel', end);
+}
+
+sheetDrag(sheet, sheet.querySelector('.sheet-body'), document.getElementById('sheet-grab'), closeSheet);
+sheetDrag(document.getElementById('marks-sheet'),
+  document.querySelector('#marks-sheet .sheet-body'),
+  document.getElementById('marks-grab'), closeMarks);
+
+// Свайп снизу вверх по нижней части экрана открывает меню уроков
+let pullStart = null;
+document.addEventListener('touchstart', e => {
+  if (e.touches.length !== 1) { pullStart = null; return; }
+  const y = e.touches[0].clientY;
+  const nearBottom = y > window.innerHeight * 0.85;
+  const anyOpen = sheet.classList.contains('shown') || marksSheet.classList.contains('shown');
+  pullStart = (nearBottom && !anyOpen) ? y : null;
+}, { passive: true });
+document.addEventListener('touchmove', e => {
+  if (pullStart === null) return;
+  const dy = pullStart - e.touches[0].clientY;
+  if (dy > 60) {
+    pullStart = null;
+    openSheet();
+  }
+}, { passive: true });
+document.addEventListener('touchend', () => { pullStart = null; });
 
 function isFav(item) { return !!(item && item.favorite); }
 function isTrashed(item) { return !!(item && item.trashed); }
+
+// --- Закладки фраз: список и выгрузка в .json ---
+const marksSheet = document.getElementById('marks-sheet');
+const marksList = document.getElementById('marks-list');
+let marksScope = 'lesson';   // 'lesson' — текущий урок, 'all' — все уроки
+
+function anyMarks() {
+  return lessons.some(x => !isTrashed(x) && Array.isArray(x.data && x.data.marks)
+    && x.data.marks.some(Boolean));
+}
+
+function marksNote(text) {
+  const el = document.getElementById('marks-note');
+  if (!el) return;
+  el.textContent = text || '';
+}
+
+function openMarks(scope) {
+  marksScope = scope;
+  document.getElementById('marks-title').textContent = scope === 'all' ? 'All marks' : 'Lesson marks';
+  marksNote('');
+  renderMarks();
+  marksSheet.classList.add('open');
+  requestAnimationFrame(() => marksSheet.classList.add('shown'));
+}
+
+function closeMarks() {
+  marksSheet.classList.remove('shown');
+  setTimeout(() => {
+    if (!marksSheet.classList.contains('shown')) marksSheet.classList.remove('open');
+  }, 260);
+}
+
+// Собирает закладки: [{key, title, i, p}] — по текущему уроку или по всем
+function collectMarks() {
+  const out = [];
+  const src = marksScope === 'all'
+    ? lessons.filter(x => !isTrashed(x))
+    : lessons.filter(x => x.key === DATA.key);
+  src.forEach(item => {
+    const data = item.data || {};
+    const list = Array.isArray(data.marks) ? data.marks : [];
+    (data.phrases || []).forEach((p, i) => {
+      if (list[i]) out.push({ key: item.key, title: item.title || item.key, i, p });
+    });
+  });
+  return out;
+}
+
+function renderMarks() {
+  const rows = collectMarks();
+  marksList.innerHTML = '';
+  if (!rows.length) {
+    const d = document.createElement('div');
+    d.className = 'empty';
+    d.textContent = 'No marks yet. Double-tap a phrase to bookmark it.';
+    marksList.appendChild(d);
+  }
+  rows.forEach(row => {
+    const el = document.createElement('div');
+    el.className = 'mark-row';
+
+    const btn = document.createElement('button');
+    btn.className = 'mark-btn';
+    btn.innerHTML = ICON.mark;
+    btn.title = 'Remove mark';
+    btn.setAttribute('aria-label', 'Remove mark');
+    btn.addEventListener('click', () => removeMark(row.key, row.i));
+
+    const text = document.createElement('div');
+    text.className = 'mark-text';
+    const en = document.createElement('div');
+    en.className = 'mark-en';
+    en.textContent = row.p.en || '';
+    text.appendChild(en);
+    if (row.p.ipa) {
+      const ipa = document.createElement('div');
+      ipa.className = 'mark-ipa';
+      ipa.textContent = row.p.ipa;
+      text.appendChild(ipa);
+    }
+    if (row.p.ru) {
+      const ru = document.createElement('div');
+      ru.className = 'mark-ru';
+      ru.textContent = row.p.ru;
+      text.appendChild(ru);
+    }
+    if (row.p.notes) {
+      const nt = document.createElement('div');
+      nt.className = 'mark-note';
+      nt.textContent = row.p.notes;
+      text.appendChild(nt);
+    }
+    if (marksScope === 'all') {
+      const ls = document.createElement('div');
+      ls.className = 'mark-lesson';
+      ls.textContent = row.title;
+      text.appendChild(ls);
+    }
+
+    el.appendChild(btn);
+    el.appendChild(text);
+    marksList.appendChild(el);
+  });
+  document.getElementById('marks-download').disabled = !rows.length;
+}
+
+// Снятие закладки в списке убирает её везде — и в уроке, и на GitHub
+async function removeMark(key, i) {
+  const item = lessons.find(x => x.key === key);
+  if (!item || !item.data) return;
+  if (!Array.isArray(item.data.marks)) item.data.marks = [];
+  item.data.marks[i] = false;
+  if (key === DATA.key) {
+    marks[i] = false;
+    render();
+  }
+  try { await dbPatch(key, { marks: item.data.marks.slice() }); } catch (e) {}
+  renderMarks();
+  if (hasToken() && item.file) {
+    try {
+      const data = Object.assign({}, item.data, { marks: item.data.marks.slice() });
+      const blob = await buildLessonZip(data, item.blob);
+      await ghPutFile(item.file, new Uint8Array(await blob.arrayBuffer()), 'Marks: ' + key);
+    } catch (e) {
+      marksNote('Saved on this device, but not written to GitHub: ' + (e.message || e));
+    }
+  }
+}
+
+// Выгрузка закладок в .json — структура как в .lesson, только отмеченные фразы
+function downloadMarks() {
+  const rows = collectMarks();
+  if (!rows.length) return;
+  const stamp = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  const exported = stamp.getFullYear() + '-' + pad(stamp.getMonth() + 1) + '-' + pad(stamp.getDate())
+    + 'T' + pad(stamp.getHours()) + ':' + pad(stamp.getMinutes()) + ':' + pad(stamp.getSeconds());
+  const pack = (title, list) => ({
+    format: 'shadowing-lesson',
+    version: 1,
+    title,
+    exported,
+    texts: list.map(r => r.p.en || ''),
+    ipa: list.map(r => r.p.ipa || ''),
+    translation: list.map(r => r.p.ru || ''),
+    notes: list.map(r => r.p.notes || ''),
+    marks: list.map(() => true),
+  });
+  let data, name;
+  if (marksScope === 'all') {
+    const byLesson = [];
+    rows.forEach(r => {
+      let g = byLesson.find(x => x.key === r.key);
+      if (!g) { g = { key: r.key, title: r.title, rows: [] }; byLesson.push(g); }
+      g.rows.push(r);
+    });
+    data = { format: 'shadowing-marks', version: 1, exported,
+             lessons: byLesson.map(g => pack(g.title, g.rows)) };
+    name = 'all_marks.json';
+  } else {
+    data = pack(DATA.title || DATA.key, rows);
+    name = (DATA.key || 'lesson') + '_marks.json';
+  }
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
 
 function refreshLessons() {
   const titleEl = document.getElementById('sheet-title');
@@ -1609,7 +1894,7 @@ async function openLesson(key) {
   DATA = item.data;
   audioUrl = URL.createObjectURL(item.blob);
   audio.src = audioUrl;
-  loadFavorites();
+  loadMarks();
   state.i = loadPos(key);   // возвращаемся на фразу, где остановились
   try { localStorage.setItem(LAST_KEY, key); } catch (e) {}
   titleBtn.textContent = DATA.title || key;
@@ -1627,7 +1912,7 @@ function clearCurrent() {
   if (audioUrl) { URL.revokeObjectURL(audioUrl); audioUrl = null; }
   audio.removeAttribute('src');
   DATA = { title: '', key: '', duration: 0, phrases: [] };
-  favorites = [];
+  marks = [];
   titleBtn.textContent = 'Lessons';
   document.title = 'Lessons';
   render();
@@ -1679,7 +1964,6 @@ async function killLesson(key) {
     return;
   }
   try { await dbDelete(key); } catch (e) {}
-  try { localStorage.removeItem('ss-favorites:' + key); } catch (e) {}
   try { localStorage.removeItem(POS_KEY + key); } catch (e) {}
   await loadLessons();
   if (key === DATA.key) {
@@ -1752,7 +2036,7 @@ async function fetchRetry(url, tries = 3) {
     } catch (e) {
       last = e;
     }
-    await new Promise(ok => setTimeout(ok, 700 * (n + 1)));
+    if (n < tries - 1) await new Promise(ok => setTimeout(ok, 400 * (n + 1)));
   }
   throw last || new Error('could not download ' + url);
 }
@@ -1789,26 +2073,38 @@ async function syncFromManifest(manual) {
     const manifest = await res.json();
     const list = Array.isArray(manifest.lessons) ? manifest.lessons : [];
     const known = new Map((await dbAll()).map(x => [x.key, x]));
+    // Качаем только новые и изменившиеся уроки (сравниваем отпечаток stamp)
+    const todo = [];
     for (const item of list) {
       const key = item.key || item.file;
       if (!key || !item.file) continue;
       const have = known.get(key);
       if (have && have.stamp === item.stamp) continue;
-      try {
-        const r = await fetchLesson(item.file);
-        const { data, blob } = lessonFromZip(await readZip(await r.arrayBuffer()));
-        data.key = key;
-        // Пометки, сделанные на этом устройстве, важнее старых из файла
-        const fav = have && typeof have.favorite === 'boolean' ? have.favorite : !!data.favorite;
-        const trashed = have ? !!have.trashed : false;
-        const addedAt = have && have.added ? have.added : Date.now();
-        await dbPut({ key, title: data.title || key, data, blob, stamp: item.stamp || '',
-                      file: item.file, favorite: fav, trashed, added: addedAt });
-        if (have) updated += 1; else addedCount += 1;
-      } catch (e) {
-        failed += 1;
-      }
+      todo.push({ item, key, have });
     }
+    // По 3 урока одновременно: быстрее, но телефон не захлёбывается
+    const LANES = 3;
+    let next = 0;
+    const lane = async () => {
+      while (next < todo.length) {
+        const { item, key, have } = todo[next++];
+        try {
+          const r = await fetchLesson(item.file);
+          const { data, blob } = lessonFromZip(await readZip(await r.arrayBuffer()));
+          data.key = key;
+          // Пометки, сделанные на этом устройстве, важнее старых из файла
+          const fav = have && typeof have.favorite === 'boolean' ? have.favorite : !!data.favorite;
+          const trashed = have ? !!have.trashed : false;
+          const addedAt = have && have.added ? have.added : Date.now();
+          await dbPut({ key, title: data.title || key, data, blob, stamp: item.stamp || '',
+                        file: item.file, favorite: fav, trashed, added: addedAt });
+          if (have) updated += 1; else addedCount += 1;
+        } catch (e) {
+          failed += 1;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(LANES, todo.length) }, lane));
     if (addedCount || updated) {
       await loadLessons();
       if (!DATA.key) {
@@ -2099,8 +2395,16 @@ document.getElementById('gear').addEventListener('click', () => {
   state.settings = !state.settings;
   render();
 });
-document.getElementById('star').addEventListener('click', toggleFavorite);
-document.getElementById('download').addEventListener('click', downloadFavorites);
+
+// Двойной тап по английскому тексту — закладка фразы
+phraseEl.addEventListener('click', () => {
+  if (!DATA.key) return;
+  toggleMark(state.i);
+});
+document.getElementById('marks-lesson').addEventListener('click', () => openMarks('lesson'));
+document.getElementById('marks-all').addEventListener('click', () => openMarks('all'));
+document.getElementById('marks-download').addEventListener('click', downloadMarks);
+marksSheet.addEventListener('click', e => { if (e.target === marksSheet) closeMarks(); });
 
 // Название: одинарный тап — список уроков, двойной — в начало урока
 let tapTimer = null;
@@ -2188,8 +2492,12 @@ load();
 loadGh();
 loadPlays();
 if (!gh.repo) ghFromLocation();
-ghStatus(gh.token ? 'Token saved on this device' : 'A token is needed to delete lessons and save favorites');
+ghStatus(gh.token ? 'Token saved on this device' : 'A token is needed to delete lessons and save marks');
 render();
+// Офлайн-режим: страница и список уроков кэшируются, уроки лежат в IndexedDB
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
 (async () => {
   await loadLessons();
   await syncFromManifest(false);
@@ -2266,6 +2574,64 @@ def build_player_html(title):
             .replace("__TITLE__", html_escape(title)))
 
 
+# Service Worker: кэширует плеер и список уроков, чтобы страница открывалась
+# без интернета. Уроки (.lesson) лежат в IndexedDB и в кэш не попадают.
+PLAYER_SW = """const CACHE = 'ss-player-v1';
+const SHELL = ['./', './player.html', './lessons.json', './manifest.webmanifest'];
+
+self.addEventListener('install', e => {
+  e.waitUntil(caches.open(CACHE)
+    .then(c => Promise.all(SHELL.map(u => c.add(u).catch(() => {}))))
+    .then(() => self.skipWaiting()));
+});
+
+self.addEventListener('activate', e => {
+  e.waitUntil(caches.keys()
+    .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+    .then(() => self.clients.claim()));
+});
+
+// Сначала сеть (свежие уроки), при сбое — копия из кэша.
+self.addEventListener('fetch', e => {
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== location.origin) return;
+  e.respondWith(
+    fetch(req).then(r => {
+      const copy = r.clone();
+      caches.open(CACHE).then(c => c.put(req, copy)).catch(() => {});
+      return r;
+    }).catch(() => caches.match(req).then(hit => hit || caches.match('./player.html')))
+  );
+});
+"""
+
+PLAYER_MANIFEST = {
+    "name": "Shadowing Studio",
+    "short_name": "Shadowing",
+    "start_url": "./player.html",
+    "scope": "./",
+    "display": "standalone",
+    "background_color": "#171512",
+    "theme_color": "#171512",
+    "icons": [{
+        "src": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxOTIgMTkyIj48cmVjdCB3aWR0aD0iMTkyIiBoZWlnaHQ9IjE5MiIgcng9IjM2IiBmaWxsPSIjZjA4YTNjIi8+PHRleHQgeD0iOTYiIHk9IjEyNiIgZm9udC1mYW1pbHk9IlNlZ29lIFVJLEFyaWFsIiBmb250LXNpemU9Ijc2IiBmb250LXdlaWdodD0iODAwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjMWExMjBhIj5TUzwvdGV4dD48L3N2Zz4=",
+        "sizes": "192x192",
+        "type": "image/svg+xml",
+        "purpose": "any",
+    }],
+}
+
+
+def write_player_files(base):
+    """Кладёт рядом с плеером sw.js и manifest.webmanifest (офлайн-запуск)."""
+    base = Path(base)
+    atomic_write_text(base / "sw.js", PLAYER_SW)
+    atomic_write_text(base / "manifest.webmanifest",
+                      json.dumps(PLAYER_MANIFEST, ensure_ascii=False, indent=1))
+
+
 def build_lesson_file(mp3, timeline, target):
     """Собирает <название>.lesson — zip с lesson.json (фразы) и audio.mp3 (звук).
 
@@ -2286,11 +2652,13 @@ def build_lesson_file(mp3, timeline, target):
     return target
 
 
-def build_lesson_bytes(mp3, timeline, favorite=None):
+def build_lesson_bytes(mp3, timeline, favorite=None, marks=None):
     """То же, что build_lesson_file, но урок собирается в памяти (для выгрузки).
 
     favorite=True/False — пометка «избранное» в lesson.json (её ставит плеер
     на телефоне); None — пометку не трогаем.
+    marks — список true/false по фразам (закладки, поставленные в плеере);
+    None — закладки не трогаем.
     """
     mp3 = Path(mp3)
     data = lesson_data(mp3.stem, timeline)
@@ -2299,6 +2667,8 @@ def build_lesson_bytes(mp3, timeline, favorite=None):
     data["audio"] = "audio.mp3"
     if favorite is not None:
         data["favorite"] = bool(favorite)
+    if marks is not None:
+        data["marks"] = [bool(x) for x in marks]
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("lesson.json", json.dumps(data, ensure_ascii=False))
@@ -5077,6 +5447,8 @@ def run_gui(problems, dnd):
                 if not player.exists():
                     atomic_write_text(player, build_player_html("Lessons"))
                     q.put(("log", f"✔ {player.name} — плеер (открывается на телефоне)"))
+                write_player_files(base)
+                q.put(("log", "✔ sw.js, manifest.webmanifest — офлайн-запуск"))
             except Exception as e:
                 q.put(("log", f"✖ player.html: {e}"))
             for k, (name, mp3, tl) in enumerate(ready, 1):
@@ -5229,6 +5601,12 @@ def run_gui(problems, dnd):
                                 build_player_html("Lessons").encode("utf-8"),
                                 "Плеер: обновление")
                 q.put(("log", "✔ player.html"))
+                github_put_file(token, repo, branch, f"{folder}/sw.js",
+                                PLAYER_SW.encode("utf-8"), "Плеер: офлайн-режим")
+                github_put_file(token, repo, branch, f"{folder}/manifest.webmanifest",
+                                json.dumps(PLAYER_MANIFEST, ensure_ascii=False, indent=1).encode("utf-8"),
+                                "Плеер: установка на телефон")
+                q.put(("log", "✔ sw.js, manifest.webmanifest"))
                 manifest = {"version": 1, "lessons": []}
                 try:
                     code, info = github_api(
@@ -5252,14 +5630,19 @@ def run_gui(problems, dnd):
                         key = Path(mp3).stem
                         fname = re.sub(r"[^\w\-. ]+", "_", key).strip() or "lesson"
                         fname = f"{fname}.lesson"
-                        # Пометку «избранное» ставит плеер на телефоне — сохраняем её
+                        # Пометки «избранное» и закладки фраз ставит плеер на
+                        # телефоне — сохраняем их при пересборке урока
                         fav = None
+                        marks = None
                         old = by_key.get(key) or {}
                         if old.get("file") == fname:
                             prev = github_get_json(token, repo, branch, f"{folder}/{fname}")
-                            if isinstance(prev, dict) and isinstance(prev.get("favorite"), bool):
-                                fav = prev["favorite"]
-                        blob = build_lesson_bytes(mp3, tl, fav)
+                            if isinstance(prev, dict):
+                                if isinstance(prev.get("favorite"), bool):
+                                    fav = prev["favorite"]
+                                if isinstance(prev.get("marks"), list):
+                                    marks = prev["marks"]
+                        blob = build_lesson_bytes(mp3, tl, fav, marks)
                         github_put_file(token, repo, branch, f"{folder}/{fname}", blob,
                                         f"Урок: {key}")
                         entry = {"key": key, "title": key, "file": fname,
