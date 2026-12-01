@@ -1983,7 +1983,7 @@ async function importFiles(files) {
       const { data, blob } = await parseLesson(f);
       const key = data.key || f.name.replace(/[.]lesson$/i, '');
       data.key = key;
-      await dbPut({ key, title: data.title || key, data, blob,
+      await dbPut({ key, title: data.title || key, data, blob, file: f.name,
                     favorite: !!data.favorite, trashed: false, added: Date.now() });
       ok += 1;
     } catch (e) {
@@ -2291,10 +2291,11 @@ async function ghPutFile(name, bytes, message) {
 
 async function ghDeleteFile(name, message) {
   const cur = await ghGetFile(name);
-  if (!cur || !cur.sha) return;
+  if (!cur || !cur.sha) return false;
   await ghRequest('DELETE', '/repos/' + gh.repo + '/contents/'
     + encodeURIComponent(ghPath(name)).replace(/%2F/g, '/'),
     { message, branch: gh.branch, sha: cur.sha });
+  return true;
 }
 
 // Пересобирает .lesson с новым lesson.json (пометка избранного) и кладёт в GitHub.
@@ -2320,24 +2321,37 @@ async function pushFavorite(key, value) {
   }
 }
 
+// Читает lessons.json из репозитория (null — файла нет)
+async function ghReadManifest() {
+  const cur = await ghGetFile(MANIFEST);
+  if (!cur || !cur.content) return null;
+  const bin = atob(cur.content.replace(/[ \\t\\r\\n]/g, ''));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
 async function ghDeleteLesson(item) {
   if (!hasToken()) throw new Error('no token');
   if (!gh.repo) ghFromLocation();
   if (!gh.repo) throw new Error('could not detect the repository');
-  if (item.file) await ghDeleteFile(item.file, 'Lesson deleted: ' + item.key);
+  // Имя файла: из записи урока, а если её нет — из манифеста по ключу
+  let file = item.file;
+  let manifest = null;
+  try { manifest = await ghReadManifest(); } catch (e) { manifest = null; }
+  if (!file && manifest && Array.isArray(manifest.lessons)) {
+    const entry = manifest.lessons.find(x => (x.key || x.file) === item.key);
+    if (entry) file = entry.file;
+  }
+  if (!file) throw new Error('the lesson file is not in the repository list');
+  const removed = await ghDeleteFile(file, 'Lesson deleted: ' + item.key);
+  if (!removed) throw new Error('file "' + file + '" not found in the repository');
   // Убираем урок из списка lessons.json, чтобы он не вернулся при синхронизации
   try {
-    const cur = await ghGetFile(MANIFEST);
-    if (cur && cur.content) {
-      const bin = atob(cur.content.replace(/[ \\t\\r\\n]/g, ''));
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      const manifest = JSON.parse(new TextDecoder().decode(bytes));
-      if (Array.isArray(manifest.lessons)) {
-        manifest.lessons = manifest.lessons.filter(x => (x.key || x.file) !== item.key);
-        await ghPutFile(MANIFEST, new TextEncoder().encode(JSON.stringify(manifest, null, 1)),
-          'Lessons: deleted ' + item.key);
-      }
+    if (manifest && Array.isArray(manifest.lessons)) {
+      manifest.lessons = manifest.lessons.filter(x => (x.key || x.file) !== item.key);
+      await ghPutFile(MANIFEST, new TextEncoder().encode(JSON.stringify(manifest, null, 1)),
+        'Lessons: deleted ' + item.key);
     }
   } catch (e) {
     // Манифест не обновился — урок всё равно удалён из плеера
