@@ -175,6 +175,7 @@
   .head-right { margin-left: auto; display: flex; align-items: center; gap: 6px; }
   .head-btn {
     flex: 0 0 auto; width: 36px; height: 36px; display: grid; place-items: center;
+    padding: 0;   /* без этого 28px-череп не центрируется в контентной области 24px */
     border: 0; border-radius: 9px; background: transparent; color: var(--text); cursor: pointer;
     position: relative;
   }
@@ -1412,9 +1413,15 @@ function refreshLessons() {
   const syncBtn = document.getElementById('sync');
   const foot = document.querySelector('#sheet .sheet-foot');
   const trashed = lessons.filter(isTrashed);
+  const favs = lessons.filter(x => !isTrashed(x) && isFav(x));
+  // Фильтр избранного не должен оставлять пустой список без возможности выйти
+  if (favOnly && !favs.length) favOnly = false;
 
   titleEl.textContent = trashMode ? 'Bin' : 'Lessons';
   favBtn.hidden = trashMode;
+  favBtn.disabled = !favs.length;
+  favBtn.title = favs.length ? 'Favorites only' : 'No favorite lessons';
+  favBtn.setAttribute('aria-label', favBtn.title);
   favBtn.classList.toggle('on', favOnly);
   favBtn.setAttribute('aria-pressed', favOnly ? 'true' : 'false');
   sortBtn.hidden = trashMode;
@@ -2182,6 +2189,7 @@ document.getElementById('sort-btn').addEventListener('click', () => {
 
 // Только избранные
 document.getElementById('fav-filter').addEventListener('click', () => {
+  if (!lessons.some(x => !isTrashed(x) && isFav(x))) return;
   favOnly = !favOnly;
   refreshLessons();
 });
