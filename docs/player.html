@@ -327,6 +327,17 @@
   </div>
 
   <div class="row">
+    <span class="label">Repeats</span>
+    <button class="chip" id="rep-less" aria-label="Fewer repeats">−</button>
+    <span class="speed" id="repeats">3</span>
+    <button class="chip" id="rep-more" aria-label="More repeats">+</button>
+    <span class="label">Pause</span>
+    <button class="chip" id="pause-less" aria-label="Shorter pause">−</button>
+    <span class="speed" id="pause">20%</span>
+    <button class="chip" id="pause-more" aria-label="Longer pause">+</button>
+  </div>
+
+  <div class="row">
     <span class="label">Text</span>
     <button class="chip" id="smaller" aria-label="Smaller">A−</button>
     <button class="chip" id="bigger" aria-label="Bigger">A+</button>
@@ -444,8 +455,13 @@ const state = {
   auto: true,
   size: 1,
   speed: 1,
+  repeats: 3,      // сколько раз звучит каждая фраза
+  pause: 20,       // пауза после фразы, % от её длины
   playing: false,
   settings: false,
+  rep: 0,          // текущий повтор фразы (с 0)
+  phase: 'speech', // 'speech' — звучит фраза, 'pause' — идёт пауза
+  pauseUntil: 0,   // время, когда закончится пауза
 };
 
 // Закладки фраз: marks[i] === true. Хранятся в памяти телефона и в файле
@@ -531,6 +547,8 @@ function load() {
     if (typeof saved.auto === 'boolean') state.auto = saved.auto;
     if (Number.isInteger(saved.size) && saved.size >= 0 && saved.size < SIZES.length) state.size = saved.size;
     if (typeof saved.speed === 'number' && SPEEDS.includes(saved.speed)) state.speed = saved.speed;
+    if (Number.isInteger(saved.repeats) && saved.repeats >= 1 && saved.repeats <= 10) state.repeats = saved.repeats;
+    if (Number.isInteger(saved.pause) && saved.pause >= 0 && saved.pause <= 300) state.pause = saved.pause;
   } catch (e) {}
 }
 
@@ -538,6 +556,7 @@ function save() {
   try {
     localStorage.setItem('ss-player:settings', JSON.stringify({
       tracks: state.tracks, auto: state.auto, size: state.size, speed: state.speed,
+      repeats: state.repeats, pause: state.pause,
     }));
   } catch (e) {}
 }
@@ -566,6 +585,14 @@ function updateStatus() {
   stTime.textContent = fmt(pos) + ' / ' + fmt(all);
   stLeft.textContent = '−' + fmt(all - pos);
   barFill.style.width = (all > 0 ? Math.min(100, Math.max(0, pos / all * 100)) : 0) + '%';
+  // Повтор фразы: «2 / 3» рядом с номером фразы
+  if (isClean() && state.playing && state.repeats > 1) {
+    stPhrase.textContent += ' · ' + (state.rep + 1) + '/' + state.repeats;
+  }
+  // Пауза между фразами: показываем, сколько ещё ждать
+  if (state.playing && state.phase === 'pause') {
+    stPhrase.textContent += ' · pause ' + Math.max(0, (state.pauseUntil - performance.now()) / 1000).toFixed(1) + 's';
+  }
 }
 
 function render() {
@@ -590,6 +617,14 @@ function render() {
   document.getElementById('faster').disabled = state.speed >= SPEEDS[SPEEDS.length - 1];
   document.getElementById('smaller').disabled = state.size <= 0;
   document.getElementById('bigger').disabled = state.size >= SIZES.length - 1;
+  // Повторы и пауза действуют только на уроки формата 2 (чистый звук)
+  const clean = isClean();
+  document.getElementById('repeats').textContent = String(state.repeats);
+  document.getElementById('pause').textContent = state.pause + '%';
+  document.getElementById('rep-less').disabled = !clean || state.repeats <= 1;
+  document.getElementById('rep-more').disabled = !clean || state.repeats >= 10;
+  document.getElementById('pause-less').disabled = !clean || state.pause <= 0;
+  document.getElementById('pause-more').disabled = !clean || state.pause >= 300;
   document.getElementById('settings').classList.toggle('open', state.settings);
   document.getElementById('gear').setAttribute('aria-expanded', state.settings ? 'true' : 'false');
   document.getElementById('marks-lesson').disabled = !DATA.key || !markCount();
@@ -607,9 +642,15 @@ function setPlaying(on) {
   document.getElementById('play').setAttribute('aria-label', on ? 'Pause' : 'Play');
 }
 
+// Урок формата 2: звук «чистый», повторы и паузы добавляет плеер.
+// Старые уроки (формат 1) уже содержат повторы в звуке — играем как раньше.
+function isClean() { return Number(DATA.version) >= 2; }
+
 function playCurrent() {
   const p = phrase();
   if (!p || p.t1 <= p.t0) return;
+  state.rep = 0;
+  state.phase = 'speech';
   try { audio.currentTime = p.t0; } catch (e) {}
   audio.playbackRate = state.speed;
   audio.play().then(() => {
@@ -619,8 +660,18 @@ function playCurrent() {
     .catch(() => { setPlaying(false); });
 }
 
+// Пауза после фразы: звук стоит, а через pauseUntil продолжаем.
+function startPause() {
+  const p = phrase();
+  const ms = Math.max(0, (p.t1 - p.t0) * 1000 * state.pause / 100);
+  state.phase = 'pause';
+  state.pauseUntil = performance.now() + ms;
+  audio.pause();
+}
+
 function stop() {
   audio.pause();
+  state.phase = 'speech';
   setPlaying(false);
 }
 
@@ -640,6 +691,7 @@ function go(delta) {
   const wasPlaying = state.playing;
   stop();
   state.i = Math.min(DATA.phrases.length - 1, Math.max(0, state.i + delta));
+  state.rep = 0;
   savePos();
   render();
   if (wasPlaying) playCurrent();
@@ -648,6 +700,7 @@ function go(delta) {
 function toStart() {
   stop();
   state.i = 0;
+  state.rep = 0;
   savePos();
   try { audio.currentTime = phrase().t0 || 0; } catch (e) {}
   render();
@@ -705,6 +758,7 @@ function slidePhrase(dir, startOffset) {
   phraseBlock.style.transform = 'translateX(' + (dir > 0 ? w : -w) + 'px)';
 
   state.i = target;
+  state.rep = 0;
   savePos();
   render();
 
@@ -899,6 +953,8 @@ function lessonFromZip(files) {
   const meta = files['lesson.json'];
   if (!meta) throw new Error('no lesson.json in the file');
   const data = JSON.parse(new TextDecoder().decode(meta));
+  // version 2 — «чистый» звук: повторы и паузы добавляет плеер; 1 — уже склеены в звуке
+  data.version = Number(data.version) || 1;
   const audioName = data.audio || 'audio.mp3';
   const sound = files[audioName];
   if (!sound) throw new Error('no audio in the file');
@@ -1539,6 +1595,8 @@ async function openLesson(key) {
   audio.src = audioUrl;
   loadMarks();
   state.i = loadPos(key);   // возвращаемся на фразу, где остановились
+  state.rep = 0;
+  state.phase = 'speech';
   try { localStorage.setItem(LAST_KEY, key); } catch (e) {}
   titleBtn.textContent = DATA.title || key;
   document.title = DATA.title || key;
@@ -1556,6 +1614,8 @@ function clearCurrent() {
   audio.removeAttribute('src');
   DATA = { title: '', key: '', duration: 0, phrases: [] };
   marks = [];
+  state.rep = 0;
+  state.phase = 'speech';
   titleBtn.textContent = 'Lessons';
   document.title = 'Lessons';
   render();
@@ -2085,21 +2145,57 @@ async function ghDeleteLesson(item) {
 }
 
 // --- События ---
+// Фраза закончилась: повторяем её, выдерживаем паузу или идём дальше.
+function onPhraseEnd() {
+  const p = phrase();
+  if (isClean()) {
+    if (state.rep + 1 < state.repeats) {
+      state.rep += 1;
+      try { audio.currentTime = p.t0; } catch (e) {}
+      audio.play().catch(() => { setPlaying(false); });
+      return;
+    }
+    if (state.pause > 0) { startPause(); return; }
+  }
+  if (state.auto && state.i < DATA.phrases.length - 1) {
+    state.i += 1;
+    state.rep = 0;
+    savePos();
+    render();
+    playCurrent();
+  } else {
+    stop();
+  }
+}
+
 audio.addEventListener('timeupdate', () => {
   updateStatus();
-  if (!state.playing) return;
+  if (!state.playing || state.phase !== 'speech') return;
   const p = phrase();
-  if (audio.currentTime >= p.t1 - 0.02) {
-    if (state.auto && state.i < DATA.phrases.length - 1) {
-      state.i += 1;
-      savePos();
-      render();
-      playCurrent();
-    } else {
-      stop();
+  if (audio.currentTime >= p.t1 - 0.02) onPhraseEnd();
+});
+
+// Пауза между фразами: ждём её окончания и продолжаем со следующей фразы.
+function pauseTick() {
+  if (state.playing && state.phase === 'pause') {
+    updateStatus();
+    if (performance.now() >= state.pauseUntil) {
+      state.phase = 'speech';
+      if (state.auto && state.i < DATA.phrases.length - 1) {
+        state.i += 1;
+        state.rep = 0;
+        savePos();
+        render();
+        playCurrent();
+      } else {
+        stop();
+      }
     }
   }
-});
+  requestAnimationFrame(pauseTick);
+}
+requestAnimationFrame(pauseTick);
+
 audio.addEventListener('loadedmetadata', updateStatus);
 audio.addEventListener('ended', () => { setPlaying(false); updateStatus(); });
 
@@ -2122,6 +2218,20 @@ document.getElementById('smaller').addEventListener('click', () => {
 });
 document.getElementById('bigger').addEventListener('click', () => {
   if (state.size < SIZES.length - 1) { state.size += 1; render(); }
+});
+// Повторы: 1 — режим прослушивания (фразы подряд, без повторов)
+document.getElementById('rep-less').addEventListener('click', () => {
+  if (state.repeats > 1) { state.repeats -= 1; render(); }
+});
+document.getElementById('rep-more').addEventListener('click', () => {
+  if (state.repeats < 10) { state.repeats += 1; render(); }
+});
+// Пауза после фразы, % от её длины; 0 — без паузы
+document.getElementById('pause-less').addEventListener('click', () => {
+  if (state.pause > 0) { state.pause = Math.max(0, state.pause - 10); render(); }
+});
+document.getElementById('pause-more').addEventListener('click', () => {
+  if (state.pause < 300) { state.pause = Math.min(300, state.pause + 10); render(); }
 });
 document.querySelectorAll('.track').forEach(b => {
   b.addEventListener('click', () => {
