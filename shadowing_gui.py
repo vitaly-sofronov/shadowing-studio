@@ -78,12 +78,25 @@ VOICES = [
     "en-AU-WilliamNeural", "en-AU-NatashaNeural",
 ]
 ELEVEN_FALLBACK = dict(core.ELEVEN_VOICES)
+# Модели ElevenLabs, проверенные на бесплатном тарифе: id → название.
+ELEVEN_MODELS = {
+    "eleven_v3": "Eleven v3",
+    "eleven_multilingual_v2": "Eleven Multilingual v2",
+    "eleven_turbo_v2_5": "Eleven Turbo v2.5",
+    "eleven_flash_v2_5": "Eleven Flash v2.5",
+    "eleven_turbo_v2": "Eleven Turbo v2",
+    "eleven_flash_v2": "Eleven Flash v2",
+}
+# Модели, которые не принимают voice_settings.speed
+ELEVEN_NO_SPEED = {"eleven_v3", "eleven_v3_conversational"}
 ENGINES = {"Edge TTS": "edge", "ElevenLabs": "eleven"}
 DEFAULTS = {
     "theme": "dark", "engine": "Edge TTS", "voice": VOICES[0],
     "eleven_voice": next(iter(ELEVEN_FALLBACK)),
     "eleven_voices_cache": {},
     "eleven_previews": {},
+    "eleven_model": "eleven_multilingual_v2",
+    "eleven_models_cache": {},
     "rate": 0, "repeats": 3, "pause": 20,
     "out": str(BASE / "output"), "open_after": True, "overwrite": False,
     "add_player": True,
@@ -316,7 +329,13 @@ def github_check(token, repo):
     return login
 
 
-def fetch_british_voices(api_key):
+def fetch_british_voices(api_key, model_id=None):
+    """Британские голоса, доступные через API на бесплатном тарифе.
+
+    На free-тарифе работают только premade-голоса и свои клоны. Голоса из
+    Voice Library (category professional/high_quality) API отклоняет с
+    ошибкой paid_plan_required, поэтому они не показываются.
+    """
     req = urllib.request.Request(
         "https://api.elevenlabs.io/v1/voices",
         headers={"xi-api-key": api_key, "Accept": "application/json",
@@ -328,6 +347,10 @@ def fetch_british_voices(api_key):
         vid = v.get("voice_id")
         name = v.get("name") or vid
         if not vid:
+            continue
+        # Только голоса, которые точно работают на бесплатном тарифе
+        category = str(v.get("category") or "").lower()
+        if category not in ("premade", "cloned"):
             continue
         labels = v.get("labels") or {}
         accent = str(labels.get("accent") or "").lower()
@@ -343,6 +366,26 @@ def fetch_british_voices(api_key):
             if url:
                 previews[key] = url
     return out, previews
+
+
+def fetch_eleven_models(api_key):
+    """Модели ElevenLabs, доступные на бесплатном тарифе: [(model_id, название), …]."""
+    req = urllib.request.Request(
+        "https://api.elevenlabs.io/v1/models",
+        headers={"xi-api-key": api_key, "Accept": "application/json",
+                 "User-Agent": "ShadowingStudio"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        data = json.loads(r.read().decode("utf-8", "replace"))
+    out = []
+    for m in data if isinstance(data, list) else []:
+        mid = m.get("model_id")
+        # Оставляем только модели, проверенные на free-тарифе
+        if not mid or mid not in ELEVEN_MODELS:
+            continue
+        if not m.get("can_do_text_to_speech", True):
+            continue
+        out.append((mid, m.get("name") or ELEVEN_MODELS[mid]))
+    return out
 
 
 def edge_preview_path(voice):
@@ -2198,7 +2241,8 @@ function loadGh() {
       gh.token = String(saved.token || '');
       gh.repo = String(saved.repo || '');
       gh.branch = String(saved.branch || 'main');
-      gh.dir = String(saved.dir || 'docs');
+      // В репозитории файлы лежат в docs/ (Pages отдаёт её как корень сайта)
+      gh.dir = 'docs';
     }
   } catch (e) {}
 }
@@ -2238,13 +2282,16 @@ async function ghRequest(method, path, body) {
   return info;
 }
 
-// Репозиторий и папку определяем по адресу страницы: <владелец>.github.io/<репозиторий>/...
+// Репозиторий определяем по адресу страницы: <владелец>.github.io/<репозиторий>/...
+// Pages отдаёт папку docs/ как корень сайта, поэтому в репозитории файлы
+// лежат в docs/, а по URL — в корне. Второй сегмент пути (player.html) —
+// это файл, а не папка, поэтому gh.dir всегда 'docs'.
 function ghFromLocation() {
   const host = location.hostname;
   const parts = location.pathname.split('/').filter(Boolean);
   if (host.endsWith('.github.io') && parts.length) {
     gh.repo = host.split('.')[0] + '/' + parts[0];
-    gh.dir = parts.length > 1 ? parts[1] : '';
+    gh.dir = 'docs';
   }
 }
 
@@ -2801,11 +2848,21 @@ def build_file(chunks, extras, tts_hints, out, cfg, step, cancel):
             if not cfg.dry and cfg.engine == "edge":
                 import edge_tts
             wavs = []
+            # Эмоции ElevenLabs: тег "[softly]" ставится перед текстом и
+            # наследуется следующими фрагментами, пока не встретится новый.
+            tags = (extras or {}).get("audio_tags") or {}
+            use_tags = bool(getattr(cfg, "emotions", False)) and cfg.engine == "eleven"
+            current_tag = ""
             for i, text in enumerate(chunks, 1):
                 if cancel.is_set():
                     raise Cancelled()
                 seg_id = str(i).zfill(2)
                 tts_text = tts_hints.get(seg_id, text) if tts_hints else text
+                if use_tags:
+                    if tags.get(seg_id):
+                        current_tag = tags[seg_id]
+                    if current_tag:
+                        tts_text = f"{current_tag} {tts_text}"
                 wav = tmp / f"c{i:02d}.wav"
                 if cfg.dry:
                     core.tone_wav(wav, tts_text)
@@ -2821,7 +2878,9 @@ def build_file(chunks, extras, tts_hints, out, cfg, step, cancel):
                     await _synth_with_retries(
                         lambda: asyncio.to_thread(
                             core.synth_elevenlabs, tts_text, cfg.eleven_voice_id,
-                            cfg.eleven_key, mp3, 1.0 + cfg.rate / 100.0),
+                            cfg.eleven_key, mp3, 1.0 + cfg.rate / 100.0,
+                            getattr(cfg, "eleven_model", "eleven_multilingual_v2"),
+                            getattr(cfg, "eleven_speed_ok", True)),
                         i, cancel)
                     core.to_wav(mp3, wav)
                 else:
@@ -3751,6 +3810,8 @@ def run_gui(problems, dnd):
     eleven_cache = dict(settings.get("eleven_voices_cache") or {})
     eleven_previews = dict(settings.get("eleven_previews") or {})
     eleven_map = dict(eleven_cache) if eleven_cache else dict(ELEVEN_FALLBACK)
+    # Модели ElevenLabs: id → название. Кэш из настроек, иначе — известные.
+    eleven_models = dict(settings.get("eleven_models_cache") or {}) or dict(ELEVEN_MODELS)
 
     edge_previews = {}
     for v in VOICES:
@@ -4783,6 +4844,39 @@ def run_gui(problems, dnd):
     refresh_btn = ttk.Button(eleven_row, text="Обновить список")
     refresh_btn.grid(row=0, column=3, sticky="e", padx=(6, 0))
 
+    # Эмоции: тег audio_tags из .ss ставится перед текстом фразы
+    emotions_var = tk.BooleanVar(value=bool(settings.get("eleven_emotions", False)))
+    emotions_cb = CheckButton(eleven_row, "Эмоции (audio_tags)", emotions_var, P, bg_key="panel")
+    emotions_cb.grid(row=1, column=0, columnspan=4, sticky="w", pady=(6, 0))
+
+    # Модель озвучки: v3 понимает теги эмоций, остальные — нет
+    model_var = tk.StringVar(value=settings.get("eleven_model") or "eleven_multilingual_v2")
+    label(eleven_row, text="Модель").grid(row=2, column=0, sticky="w", pady=(6, 0))
+    model_cb = ttk.Combobox(eleven_row, textvariable=model_var, state="readonly")
+    model_cb.grid(row=2, column=1, columnspan=3, sticky="ew", padx=(10, 0), pady=(6, 0))
+
+    def model_names():
+        return [f"{name} ({mid})" for mid, name in eleven_models.items()]
+
+    def model_id_from_label(label_text):
+        for mid, name in eleven_models.items():
+            if f"{name} ({mid})" == label_text:
+                return mid
+        return label_text
+
+    def model_label_from_id(mid):
+        name = eleven_models.get(mid)
+        return f"{name} ({mid})" if name else mid
+
+    def refresh_model_list():
+        names = model_names()
+        model_cb.configure(values=names)
+        cur = model_var.get()
+        if cur not in names:
+            model_var.set(model_label_from_id(settings.get("eleven_model") or "eleven_multilingual_v2")
+                          if model_label_from_id(settings.get("eleven_model") or "") in names
+                          else (names[0] if names else ""))
+
     def apply_eleven_voices(new_map, new_previews):
         nonlocal eleven_map, eleven_previews
         if not new_map: return
@@ -4803,13 +4897,20 @@ def run_gui(problems, dnd):
     def refresh_eleven_voices_async(show_errors=True):
         if not eleven_key: return
         refresh_btn.configure(state="disabled")
+        mid = model_id_from_label(model_var.get())
 
         def worker():
             try:
-                new_map, new_prev = fetch_british_voices(eleven_key)
+                new_map, new_prev = fetch_british_voices(eleven_key, mid)
                 q_voices.put(("ok", new_map, new_prev))
             except Exception as e:
                 q_voices.put(("err", f"{e}"))
+            try:
+                models = fetch_eleven_models(eleven_key)
+                if models:
+                    q_voices.put(("models", dict(models)))
+            except Exception:
+                pass
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -4823,7 +4924,13 @@ def run_gui(problems, dnd):
                 refresh_btn.configure(state="normal")
                 if m[0] == "ok":
                     if m[1]: apply_eleven_voices(m[1], m[2])
-                    else: log_line("⚠ В аккаунте ElevenLabs не найдено британских голосов.")
+                    else: log_line("⚠ В аккаунте ElevenLabs не найдено британских голосов для этой модели.")
+                elif m[0] == "models":
+                    eleven_models.clear()
+                    eleven_models.update(m[1])
+                    settings["eleven_models_cache"] = dict(eleven_models)
+                    save_settings(settings)
+                    refresh_model_list()
                 elif m[0] == "err":
                     log_line(f"⚠ Не удалось получить список голосов ElevenLabs: {m[1]}")
         except queue.Empty:
@@ -4862,6 +4969,7 @@ def run_gui(problems, dnd):
         is_eleven = (engine_var.get() == "ElevenLabs")
         if is_eleven:
             eleven_row.grid()
+            refresh_model_list()
             names = list(eleven_map.keys()) or list(ELEVEN_FALLBACK.keys())
             voice_picker.set_voices(names)
             want = settings.get("eleven_voice")
@@ -4876,6 +4984,14 @@ def run_gui(problems, dnd):
                 voice_var.set(settings.get("voice") if settings.get("voice") in VOICES else VOICES[0])
             if len(edge_previews) < len(VOICES):
                 gen_edge_previews_async()
+
+    def on_model_change(_e=None):
+        # Голоса зависят от модели — перечитываем список
+        if eleven_key:
+            refresh_eleven_voices_async(show_errors=False)
+        update_rate_range()
+
+    model_cb.bind("<<ComboboxSelected>>", on_model_change)
 
     def on_engine_change(_e=None):
         update_eleven_ui()
@@ -4894,6 +5010,12 @@ def run_gui(problems, dnd):
     def _rate_bounds():
         # ElevenLabs принимает скорость только в диапазоне 0.7–1.2 (−30…+20 %)
         return (-30, 20) if engine_var.get() == "ElevenLabs" else (-50, 50)
+
+    def _speed_supported():
+        """Модель ElevenLabs принимает voice_settings.speed?"""
+        if engine_var.get() != "ElevenLabs":
+            return True
+        return model_id_from_label(model_var.get()) not in ELEVEN_NO_SPEED
 
     def _rate_from_slider(v):
         try: iv = int(round(float(v)))
@@ -4934,7 +5056,11 @@ def run_gui(problems, dnd):
             rate_var.set(iv)
         if rate_entry_var.get() != str(iv):
             rate_entry_var.set(str(iv))
-        rate_hint.configure(text=f"{lo}…+{hi} %")
+        ok = _speed_supported()
+        # Модель без поддержки скорости — настройка неактивна
+        rate_scale.configure(state="normal" if ok else "disabled")
+        _rate_entry.configure(state="normal" if ok else "disabled")
+        rate_hint.configure(text=f"{lo}…+{hi} %" if ok else "модель не поддерживает скорость")
 
     rep_var = tk.IntVar(value=int(settings["repeats"]))
     label(sbody, "Повторов").grid(row=4, column=0, sticky="w", pady=5)
@@ -5237,6 +5363,9 @@ def run_gui(problems, dnd):
         settings.update(theme=state["theme"], engine=engine, out=out_var.get(),
                         open_after=bool(open_var.get()), overwrite=bool(over_var.get()),
                         add_player=bool(player_var.get()),
+                        eleven_emotions=bool(emotions_var.get()),
+                        eleven_model=model_id_from_label(model_var.get()),
+                        eleven_models_cache=dict(eleven_models),
                         fav_voices=sorted(fav_voices),
                         eleven_voices_cache=dict(eleven_map),
                         eleven_previews=dict(eleven_previews),
@@ -5256,6 +5385,9 @@ def run_gui(problems, dnd):
                 eleven_voice=voice_var.get().strip() if engine == "eleven" else None,
                 eleven_voice_id=eleven_map.get(voice_var.get().strip()) if engine == "eleven" else None,
                 eleven_key=eleven_key, rate=int(rate_var.get()),
+                emotions=bool(emotions_var.get()) and engine == "eleven",
+                eleven_model=model_id_from_label(model_var.get()),
+                eleven_speed_ok=_speed_supported(),
                 repeats=max(1, int(rep_var.get())), pause=max(0.0, float(pause_var.get())),
                 dry=False,
             )

@@ -54,6 +54,7 @@ def parse_ss_file(raw_text):
         trans_dict = {}
         note_dict = {}
         tts_dict = {}
+        tags_dict = {}
 
         for i, seg in enumerate(segments, 1):
             # Доп. данные храним по порядковому номеру (01, 02, …), а не по полю id:
@@ -70,12 +71,18 @@ def parse_ss_file(raw_text):
                 note_dict[seg_id] = seg["note"]
             if seg.get("tts_hint"):
                 tts_dict[seg_id] = seg["tts_hint"]
+            # audio_tags — тег интонации для ElevenLabs, например "[softly]".
+            # Пустая строка означает «как у предыдущего фрагмента».
+            tag = str(seg.get("audio_tags") or "").strip()
+            if tag:
+                tags_dict[seg_id] = tag
 
         extras = {
             "ipa": ipa_dict,
             "wiktionary_ipa": w_ipa_dict,
             "translation": trans_dict,
-            "notes": note_dict
+            "notes": note_dict,
+            "audio_tags": tags_dict
         }
         return chunks, extras, tts_dict
     except Exception:

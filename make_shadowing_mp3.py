@@ -58,22 +58,25 @@ def _rate_to_speed(rate):
     return max(0.7, min(1.2, 1.0 + val))
 
 
-def synth_elevenlabs(text, voice_id, api_key, out_mp3, speed=1.0):
+def synth_elevenlabs(text, voice_id, api_key, out_mp3, speed=1.0,
+                     model_id="eleven_multilingual_v2", use_speed=True):
     """Синтез через ElevenLabs: mp3 пишется напрямую в out_mp3.
 
-    Скорость задаётся самим движком через voice_settings.speed (0.7–1.2),
-    без постобработки готового аудио.
+    model_id — модель озвучки (v3 понимает теги вроде [softly]).
+    use_speed=False — модель не принимает voice_settings.speed (например, v3),
+    тогда скорость не передаётся.
     """
     from elevenlabs import VoiceSettings
     from elevenlabs.client import ElevenLabs
     client = ElevenLabs(api_key=api_key)
     speed = max(0.7, min(1.2, float(speed or 1.0)))
+    settings = VoiceSettings(speed=speed) if use_speed else None
     audio = client.text_to_speech.convert(
         text=text,
         voice_id=voice_id,
-        model_id="eleven_multilingual_v2",
+        model_id=model_id or "eleven_multilingual_v2",
         output_format="mp3_44100_128",
-        voice_settings=VoiceSettings(speed=speed),
+        voice_settings=settings,
     )
     with open(out_mp3, "wb") as f:
         for chunk in audio:
