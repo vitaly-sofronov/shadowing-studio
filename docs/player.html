@@ -2150,15 +2150,19 @@ async function ghDeleteLesson(item) {
 }
 
 // --- События ---
-// Фраза закончилась: повторяем её, выдерживаем паузу или идём дальше.
+// Фраза закончилась: пауза после каждого повтора, затем следующий повтор
+// или следующая фраза. Схема: (фраза → пауза) × повторы → следующая фраза.
 function onPhraseEnd() {
-  if (isClean()) {
-    if (state.rep + 1 < state.repeats) {
-      state.rep += 1;
-      playPhrase();
-      return;
-    }
-    if (state.pause > 0) { startPause(); return; }
+  if (isClean() && state.pause > 0) { startPause(); return; }
+  afterPause();
+}
+
+// Пауза закончилась (или её нет): повторяем фразу или идём дальше.
+function afterPause() {
+  if (isClean() && state.rep + 1 < state.repeats) {
+    state.rep += 1;
+    playPhrase();
+    return;
   }
   if (state.auto && state.i < DATA.phrases.length - 1) {
     state.i += 1;
@@ -2185,15 +2189,7 @@ function pauseTick() {
     updateStatus();
     if (performance.now() >= state.pauseUntil) {
       state.phase = 'speech';
-      if (state.auto && state.i < DATA.phrases.length - 1) {
-        state.i += 1;
-        state.rep = 0;
-        savePos();
-        render();
-        playCurrent();
-      } else {
-        stop();
-      }
+      afterPause();
     }
   }
   requestAnimationFrame(pauseTick);
