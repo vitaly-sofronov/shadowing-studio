@@ -47,12 +47,14 @@
   .gear:active { background: var(--card); }
   .gear[aria-expanded="true"] { color: var(--accent); border-color: var(--line); background: var(--card); }
 
-  main { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; gap: 10px; min-height: 120px; overflow-y: auto; }
+  main { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; gap: 10px; min-height: 120px; overflow-y: auto; overflow-x: hidden; }
+  .phrase-block { display: flex; flex-direction: column; gap: 10px; width: 100%; }
   .phrase {
     font-size: var(--size, 26px); line-height: 1.35; font-weight: 600;
     text-align: center; overflow-wrap: anywhere;
     transition: color .2s ease;
-    touch-action: manipulation;   /* двойной тап не масштабирует страницу */
+    touch-action: pan-y;          /* горизонтальный свайп обрабатываем сами */
+    user-select: none; -webkit-user-select: none;
     cursor: pointer;
   }
   /* Закладка фразы: подсвечивается только текст */
@@ -139,6 +141,14 @@
   .sheet.shown .sheet-body.slide-in-left {
     transition: none; transform: translateX(-42%); opacity: 0;
   }
+  /* Уроки уезжают влево, справа приходит корзина */
+  .sheet.shown .sheet-body.slide-out-left {
+    transition: transform .16s ease, opacity .16s ease;
+    transform: translateX(-110%); opacity: 0;
+  }
+  .sheet.shown .sheet-body.slide-in-right {
+    transition: none; transform: translateX(42%); opacity: 0;
+  }
   /* Ручка: за неё шторка тянется вниз */
   .grab {
     flex: 0 0 auto; height: 18px; margin: -6px 0 2px; display: grid; place-items: center;
@@ -148,16 +158,25 @@
     content: ''; width: 38px; height: 4px; border-radius: 2px; background: var(--line);
   }
   .sheet-head {
+    position: relative;
     display: flex; align-items: center; gap: 6px;
-    font-size: 13px; font-weight: 600; padding-bottom: 10px;
+    font-size: 13px; font-weight: 600;
+    min-height: 38px; margin-bottom: 10px;
   }
-  .sheet-title { flex: 1 1 auto; min-width: 0; }
+  .sheet-title {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    color: var(--muted); font-weight: 600; letter-spacing: .02em; text-align: center;
+    max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    pointer-events: none;
+  }
   .head-btn {
     flex: 0 0 auto; width: 38px; height: 38px; display: grid; place-items: center;
     border: 0; border-radius: 9px; background: transparent; color: var(--text); cursor: pointer;
     position: relative;
   }
   .head-btn:active { background: var(--line); }
+  .head-btn:disabled { opacity: .35; cursor: default; }
+  .head-btn:disabled:active { background: transparent; }
   .head-btn svg { width: 22px; height: 22px; }
   .head-btn.on { color: var(--accent); }
   .head-btn.on svg { fill: currentColor; }
@@ -262,10 +281,12 @@
 </header>
 
 <main>
-  <div class="phrase" id="phrase" role="button" tabindex="0" aria-pressed="false" aria-label="Phrase. Double-tap to bookmark"></div>
-  <div class="sub ipa" id="sub-ipa"></div>
-  <div class="sub" id="sub-ru"></div>
-  <div class="sub notes" id="sub-notes"></div>
+  <div class="phrase-block" id="phrase-block">
+    <div class="phrase" id="phrase" role="button" tabindex="0" aria-pressed="false" aria-label="Phrase. Double-tap to bookmark, swipe for previous or next"></div>
+    <div class="sub ipa" id="sub-ipa"></div>
+    <div class="sub" id="sub-ru"></div>
+    <div class="sub notes" id="sub-notes"></div>
+  </div>
 </main>
 
 <div class="tracks" id="tracks">
@@ -377,6 +398,7 @@
 <script>
 const audio = document.getElementById('audio');
 const phraseEl = document.getElementById('phrase');
+const phraseBlock = document.getElementById('phrase-block');
 const subEls = {
   ipa: document.getElementById('sub-ipa'),
   ru: document.getElementById('sub-ru'),
@@ -618,6 +640,134 @@ function toStart() {
   try { audio.currentTime = phrase().t0 || 0; } catch (e) {}
   render();
 }
+
+// --- Свайп по фразе: следующая/предыдущая как соседние страницы ---
+let phraseBusy = false;
+let suppressPhraseClick = false;
+
+function reboundPhrase() {
+  phraseBlock.style.transition = 'transform .18s ease';
+  phraseBlock.style.transform = '';
+  setTimeout(() => { phraseBlock.style.transition = ''; }, 200);
+}
+
+function slidePhrase(dir, startOffset) {
+  if (phraseBusy) return;
+  const target = state.i + dir;
+  if (target < 0 || target >= DATA.phrases.length) {
+    reboundPhrase();
+    return;
+  }
+  phraseBusy = true;
+  const wasPlaying = state.playing;
+  stop();
+
+  // Снимок старой фразы (вместе с подписями), чтобы она уезжала за край
+  const rect = phraseBlock.getBoundingClientRect();
+  const ghost = phraseBlock.cloneNode(true);
+  ghost.removeAttribute('id');
+  ghost.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
+  const gp = ghost.querySelector('.phrase');
+  if (gp) {
+    gp.removeAttribute('role');
+    gp.removeAttribute('tabindex');
+    gp.setAttribute('aria-hidden', 'true');
+  }
+  ghost.setAttribute('aria-hidden', 'true');
+  Object.assign(ghost.style, {
+    position: 'fixed',
+    left: rect.left + 'px',
+    top: rect.top + 'px',
+    width: rect.width + 'px',
+    margin: '0',
+    pointerEvents: 'none',
+    zIndex: '5',
+    transition: 'none',
+    transform: 'translateX(' + (startOffset || 0) + 'px)',
+  });
+  document.body.appendChild(ghost);
+
+  // Новая фраза ждёт за противоположным краем экрана
+  const w = window.innerWidth;
+  phraseBlock.style.transition = 'none';
+  phraseBlock.style.transform = 'translateX(' + (dir > 0 ? w : -w) + 'px)';
+
+  state.i = target;
+  savePos();
+  render();
+
+  void phraseBlock.offsetWidth;
+  const dur = 260;
+  const ease = 'cubic-bezier(.22,.8,.3,1)';
+  ghost.style.transition = 'transform ' + dur + 'ms ' + ease;
+  ghost.style.transform = 'translateX(' + (dir > 0 ? -w : w) + 'px)';
+  phraseBlock.style.transition = 'transform ' + dur + 'ms ' + ease;
+  phraseBlock.style.transform = 'translateX(0)';
+  if (wasPlaying) playCurrent();
+
+  setTimeout(() => {
+    ghost.remove();
+    phraseBlock.style.transition = '';
+    phraseBlock.style.transform = '';
+    phraseBusy = false;
+  }, dur + 20);
+}
+
+let phStartX = 0, phStartY = 0, phDX = 0, phActive = false, phAxis = null, phSwiping = false;
+
+// У краёв фраза сопротивляется, а не улетает
+function phraseShift(dx) {
+  const firstEdge = dx > 0 && state.i <= 0;
+  const lastEdge = dx < 0 && state.i >= DATA.phrases.length - 1;
+  return (firstEdge || lastEdge) ? dx * 0.25 : dx;
+}
+
+phraseEl.addEventListener('pointerdown', e => {
+  if (!DATA.key || phraseBusy) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  phStartX = e.clientX; phStartY = e.clientY;
+  phDX = 0; phActive = true; phAxis = null; phSwiping = false;
+  // Мышь ведём и за пределами текста; для касаний захватим после определения оси
+  if (e.pointerType === 'mouse') {
+    try { phraseEl.setPointerCapture(e.pointerId); } catch (err) {}
+  }
+});
+
+phraseEl.addEventListener('pointermove', e => {
+  if (!phActive) return;
+  const dx = e.clientX - phStartX, dy = e.clientY - phStartY;
+  if (!phAxis) {
+    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+    phAxis = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : 'y';
+    if (phAxis === 'y') { phActive = false; return; }
+    phSwiping = true;
+    phraseBlock.style.transition = 'none';
+    try { phraseEl.setPointerCapture(e.pointerId); } catch (err) {}
+  }
+  if (phAxis !== 'x') return;
+  phDX = dx;
+  phraseBlock.style.transform = 'translateX(' + phraseShift(dx) + 'px)';
+  if (e.cancelable) e.preventDefault();
+}, { passive: false });
+
+function endPhraseSwipe(e) {
+  if (!phActive) return;
+  phActive = false;
+  try { phraseEl.releasePointerCapture(e.pointerId); } catch (err) {}
+  if (!phSwiping) return;
+  // Горизонтальный жест не должен превращаться в клик-закладку
+  suppressPhraseClick = true;
+  setTimeout(() => { suppressPhraseClick = false; }, 400);
+  const threshold = Math.min(120, Math.max(50, phraseEl.offsetWidth * 0.18));
+  if (Math.abs(phDX) >= threshold) {
+    slidePhrase(phDX < 0 ? 1 : -1, phraseShift(phDX));
+  } else {
+    reboundPhrase();
+  }
+  phSwiping = false; phAxis = null; phDX = 0;
+}
+phraseEl.addEventListener('pointerup', endPhraseSwipe);
+phraseEl.addEventListener('pointercancel', endPhraseSwipe);
 
 // --- Хранилище уроков (IndexedDB: звук больших уроков в localStorage не влезет) ---
 const DB_NAME = 'ss-player';
@@ -898,11 +1048,10 @@ function closeSheet() {
 
 // --- Шторки: выезжают снизу, закрываются свайпом вниз ---
 // Свайп снизу вверх по нижней части экрана открывает меню уроков.
-// Если передан onSwipeRight, горизонтальный свайп вправо тоже обрабатывается.
-function sheetDrag(overlay, body, grab, onClose, onSwipeRight) {
+// Горизонтальные свайпы: Bin → уроки (вправо), уроки → Bin (влево).
+function sheetDrag(overlay, body, grab, onClose, onSwipeRight, onSwipeLeft) {
   let startY = 0, startX = 0, dy = 0, dx = 0, active = false, axis = null, allowVertical = true;
-  // Свайп вправо имеет смысл только в корзине
-  const canHorizontal = () => !!onSwipeRight && trashMode;
+  const canHorizontal = () => trashMode ? !!onSwipeRight : !!onSwipeLeft;
 
   const begin = (x, y, allowV) => {
     if (!overlay.classList.contains('shown')) return false;
@@ -929,7 +1078,7 @@ function sheetDrag(overlay, body, grab, onClose, onSwipeRight) {
       return;
     }
     if (axis === 'x') {
-      dx = Math.max(0, x - startX);
+      dx = trashMode ? Math.max(0, x - startX) : Math.min(0, x - startX);
       body.style.transform = 'translateX(' + dx + 'px)';
       return;
     }
@@ -942,7 +1091,8 @@ function sheetDrag(overlay, body, grab, onClose, onSwipeRight) {
     body.classList.remove('dragging');
     body.style.transform = '';
     if (axis === 'x') {
-      if (onSwipeRight && dx > 70) onSwipeRight();
+      if (trashMode && onSwipeRight && dx > 70) onSwipeRight();
+      else if (!trashMode && onSwipeLeft && dx < -70) onSwipeLeft();
     } else if (dy > Math.min(140, body.offsetHeight * 0.3)) {
       onClose();
     }
@@ -1007,8 +1157,28 @@ function switchToLessons() {
   }, 160);
 }
 
+// Уроки уезжают влево, справа выезжает корзина
+function switchToBin() {
+  const body = sheet.querySelector('.sheet-body');
+  if (!body || trashMode) return;
+  body.classList.add('slide-out-left');
+  setTimeout(() => {
+    trashMode = true;
+    refreshLessons();
+    body.classList.remove('slide-out-left');
+    body.classList.add('slide-in-right');
+    requestAnimationFrame(() => requestAnimationFrame(() => body.classList.remove('slide-in-right')));
+  }, 160);
+}
+
 sheetDrag(sheet, sheet.querySelector('.sheet-body'), document.getElementById('sheet-grab'),
-  closeSheet, () => { if (trashMode) switchToLessons(); });
+  closeSheet,
+  () => { if (trashMode) switchToLessons(); },
+  () => {
+    if (trashMode) return;
+    if (!lessons.some(isTrashed)) { note('Bin is empty'); return; }
+    switchToBin();
+  });
 sheetDrag(document.getElementById('marks-sheet'),
   document.querySelector('#marks-sheet .sheet-body'),
   document.getElementById('marks-grab'), closeMarks);
@@ -1243,6 +1413,9 @@ function refreshLessons() {
     : 'Sort: by date added (newest first)';
   trashBtn.hidden = trashMode;
   trashBtn.classList.toggle('on', trashMode);
+  trashBtn.disabled = !trashed.length;
+  trashBtn.title = trashed.length ? 'Trash' : 'Bin is empty';
+  trashBtn.setAttribute('aria-label', trashBtn.title);
   killAllBtn.hidden = !trashMode;
   killAllBtn.disabled = !trashed.length;
   badge.hidden = !trashed.length;
@@ -1949,6 +2122,7 @@ document.getElementById('gear').addEventListener('click', () => {
 // Одиночный тап ничего не делает: случайное касание не ставит закладку.
 let markTapTimer = null;
 phraseEl.addEventListener('click', () => {
+  if (suppressPhraseClick) { suppressPhraseClick = false; return; }
   if (!DATA.key) return;
   if (markTapTimer) {
     clearTimeout(markTapTimer);
@@ -2003,7 +2177,11 @@ document.getElementById('fav-filter').addEventListener('click', () => {
 
 // Корзина: открыть/закрыть список удалённых уроков
 document.getElementById('trash-open').addEventListener('click', () => {
-  trashMode = !trashMode;
+  if (!lessons.some(isTrashed)) {
+    note('Bin is empty');
+    return;
+  }
+  trashMode = true;
   refreshLessons();
 });
 
