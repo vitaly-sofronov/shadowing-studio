@@ -1520,7 +1520,8 @@ function loadGh() {
       gh.token = String(saved.token || '');
       gh.repo = String(saved.repo || '');
       gh.branch = String(saved.branch || 'main');
-      gh.dir = String(saved.dir || 'docs');
+      // В репозитории файлы лежат в docs/ (Pages отдаёт её как корень сайта)
+      gh.dir = 'docs';
     }
   } catch (e) {}
 }
@@ -1560,13 +1561,16 @@ async function ghRequest(method, path, body) {
   return info;
 }
 
-// Репозиторий и папку определяем по адресу страницы: <владелец>.github.io/<репозиторий>/...
+// Репозиторий определяем по адресу страницы: <владелец>.github.io/<репозиторий>/...
+// Pages отдаёт папку docs/ как корень сайта, поэтому в репозитории файлы
+// лежат в docs/, а по URL — в корне. Второй сегмент пути (player.html) —
+// это файл, а не папка, поэтому gh.dir всегда 'docs'.
 function ghFromLocation() {
   const host = location.hostname;
   const parts = location.pathname.split('/').filter(Boolean);
   if (host.endsWith('.github.io') && parts.length) {
     gh.repo = host.split('.')[0] + '/' + parts[0];
-    gh.dir = parts.length > 1 ? parts[1] : '';
+    gh.dir = 'docs';
   }
 }
 
