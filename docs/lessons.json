@@ -2,6 +2,18 @@
  "version": 1,
  "lessons": [
   {
+   "key": "333",
+   "title": "333",
+   "file": "333.lesson",
+   "stamp": "1835f0acc6df0e9e"
+  },
+  {
+   "key": "444",
+   "title": "444",
+   "file": "444.lesson",
+   "stamp": "95ef8c28f5cf0aff"
+  },
+  {
    "key": "A Little Programme I Built",
    "title": "A Little Programme I Built",
    "file": "A Little Programme I Built.lesson",
