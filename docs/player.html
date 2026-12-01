@@ -52,6 +52,8 @@
     font-size: var(--size, 26px); line-height: 1.35; font-weight: 600;
     text-align: center; overflow-wrap: anywhere;
     transition: color .2s ease;
+    touch-action: manipulation;   /* двойной тап не масштабирует страницу */
+    cursor: pointer;
   }
   /* Закладка фразы: подсвечивается только текст */
   .phrase.marked { color: var(--accent); }
@@ -129,6 +131,14 @@
   }
   .sheet.shown .sheet-body { transform: translateY(0); }
   .sheet-body.dragging { transition: none; }
+  /* Корзина уезжает вправо, на её место слева приходит список уроков */
+  .sheet.shown .sheet-body.slide-out-right {
+    transition: transform .16s ease, opacity .16s ease;
+    transform: translateX(110%); opacity: 0;
+  }
+  .sheet.shown .sheet-body.slide-in-left {
+    transition: none; transform: translateX(-42%); opacity: 0;
+  }
   /* Ручка: за неё шторка тянется вниз */
   .grab {
     flex: 0 0 auto; height: 18px; margin: -6px 0 2px; display: grid; place-items: center;
@@ -154,6 +164,11 @@
   .head-btn.sort { width: 32px; height: 32px; color: var(--muted); opacity: .7; }
   .head-btn.sort svg { width: 18px; height: 18px; }
   .head-btn.sort.on { color: var(--accent); opacity: 1; }
+  .head-btn.kill-all { color: #e05c5c; }
+  .head-btn.kill-all svg { width: 28px; height: 28px; }
+  .head-btn.kill-all:active { background: var(--line); }
+  .head-btn.kill-all:disabled { opacity: .35; cursor: default; }
+  .head-btn.kill-all:disabled:active { background: transparent; }
   .head-btn .badge {
     position: absolute; top: 0; right: 0; min-width: 15px; height: 15px; padding: 0 3px;
     border-radius: 8px; background: var(--accent); color: var(--accent-ink);
@@ -196,7 +211,6 @@
     font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
   }
   .add-btn:active { opacity: .85; }
-  .back-btn { background: transparent; color: var(--text); border-color: var(--line); }
   .sync-btn {
     border: 1px solid var(--line); background: transparent; color: var(--text);
     border-radius: 12px; padding: 13px 16px; font: inherit; font-size: 14px; cursor: pointer;
@@ -248,7 +262,7 @@
 </header>
 
 <main>
-  <div class="phrase" id="phrase"></div>
+  <div class="phrase" id="phrase" role="button" tabindex="0" aria-pressed="false" aria-label="Phrase. Double-tap to bookmark"></div>
   <div class="sub ipa" id="sub-ipa"></div>
   <div class="sub" id="sub-ru"></div>
   <div class="sub notes" id="sub-notes"></div>
@@ -294,7 +308,7 @@
 
   <div class="row">
     <span class="label">GitHub</span>
-    <input class="gh-input" id="gh-token" type="password" placeholder="token for deleting lessons" autocomplete="off" spellcheck="false">
+    <input class="gh-input" id="gh-token" type="password" placeholder="fine-grained token: this repo, Contents RW" autocomplete="off" spellcheck="false">
     <button class="chip" id="gh-save">Save</button>
     <button class="chip" id="gh-check">Check</button>
   </div>
@@ -305,7 +319,7 @@
 
 <div class="status">
   <div class="status-line">
-    <span id="st-phrase">1 / 1</span>
+    <span id="st-phrase" aria-live="polite">1 / 1</span>
     <span id="st-time">0:00 / 0:00</span>
     <span id="st-left">−0:00</span>
   </div>
@@ -329,11 +343,13 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
         <span class="badge" id="trash-badge" hidden>0</span>
       </button>
+      <button class="head-btn kill-all" id="trash-kill-all" title="Delete all" aria-label="Delete all lessons in the bin" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a8 8 0 0 0-8 8c0 2.6 1.2 4.4 3 5.6V19a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3.4c1.8-1.2 3-3 3-5.6a8 8 0 0 0-8-8z"/><circle cx="9" cy="11" r="1.4"/><circle cx="15" cy="11" r="1.4"/><path d="M10 20v-2M14 20v-2"/></svg>
+      </button>
     </div>
     <div class="lessons" id="lessons"></div>
     <div class="sheet-foot">
       <button class="add-btn" id="add">Add</button>
-      <button class="add-btn back-btn" id="trash-back" hidden>← Back</button>
       <button class="sync-btn" id="sync" title="Load lessons uploaded from the computer" aria-label="Sync lessons">
         <svg class="ico-sync" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
         <svg class="ico-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
@@ -422,20 +438,52 @@ function toggleMark(i) {
   pushMarks();
 }
 
-// Закладки уходят в файл урока на GitHub — тогда их видно на любом устройстве
-async function pushMarks() {
+// Закладки уходят в файл урока на GitHub — тогда их видно на любом устройстве.
+// Запись откладывается на 1,2 с: серия тапов не перезаписывает урок каждый раз.
+let marksTimer = null;
+let marksBusy = false;
+const pendingMarks = new Map();
+
+function pushMarks() {
   const key = DATA.key;
   const item = lessons.find(x => x.key === key);
   if (!item) return;
   const value = marks.slice();
-  try { await dbPatch(key, { marks: value }); } catch (e) {}
+  dbPatch(key, { marks: value }).catch(e => {
+    note('Could not save bookmarks on this device: ' + (e.message || e));
+  });
   if (!hasToken() || !item.file) return;
+  pendingMarks.set(key, value);
+  if (marksTimer) clearTimeout(marksTimer);
+  marksTimer = setTimeout(() => { marksTimer = null; flushMarks(); }, 1200);
+}
+
+async function flushMarks() {
+  if (marksBusy) return;
+  marksBusy = true;
   try {
-    const data = Object.assign({}, item.data, { marks: value });
-    const blob = await buildLessonZip(data, item.blob);
-    await ghPutFile(item.file, new Uint8Array(await blob.arrayBuffer()), 'Marks: ' + key);
-  } catch (e) {
-    note('Saved on this device, but not written to GitHub: ' + (e.message || e));
+    while (pendingMarks.size) {
+      const first = pendingMarks.entries().next().value;
+      const key = first[0], value = first[1];
+      pendingMarks.delete(key);
+      const item = lessons.find(x => x.key === key);
+      if (!item || !item.file) continue;
+      try {
+        const data = Object.assign({}, item.data, { marks: value });
+        const blob = await buildLessonZip(data, item.blob);
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const res = await ghPutFile(item.file, bytes, 'Marks: ' + key);
+        const stamp = stampOf(res);
+        try { await dbPatch(key, { stamp }); } catch (e) {}
+        const listed = await updateManifestEntry(key, { stamp });
+        note(listed ? 'Bookmarks saved to GitHub'
+          : 'Bookmarks saved in the lesson, but the lesson list was not updated');
+      } catch (e) {
+        note('Saved on this device, but not written to GitHub: ' + (e.message || e));
+      }
+    }
+  } finally {
+    marksBusy = false;
   }
 }
 
@@ -490,6 +538,7 @@ function render() {
   const p = phrase();
   phraseEl.textContent = p.en || '';
   phraseEl.classList.toggle('marked', isMarked(state.i));
+  phraseEl.setAttribute('aria-pressed', isMarked(state.i) ? 'true' : 'false');
   TRACKS.forEach(k => {
     const el = subEls[k];
     el.textContent = state.tracks[k] ? (p[k] || '') : '';
@@ -641,7 +690,7 @@ function u32(b, o) { return (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 
 
 async function inflateRaw(bytes) {
   if (typeof DecompressionStream === 'undefined') {
-    throw new Error('this browser cannot unpack .lesson — update Chrome');
+    throw new Error('this browser cannot unpack .lesson — update Chrome or Safari (iOS 16.4+)');
   }
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
   return new Uint8Array(await new Response(stream).arrayBuffer());
@@ -836,23 +885,54 @@ function openSheet() {
 function closeSheet() {
   sheet.classList.remove('shown');
   setTimeout(() => {
-    if (!sheet.classList.contains('shown')) sheet.classList.remove('open');
+    if (!sheet.classList.contains('shown')) {
+      sheet.classList.remove('open');
+      // Корзина не запоминается: следующее открытие — всегда уроки
+      if (trashMode) {
+        trashMode = false;
+        refreshLessons();
+      }
+    }
   }, 260);
 }
 
 // --- Шторки: выезжают снизу, закрываются свайпом вниз ---
 // Свайп снизу вверх по нижней части экрана открывает меню уроков.
-function sheetDrag(overlay, body, grab, onClose) {
-  let startY = 0, dy = 0, active = false;
+// Если передан onSwipeRight, горизонтальный свайп вправо тоже обрабатывается.
+function sheetDrag(overlay, body, grab, onClose, onSwipeRight) {
+  let startY = 0, startX = 0, dy = 0, dx = 0, active = false, axis = null, allowVertical = true;
+  // Свайп вправо имеет смысл только в корзине
+  const canHorizontal = () => !!onSwipeRight && trashMode;
 
-  const begin = y => {
+  const begin = (x, y, allowV) => {
     if (!overlay.classList.contains('shown')) return false;
-    startY = y; dy = 0; active = true;
+    startX = x; startY = y; dy = 0; dx = 0; active = true; axis = null;
+    allowVertical = allowV !== false;
     body.classList.add('dragging');
     return true;
   };
-  const move = y => {
+  const move = (x, y) => {
     if (!active) return;
+    if (!axis) {
+      const adx = Math.abs(x - startX), ady = Math.abs(y - startY);
+      if (adx < 6 && ady < 6) return;
+      axis = (adx > ady * 1.2) ? 'x' : 'y';
+      if (axis === 'x' && !canHorizontal()) {
+        active = false;
+        body.classList.remove('dragging');
+        return;
+      }
+    }
+    if (axis === 'y' && !allowVertical) {
+      active = false;
+      body.classList.remove('dragging');
+      return;
+    }
+    if (axis === 'x') {
+      dx = Math.max(0, x - startX);
+      body.style.transform = 'translateX(' + dx + 'px)';
+      return;
+    }
     dy = Math.max(0, y - startY);
     body.style.transform = 'translateY(' + dy + 'px)';
   };
@@ -861,41 +941,74 @@ function sheetDrag(overlay, body, grab, onClose) {
     active = false;
     body.classList.remove('dragging');
     body.style.transform = '';
-    if (dy > Math.min(140, body.offsetHeight * 0.3)) onClose();
-    dy = 0;
+    if (axis === 'x') {
+      if (onSwipeRight && dx > 70) onSwipeRight();
+    } else if (dy > Math.min(140, body.offsetHeight * 0.3)) {
+      onClose();
+    }
+    dy = 0; dx = 0; axis = null;
   };
 
   // Тянем за ручку
   grab.addEventListener('touchstart', e => {
-    if (begin(e.touches[0].clientY)) e.preventDefault();
+    if (begin(e.touches[0].clientX, e.touches[0].clientY, true)) e.preventDefault();
   }, { passive: false });
   grab.addEventListener('touchmove', e => {
     if (!active) return;
     e.preventDefault();
-    move(e.touches[0].clientY);
+    move(e.touches[0].clientX, e.touches[0].clientY);
   }, { passive: false });
   grab.addEventListener('touchend', end);
   grab.addEventListener('touchcancel', end);
 
-  // Тянем за содержимое, но только когда список прокручен в самый верх
+  // Тянем за содержимое; вниз — только когда список прокручен в самый верх
   body.addEventListener('touchstart', e => {
     const list = e.target.closest('.lessons, .marks-list');
-    if (list && list.scrollTop > 0) return;
-    begin(e.touches[0].clientY);
+    begin(e.touches[0].clientX, e.touches[0].clientY, !(list && list.scrollTop > 0));
   }, { passive: true });
   body.addEventListener('touchmove', e => {
     if (!active) return;
-    const y = e.touches[0].clientY;
-    if (y - startY > 0) {
+    const x = e.touches[0].clientX, y = e.touches[0].clientY;
+    if (!axis) {
+      const adx = Math.abs(x - startX), ady = Math.abs(y - startY);
+      if (adx < 6 && ady < 6) return;
+      axis = (adx > ady * 1.2) ? 'x' : 'y';
+      if (axis === 'x' && !canHorizontal()) {
+        active = false;
+        body.classList.remove('dragging');
+        return;
+      }
+      if (axis === 'y' && !allowVertical) {
+        active = false;
+        body.classList.remove('dragging');
+        return;
+      }
+    }
+    if (axis === 'x' || (axis === 'y' && y - startY > 0)) {
       if (e.cancelable) e.preventDefault();
-      move(y);
+      move(x, y);
     }
   }, { passive: false });
   body.addEventListener('touchend', end);
   body.addEventListener('touchcancel', end);
 }
 
-sheetDrag(sheet, sheet.querySelector('.sheet-body'), document.getElementById('sheet-grab'), closeSheet);
+// Корзина уезжает вправо, слева выезжает список уроков
+function switchToLessons() {
+  const body = sheet.querySelector('.sheet-body');
+  if (!body || !trashMode) return;
+  body.classList.add('slide-out-right');
+  setTimeout(() => {
+    trashMode = false;
+    refreshLessons();
+    body.classList.remove('slide-out-right');
+    body.classList.add('slide-in-left');
+    requestAnimationFrame(() => requestAnimationFrame(() => body.classList.remove('slide-in-left')));
+  }, 160);
+}
+
+sheetDrag(sheet, sheet.querySelector('.sheet-body'), document.getElementById('sheet-grab'),
+  closeSheet, () => { if (trashMode) switchToLessons(); });
 sheetDrag(document.getElementById('marks-sheet'),
   document.querySelector('#marks-sheet .sheet-body'),
   document.getElementById('marks-grab'), closeMarks);
@@ -1059,17 +1172,28 @@ function downloadMarks() {
   const pad = n => String(n).padStart(2, '0');
   const exported = stamp.getFullYear() + '-' + pad(stamp.getMonth() + 1) + '-' + pad(stamp.getDate())
     + 'T' + pad(stamp.getHours()) + ':' + pad(stamp.getMinutes()) + ':' + pad(stamp.getSeconds());
-  const pack = (title, list) => ({
-    format: 'shadowing-lesson',
-    version: 1,
-    title,
-    exported,
-    texts: list.map(r => r.p.en || ''),
-    ipa: list.map(r => r.p.ipa || ''),
-    translation: list.map(r => r.p.ru || ''),
-    notes: list.map(r => r.p.notes || ''),
-    marks: list.map(() => true),
-  });
+  // Структура как в .lesson: texts — массив, ipa/translation/notes — объекты 01…NN
+  const pack = (title, list) => {
+    const obj = {
+      format: 'shadowing-lesson',
+      version: 1,
+      title,
+      exported,
+      texts: list.map(r => r.p.en || ''),
+      ipa: {},
+      translation: {},
+      notes: {},
+      marks: [],
+    };
+    list.forEach((r, i) => {
+      const k = String(i + 1).padStart(2, '0');
+      obj.ipa[k] = r.p.ipa || '';
+      obj.translation[k] = r.p.ru || '';
+      obj.notes[k] = r.p.notes || '';
+      obj.marks.push(true);
+    });
+    return obj;
+  };
   let data, name;
   if (marksScope === 'all') {
     const byLesson = [];
@@ -1101,12 +1225,14 @@ function refreshLessons() {
   const favBtn = document.getElementById('fav-filter');
   const sortBtn = document.getElementById('sort-btn');
   const trashBtn = document.getElementById('trash-open');
+  const killAllBtn = document.getElementById('trash-kill-all');
   const badge = document.getElementById('trash-badge');
   const addBtn = document.getElementById('add');
-  const backBtn = document.getElementById('trash-back');
+  const syncBtn = document.getElementById('sync');
+  const foot = document.querySelector('#sheet .sheet-foot');
   const trashed = lessons.filter(isTrashed);
 
-  titleEl.textContent = '';
+  titleEl.textContent = trashMode ? 'Bin' : 'Lessons';
   favBtn.hidden = trashMode;
   favBtn.classList.toggle('on', favOnly);
   favBtn.setAttribute('aria-pressed', favOnly ? 'true' : 'false');
@@ -1115,12 +1241,16 @@ function refreshLessons() {
   sortBtn.title = sortMode === 'plays'
     ? 'Sort: by plays (fewest first)'
     : 'Sort: by date added (newest first)';
+  trashBtn.hidden = trashMode;
   trashBtn.classList.toggle('on', trashMode);
+  killAllBtn.hidden = !trashMode;
+  killAllBtn.disabled = !trashed.length;
   badge.hidden = !trashed.length;
   badge.textContent = String(trashed.length);
-  // В корзине вместо «Добавить» — «← Назад»; синхронизация остаётся справа
+  // В корзине нет ни «Добавить», ни синхронизации — только удаление всех
   addBtn.hidden = trashMode;
-  backBtn.hidden = !trashMode;
+  if (syncBtn) syncBtn.hidden = trashMode;
+  if (foot) foot.hidden = trashMode;
 
   lessonsEl.innerHTML = '';
   let list = trashMode ? trashed
@@ -1297,6 +1427,37 @@ async function killLesson(key) {
   note('Lesson "' + title + '" deleted.');
 }
 
+async function killAllTrashed() {
+  const trashed = lessons.filter(isTrashed);
+  if (!trashed.length) return;
+  if (!hasToken()) {
+    note('A GitHub token is needed to delete — add it in settings.');
+    return;
+  }
+  if (!confirm('Delete all ' + trashed.length + ' lessons from the bin permanently?\n\n'
+    + 'They will be removed from GitHub. This cannot be undone.')) return;
+  note('Deleting ' + trashed.length + ' lessons…');
+  let done = 0, failed = 0;
+  for (const item of trashed) {
+    try {
+      await ghDeleteLesson(item);
+      try { await dbDelete(item.key); } catch (e) {}
+      try { localStorage.removeItem(POS_KEY + item.key); } catch (e) {}
+      done += 1;
+    } catch (e) {
+      failed += 1;
+    }
+  }
+  try { await loadLessons(); } catch (e) {}
+  if (DATA.key && !lessons.some(x => x.key === DATA.key)) clearCurrent();
+  refreshLessons();
+  note(failed
+    ? 'Deleted ' + done + ', could not delete ' + failed + '. The rest stays in the bin.'
+    : 'Deleted ' + done + ' lesson' + (done === 1 ? '' : 's') + '.');
+  // Корзина опустела — возвращаемся к урокам
+  if (!lessons.some(isTrashed)) switchToLessons();
+}
+
 async function importFiles(files) {
   let ok = 0;
   const errors = [];
@@ -1393,6 +1554,7 @@ async function syncFromManifest(manual) {
   try {
     const res = await fetchLesson(MANIFEST, '?t=' + Date.now());
     const manifest = await res.json();
+    applyManifestConfig(manifest);
     const list = Array.isArray(manifest.lessons) ? manifest.lessons : [];
     const known = new Map((await dbAll()).map(x => [x.key, x]));
     // Качаем только новые и изменившиеся уроки (сравниваем отпечаток stamp)
@@ -1466,7 +1628,7 @@ async function readStats() {
     const data = await r.json();
     return data && typeof data.plays === 'object' && data.plays ? data.plays : {};
   } catch (e) {
-    return {};
+    return null;   // не смогли прочитать — не перезаписываем чужую статистику
   }
 }
 
@@ -1477,6 +1639,7 @@ async function syncPlays() {
   if (!gh.repo) return;
   try {
     const remote = await readStats();
+    if (!remote) return;
     const merged = {};
     const keys = new Set([...Object.keys(remote), ...Object.keys(plays)]);
     keys.forEach(k => {
@@ -1495,11 +1658,12 @@ async function pushStats() {
   if (!hasToken() || !gh.repo) return false;
   if (pendingTotal() <= 0) return true;
   const remote = await readStats();
+  if (!remote) return false;
   const merged = {};
   const keys = new Set([...Object.keys(remote), ...Object.keys(plays)]);
   keys.forEach(k => { merged[k] = Math.max(Number(remote[k]) || 0, playCount(k)); });
   await ghPutFile(STATS, new TextEncoder().encode(JSON.stringify({ version: 1, plays: merged }, null, 1)),
-    'Plays: updated');
+    'Plays: updated', true);
   plays = merged;
   playsPending = {};
   savePlays();
@@ -1537,10 +1701,11 @@ function ghStatus(text) {
   if (el) el.textContent = text;
 }
 
-async function ghRequest(method, path, body) {
+async function ghRequest(method, path, body, keepalive) {
   const res = await fetch(GH_API + path, {
     method,
     cache: 'no-store',
+    keepalive: !!keepalive,
     headers: {
       'Accept': 'application/vnd.github+json',
       'Authorization': 'Bearer ' + gh.token,
@@ -1569,6 +1734,8 @@ function ghFromLocation() {
   const host = location.hostname;
   const parts = location.pathname.split('/').filter(Boolean);
   if (host.endsWith('.github.io') && parts.length) {
+    // user.github.io/player.html — это не репозиторий; не угадываем
+    if (/\.html?$/i.test(parts[0])) return;
     gh.repo = host.split('.')[0] + '/' + parts[0];
     gh.dir = 'docs';
   }
@@ -1592,18 +1759,53 @@ function ghPath(name) {
   return (gh.dir ? gh.dir + '/' : '') + name;
 }
 
-async function ghGetFile(name) {
+// Папка, ветка и репозиторий берутся из lessons.json — так настройки
+// компьютера и телефона не расходятся (раньше здесь жёстко было 'docs').
+function applyManifestConfig(manifest) {
+  if (!manifest || typeof manifest !== 'object') return;
+  if (typeof manifest.dir === 'string' && manifest.dir) {
+    gh.dir = manifest.dir.replace(/^\/+|\/+$/g, '');
+  }
+  if (typeof manifest.repo === 'string' && manifest.repo) gh.repo = manifest.repo;
+  if (typeof manifest.branch === 'string' && manifest.branch) gh.branch = manifest.branch;
+}
+
+async function ghGetFile(name, keepalive) {
   try {
     return await ghRequest('GET', '/repos/' + gh.repo + '/contents/'
-      + encodeURIComponent(ghPath(name)).replace(/%2F/g, '/') + '?ref=' + encodeURIComponent(gh.branch));
+      + encodeURIComponent(ghPath(name)).replace(/%2F/g, '/') + '?ref=' + encodeURIComponent(gh.branch),
+      null, keepalive);
   } catch (e) {
     if (String(e.message).indexOf('not found') >= 0) return null;
     throw e;
   }
 }
 
-async function ghPutFile(name, bytes, message) {
-  const cur = await ghGetFile(name);
+// Штамп для lessons.json: SHA нового блоба. Он меняется при любой записи,
+// поэтому другие устройства увидят обновление и перекачают урок.
+function stampOf(res) {
+  const sha = res && res.content && res.content.sha;
+  return sha ? String(sha).slice(0, 16) : String(Date.now());
+}
+
+// Обновляет запись урока в lessons.json (штамп, избранное). true — всё записано.
+async function updateManifestEntry(key, patch) {
+  try {
+    const manifest = await ghReadManifest();
+    if (!manifest || !Array.isArray(manifest.lessons)) return true;
+    const entry = manifest.lessons.find(x => (x.key || x.file) === key);
+    if (!entry) return true;
+    Object.assign(entry, patch);
+    await ghPutFile(MANIFEST, new TextEncoder().encode(JSON.stringify(manifest, null, 1)),
+      'Lessons: ' + key);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function ghPutFile(name, bytes, message, keepalive) {
+  const cur = await ghGetFile(name, keepalive);
   let bin = '';
   const chunk = 0x8000;
   for (let i = 0; i < bytes.length; i += chunk) {
@@ -1611,8 +1813,8 @@ async function ghPutFile(name, bytes, message) {
   }
   const body = { message, branch: gh.branch, content: btoa(bin) };
   if (cur && cur.sha) body.sha = cur.sha;
-  await ghRequest('PUT', '/repos/' + gh.repo + '/contents/'
-    + encodeURIComponent(ghPath(name)).replace(/%2F/g, '/'), body);
+  return await ghRequest('PUT', '/repos/' + gh.repo + '/contents/'
+    + encodeURIComponent(ghPath(name)).replace(/%2F/g, '/'), body, keepalive);
 }
 
 async function ghDeleteFile(name, message) {
@@ -1638,9 +1840,14 @@ async function pushFavorite(key, value) {
   try {
     const data = Object.assign({}, item.data, { favorite: !!value });
     const blob = await buildLessonZip(data, item.blob);
-    await ghPutFile(item.file, new Uint8Array(await blob.arrayBuffer()),
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const res = await ghPutFile(item.file, bytes,
       (value ? 'Favorite: ' : 'Not favorite: ') + key);
-    note(value ? 'Lesson "' + key + '" added to favorites (saved to GitHub)'
+    const stamp = stampOf(res);
+    try { await dbPatch(key, { stamp, favorite: !!value }); } catch (e) {}
+    const listed = await updateManifestEntry(key, { stamp, favorite: !!value });
+    note(!listed ? 'Favorite saved in the lesson, but the lesson list was not updated'
+      : value ? 'Lesson "' + key + '" added to favorites (saved to GitHub)'
       : 'Lesson "' + key + '" removed from favorites (saved to GitHub)');
   } catch (e) {
     note('Saved on this device, but not written to GitHub: ' + (e.message || e));
@@ -1654,7 +1861,9 @@ async function ghReadManifest() {
   const bin = atob(cur.content.replace(/[ \t\r\n]/g, ''));
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return JSON.parse(new TextDecoder().decode(bytes));
+  const data = JSON.parse(new TextDecoder().decode(bytes));
+  applyManifestConfig(data);
+  return data;
 }
 
 async function ghDeleteLesson(item) {
@@ -1736,10 +1945,24 @@ document.getElementById('gear').addEventListener('click', () => {
   render();
 });
 
-// Двойной тап по английскому тексту — закладка фразы
+// Двойной тап по английскому тексту — закладка фразы.
+// Одиночный тап ничего не делает: случайное касание не ставит закладку.
+let markTapTimer = null;
 phraseEl.addEventListener('click', () => {
   if (!DATA.key) return;
-  toggleMark(state.i);
+  if (markTapTimer) {
+    clearTimeout(markTapTimer);
+    markTapTimer = null;
+    toggleMark(state.i);
+    return;
+  }
+  markTapTimer = setTimeout(() => { markTapTimer = null; }, 280);
+});
+phraseEl.addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    if (DATA.key) toggleMark(state.i);
+  }
 });
 document.getElementById('marks-lesson').addEventListener('click', () => openMarks('lesson'));
 document.getElementById('marks-all').addEventListener('click', () => openMarks('all'));
@@ -1764,10 +1987,7 @@ titleBtn.addEventListener('click', () => {
 sheet.addEventListener('click', e => { if (e.target === sheet) closeSheet(); });
 document.getElementById('add').addEventListener('click', () => fileInput.click());
 document.getElementById('sync').addEventListener('click', () => syncFromManifest(true));
-document.getElementById('trash-back').addEventListener('click', () => {
-  trashMode = false;
-  refreshLessons();
-});
+document.getElementById('trash-kill-all').addEventListener('click', killAllTrashed);
 
 // Сортировка: по времени добавления → по прослушиваниям → по времени добавления
 document.getElementById('sort-btn').addEventListener('click', () => {
@@ -1832,7 +2052,7 @@ load();
 loadGh();
 loadPlays();
 if (!gh.repo) ghFromLocation();
-ghStatus(gh.token ? 'Token saved on this device' : 'A token is needed to delete lessons and save marks');
+ghStatus(gh.token ? 'Token saved on this device' : 'Fine-grained token · this repo · Contents RW');
 render();
 // Офлайн-режим: страница и список уроков кэшируются, уроки лежат в IndexedDB
 if ('serviceWorker' in navigator) {
@@ -1858,6 +2078,7 @@ if ('serviceWorker' in navigator) {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     savePos();
+    if (pendingMarks.size) flushMarks();
     if (pendingTotal() > 0) pushStats().catch(() => {});
   }
 });
