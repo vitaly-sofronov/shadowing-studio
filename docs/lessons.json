@@ -1,4 +1,11 @@
 {
  "version": 1,
- "lessons": []
+ "lessons": [
+  {
+   "key": "The Tap That Won",
+   "title": "The Tap That Won",
+   "file": "The Tap That Won.lesson",
+   "stamp": "2ee2a6eb68086e6e"
+  }
+ ]
 }
