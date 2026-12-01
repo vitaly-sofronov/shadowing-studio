@@ -646,10 +646,10 @@ function setPlaying(on) {
 // Старые уроки (формат 1) уже содержат повторы в звуке — играем как раньше.
 function isClean() { return Number(DATA.version) >= 2; }
 
-function playCurrent() {
+// Играем фразу с начала. Повтор — это тот же запуск, но без сброса счётчика.
+function playPhrase() {
   const p = phrase();
   if (!p || p.t1 <= p.t0) return;
-  state.rep = 0;
   state.phase = 'speech';
   try { audio.currentTime = p.t0; } catch (e) {}
   audio.playbackRate = state.speed;
@@ -658,6 +658,11 @@ function playCurrent() {
     countPlay(DATA.key);
   })
     .catch(() => { setPlaying(false); });
+}
+
+function playCurrent() {
+  state.rep = 0;
+  playPhrase();
 }
 
 // Пауза после фразы: звук стоит, а через pauseUntil продолжаем.
@@ -2147,12 +2152,10 @@ async function ghDeleteLesson(item) {
 // --- События ---
 // Фраза закончилась: повторяем её, выдерживаем паузу или идём дальше.
 function onPhraseEnd() {
-  const p = phrase();
   if (isClean()) {
     if (state.rep + 1 < state.repeats) {
       state.rep += 1;
-      try { audio.currentTime = p.t0; } catch (e) {}
-      audio.play().catch(() => { setPlaying(false); });
+      playPhrase();
       return;
     }
     if (state.pause > 0) { startPause(); return; }
@@ -2172,6 +2175,7 @@ audio.addEventListener('timeupdate', () => {
   updateStatus();
   if (!state.playing || state.phase !== 'speech') return;
   const p = phrase();
+  // Запас 0.02 с — чтобы не проскочить конец фразы между событиями timeupdate
   if (audio.currentTime >= p.t1 - 0.02) onPhraseEnd();
 });
 
