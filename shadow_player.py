@@ -242,15 +242,22 @@ def draw_icon(c, kind, cx, cy, color):
 
 class IconButton(tk.Canvas):
     def __init__(self, master, kind, command, pal, hint, on_hint, size=60):
-        super().__init__(master, width=size, height=size, bg=pal["app"], highlightthickness=0, bd=0,
-                         cursor="hand2")
+        super().__init__(master, width=size, height=size, bg=pal["app"], highlightthickness=1,
+                         highlightbackground=pal["app"], highlightcolor=pal["accent"],
+                         bd=0, cursor="hand2", takefocus=1)
         self._kind, self._cmd, self._pal, self._hint, self._on_hint, self._sz = kind, command, pal, hint, on_hint, size
         self._active = self._hover = self._down = False
         self.bind("<Enter>", self._enter)
         self.bind("<Leave>", self._leave)
         self.bind("<ButtonPress-1>", self._press)
         self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<Return>", self._key_click)
+        self.bind("<space>", self._key_click)
         self._draw()
+
+    def _key_click(self, _e=None):
+        self._cmd()
+        return "break"
 
     def set_active(self, v):
         v = bool(v)
@@ -260,6 +267,7 @@ class IconButton(tk.Canvas):
 
     def _draw(self):
         p = self._pal
+        self.configure(bg=p["app"], highlightbackground=p["app"], highlightcolor=p["accent"])
         self.delete("all")
         if self._active:
             bg, fg = (p["accent_h"] if self._hover else p["accent"]), p["white"]
@@ -323,6 +331,7 @@ class PlayerWindow(tk.Toplevel):
         self.q = queue.Queue()
         self.last_k = None
         self.last_cap = None
+        self._last_bar = None
         self._themed = []
         self.show_ipa = tk.BooleanVar(value=bool(settings.get("player_show_ipa", False)))
         self.show_wipa = tk.BooleanVar(value=bool(settings.get("player_show_wipa", False)))
@@ -591,8 +600,8 @@ class PlayerWindow(tk.Toplevel):
         if not c or w <= 1:
             return
         t = max(0.0, min(1.0, e.x / w)) * c.total
-        k = max(0, bisect.bisect_right(c.t0s, t) - 1)
-        c.seek_orig(c.t0s[k] + EPS)
+        # Перематываем точно в точку клика, а не в начало фразы
+        c.seek_orig(t)
         self._refresh()
 
     def _on_font(self, v):
@@ -668,7 +677,8 @@ class PlayerWindow(tk.Toplevel):
             pass
         if self.core:
             self._refresh()
-        self.after(40, self._tick)
+        # Пока играет — обновляем 25 раз в секунду, на паузе — реже, чтобы не тратить CPU
+        self.after(40 if (self.core and self.core.playing) else 150, self._tick)
 
     def _refresh(self):
         c = self.core
@@ -723,6 +733,11 @@ class PlayerWindow(tk.Toplevel):
 
     def _draw_bar(self, t, total):
         w = max(self.bar.winfo_width(), 2)
+        # Не перерисовываем, если ничего не изменилось
+        key = (round(t, 2), round(total, 2), w)
+        if key == self._last_bar:
+            return
+        self._last_bar = key
         frac = 0.0 if total <= 0 else max(0.0, min(1.0, t / total))
         self.bar.delete("all")
         self.bar.create_rectangle(0, 3, w, 7, fill=self.p["trough"], outline="")
@@ -748,6 +763,7 @@ class PlayerWindow(tk.Toplevel):
                 pass
         if self.core:
             s = self.core.state()
+            self._last_bar = None
             self._draw_bar(s["t"], s["total"])
 
     def close(self):

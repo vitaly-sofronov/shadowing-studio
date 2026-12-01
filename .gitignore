@@ -22,6 +22,12 @@ shadowing.old.log
 
 # Личный ключ ElevenLabs
 elevenlabs.key
+github.key
+
+# Уроки в плеере загружаются в GitHub через API, локальные копии в git не нужны
+docs/*.lesson
+# Служебная папка от старых версий плеера
+player.html/
 
 # Служебное
 .venv/
