@@ -2,6 +2,12 @@
  "version": 1,
  "lessons": [
   {
+   "key": "0000000",
+   "title": "0000000",
+   "file": "0000000.lesson",
+   "stamp": "452bde7dcfebb278"
+  },
+  {
    "key": "333",
    "title": "333",
    "file": "333.lesson",
