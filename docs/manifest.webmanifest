@@ -1,0 +1,17 @@
+{
+ "name": "Shadowing Studio",
+ "short_name": "Shadowing",
+ "start_url": "./player.html",
+ "scope": "./",
+ "display": "standalone",
+ "background_color": "#171512",
+ "theme_color": "#171512",
+ "icons": [
+  {
+   "src": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxOTIgMTkyIj48cmVjdCB3aWR0aD0iMTkyIiBoZWlnaHQ9IjE5MiIgcng9IjM2IiBmaWxsPSIjZjA4YTNjIi8+PHRleHQgeD0iOTYiIHk9IjEyNiIgZm9udC1mYW1pbHk9IlNlZ29lIFVJLEFyaWFsIiBmb250LXNpemU9Ijc2IiBmb250LXdlaWdodD0iODAwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjMWExMjBhIj5TUzwvdGV4dD48L3N2Zz4=",
+   "sizes": "192x192",
+   "type": "image/svg+xml",
+   "purpose": "any"
+  }
+ ]
+}
