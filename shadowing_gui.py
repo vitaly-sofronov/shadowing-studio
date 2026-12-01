@@ -3824,7 +3824,6 @@ def run_gui(problems, dnd):
     TkinterDnD, DND_FILES = dnd if dnd else (None, None)
     root = TkinterDnD.Tk() if TkinterDnD else tk.Tk()
     root.title("Shadowing Studio")
-    root.geometry(f"1040x{max(640, min(860, root.winfo_screenheight() - 90))}")
     root.minsize(920, 620)
 
     def ctrl_keys(e):
@@ -3967,8 +3966,9 @@ def run_gui(problems, dnd):
 
     main = frame(root, bg="app")
     main.grid(row=1, column=0, sticky="nsew", padx=24)
-    main.columnconfigure(0, weight=3, uniform="c")
-    main.columnconfigure(1, weight=2, uniform="c")
+    # Без uniform: правая панель настроек шире, чем половина окна
+    main.columnconfigure(0, weight=3)
+    main.columnconfigure(1, weight=2)
     main.rowconfigure(0, weight=1)
 
     files = []
@@ -5859,6 +5859,17 @@ def run_gui(problems, dnd):
     poll_voices()
     poll_previews()
     poll_ipa()
+
+    # Размер окна — по содержимому, чтобы все элементы помещались сразу
+    root.update_idletasks()
+    need_w = max(1040, root.winfo_reqwidth())
+    need_h = max(640, root.winfo_reqheight())
+    screen_w = root.winfo_screenwidth()
+    screen_h = root.winfo_screenheight()
+    win_w = min(need_w, screen_w - 40)
+    win_h = min(need_h, screen_h - 90)
+    root.geometry(f"{win_w}x{win_h}+{max(0, (screen_w - win_w) // 2)}+{max(0, (screen_h - win_h) // 2 - 20)}")
+
     root.mainloop()
 
 
