@@ -2,10 +2,19 @@
  "version": 1,
  "lessons": [
   {
+   "key": "Why a Joke Is Really About the Delivery",
+   "title": "Why a Joke Is Really About the Delivery",
+   "file": "Why a Joke Is Really About the Delivery.lesson",
+   "stamp": "92aae2f586d96d20"
+  },
+  {
    "key": "test",
    "title": "test",
    "file": "test.lesson",
    "stamp": "d0d14e98ab437927"
   }
- ]
+ ],
+ "repo": "vitaly-sofronov/shadowing-studio",
+ "branch": "main",
+ "dir": "docs"
 }
