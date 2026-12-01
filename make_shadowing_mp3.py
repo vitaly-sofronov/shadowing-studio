@@ -47,17 +47,6 @@ def tone_wav(dst, text):
          "-t", f"{secs:.4f}", "-ac", "1", "-c:a", "pcm_s16le", str(dst)])
 
 
-def _rate_to_speed(rate):
-    """Переводит процент скорости (+10 / -20%) в множитель ElevenLabs (0.7–1.2)."""
-    if rate is None:
-        return 1.0
-    try:
-        val = float(str(rate).strip().rstrip("%")) / 100.0
-    except ValueError:
-        return 1.0
-    return max(0.7, min(1.2, 1.0 + val))
-
-
 def synth_elevenlabs(text, voice_id, api_key, out_mp3, speed=1.0,
                      model_id="eleven_multilingual_v2", use_speed=True):
     """Синтез через ElevenLabs: mp3 пишется напрямую в out_mp3.

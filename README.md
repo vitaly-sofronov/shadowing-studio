@@ -20,16 +20,17 @@ python -m pip install -r requirements.txt
 - Двойной клик по `start_app.bat` — без чёрного окна консоли.
 - `start_debug.bat` — то же, но с консолью: в ней видны сообщения об ошибках.
 
-Рядом с программой создаются:
+Настройки, журнал и служебные файлы хранятся в `%LOCALAPPDATA%\ShadowingStudio`:
 
 | Файл | Назначение |
 |---|---|
 | `settings.json` | настройки (голос, скорость, папка вывода, тема) |
 | `shadowing.log` | журнал работы и ошибок (`shadowing.old.log` — предыдущий) |
-| `*.bak` | резервная копия файла перед перезаписью |
+| `error.log` | отчёт о последнем сбое (`error.old.log` — предыдущий) |
+| `elevenlabs.key` | ключ ElevenLabs |
+| `previews\` | кэш превью голосов (старые файлы удаляются автоматически) |
 
-Ключ ElevenLabs хранится отдельно, в `%LOCALAPPDATA%\ShadowingStudio\elevenlabs.key`,
-чтобы не попасть в репозиторий.
+Старые `settings.json` / `shadowing.log` из папки программы переносятся туда при первом запуске.
 
 ## Формат `.ss`
 
@@ -74,8 +75,7 @@ python -m pip install -r requirements.txt
 
 ## Ветки Git
 
-- `main` — основная версия.
-- `feature/vlc-export` — экспорт уроков для телефона (MP4 + SRT).
+- `main` — рабочая версия (экспорт для телефона и плеер уже влиты).
 
 ## Планы
 
