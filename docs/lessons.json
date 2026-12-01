@@ -2,6 +2,12 @@
  "version": 1,
  "lessons": [
   {
+   "key": "Money",
+   "title": "Money",
+   "file": "Money.lesson",
+   "stamp": "cbeeb9490c57f27f"
+  },
+  {
    "key": "Why a Joke Is Really About the Delivery",
    "title": "Why a Joke Is Really About the Delivery",
    "file": "Why a Joke Is Really About the Delivery.lesson",
