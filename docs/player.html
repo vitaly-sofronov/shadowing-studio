@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="0443eae675">
+<meta name="ss-build" content="b616cdba5b">
 <title>Lessons</title>
 <style>
   :root {
@@ -32,16 +32,6 @@
     font-family: inherit; text-align: center; cursor: pointer; min-width: 0;
   }
   .title:active { color: var(--accent); }
-  /* Глазик: показать/скрыть текст фразы. Стоит сразу после названия урока */
-  .eye {
-    flex: 0 0 auto; width: 32px; height: 32px; display: grid; place-items: center;
-    border: 1px solid transparent; border-radius: 8px; background: transparent;
-    color: var(--muted); cursor: pointer; padding: 0;
-  }
-  .eye svg { width: 18px; height: 18px; }
-  .eye svg[hidden] { display: none; }
-  .eye:active { background: var(--card); }
-  .eye[aria-pressed="true"] { color: var(--accent); }
   .counter { margin-left: auto; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .logo {
     flex: 0 0 auto; width: 36px; height: 36px; display: grid; place-items: center;
@@ -70,8 +60,9 @@
   }
   /* Закладка фразы: подсвечивается только текст */
   .phrase.marked { color: var(--accent); }
-  /* Текст скрыт глазиком: точки вместо слов, размер и место сохраняются */
-  .phrase.hidden-text { color: var(--muted); letter-spacing: .18em; }
+  /* Текст скрыт глазиком: вместо слов — большая полупрозрачная иконка */
+  .phrase.hidden-text { display: flex; align-items: center; justify-content: center; min-height: 1.35em; }
+  .phrase.hidden-text svg { width: 1.6em; height: 1.6em; opacity: .18; }
   .sub { font-size: calc(var(--size, 26px) * 0.55); line-height: 1.4; color: var(--muted); text-align: center; }
   .sub:empty { display: none; }
   .sub.ipa { color: var(--accent); font-size: calc(var(--size, 26px) * 0.5); }
@@ -136,13 +127,18 @@
 
   .status { flex: 0 0 auto; padding: 10px 0 2px; }
   .status-line {
+    position: relative;
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums;
     letter-spacing: 0.01em; margin-bottom: 6px;
   }
   .status-line span { white-space: nowrap; }
-  /* Точки повторов: по одной на каждый повтор, загораются по ходу */
-  .dots { display: flex; align-items: center; justify-content: center; gap: 6px; flex: 1 1 auto; }
+  /* Точки повторов: по одной на каждый повтор, загораются по ходу.
+     Ряд стоит ровно по центру полосы, независимо от ширины подписей по краям */
+  .dots {
+    position: absolute; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+  }
   .dots i {
     width: 6px; height: 6px; border-radius: 50%;
     background: var(--line); transition: background .15s ease;
@@ -334,10 +330,6 @@
 <header>
   <span class="logo" aria-hidden="true">SS</span>
   <button class="title" id="title" title="Lessons: tap for the list, double tap to restart">Lessons</button>
-  <button class="eye" id="eye" aria-pressed="true" aria-label="Hide text" title="Hide text">
-    <svg class="ico-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>
-    <svg class="ico-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" hidden><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-  </button>
   <button class="gear" id="gear" aria-label="Settings" aria-expanded="false" aria-controls="settings">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
   </button>
@@ -353,6 +345,10 @@
 </main>
 
 <div class="tracks" id="tracks">
+  <button class="track loop" id="eye" aria-pressed="false" aria-label="Hide text" title="Hide text">
+    <svg class="ico-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>
+    <svg class="ico-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" hidden><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+  </button>
   <button class="track" data-track="ru" aria-pressed="false">Rus</button>
   <button class="track" data-track="ipa" aria-pressed="false">IPA</button>
   <button class="track" data-track="notes" aria-pressed="false">Notes</button>
@@ -732,10 +728,26 @@ function updateStatus() {
   stPhrase.textContent = DATA.phrases.length ? (state.i + 1) + ' / ' + DATA.phrases.length : '—';
   stTime.textContent = fmt(pos) + ' / ' + fmt(all);
   const pct = all > 0 ? Math.min(100, Math.max(0, pos / all * 100)) : 0;
-  barFill.style.width = pct + '%';
+  barTarget = pct;
   barEl.setAttribute('aria-valuenow', String(Math.round(pct)));
   renderDots();
 }
+
+// Полоса догоняет реальную позицию плавно: каждый кадр подтягиваем её
+// к цели, а не перескакиваем. При перемотке тапом — сразу к цели.
+let barTarget = 0;
+let barShown = 0;
+function barTick() {
+  const diff = barTarget - barShown;
+  if (Math.abs(diff) < 0.05) {
+    barShown = barTarget;
+  } else {
+    barShown += diff * 0.18;
+  }
+  barFill.style.width = barShown.toFixed(2) + '%';
+  requestAnimationFrame(barTick);
+}
+requestAnimationFrame(barTick);
 
 // Точки повторов: столько, сколько повторов; пройденные — светлее.
 // При одном повторе точки не нужны — они ничего не показывают.
@@ -757,7 +769,12 @@ function renderDots() {
 
 function render() {
   const p = phrase();
-  phraseEl.textContent = state.hidden ? '•••' : (p.en || '');
+  // Текст скрыт глазиком: вместо слов — большая полупрозрачная иконка
+  if (state.hidden) {
+    phraseEl.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+  } else {
+    phraseEl.textContent = p.en || '';
+  }
   phraseEl.classList.toggle('hidden-text', state.hidden);
   phraseEl.classList.toggle('marked', isMarked(state.i));
   phraseEl.setAttribute('aria-pressed', isMarked(state.i) ? 'true' : 'false');
@@ -883,6 +900,9 @@ function go(delta) {
   savePos();
   updateMediaPosition();
   render();
+  // Перемотка — сразу к цели, без «догоняния»
+  barShown = barTarget;
+  barFill.style.width = barShown.toFixed(2) + '%';
   if (wasPlaying) playCurrent();
 }
 
