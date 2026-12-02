@@ -276,7 +276,85 @@ def save_eleven_key(key):
         return False
 
 
+GITHUB_CRED_TARGET = "ShadowingStudio:GitHubToken"
+
+
+def _cred_read():
+    """Читает токен из Windows Credential Manager. None — нет или не Windows."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class CREDENTIAL(ctypes.Structure):
+            _fields_ = [("Flags", wintypes.DWORD), ("Type", wintypes.DWORD),
+                        ("TargetName", wintypes.LPWSTR), ("Comment", wintypes.LPWSTR),
+                        ("LastWritten", wintypes.FILETIME),
+                        ("CredentialBlobSize", wintypes.DWORD),
+                        ("CredentialBlob", ctypes.POINTER(ctypes.c_char)),
+                        ("Persist", wintypes.DWORD),
+                        ("AttributeCount", wintypes.DWORD),
+                        ("Attributes", ctypes.c_void_p),
+                        ("TargetAlias", wintypes.LPWSTR),
+                        ("UserName", wintypes.LPWSTR)]
+
+        advapi = ctypes.windll.advapi32
+        ptr = ctypes.POINTER(CREDENTIAL)()
+        ok = advapi.CredReadW(GITHUB_CRED_TARGET, 1, 0, ctypes.byref(ptr))
+        if not ok:
+            return None
+        try:
+            size = ptr.contents.CredentialBlobSize
+            raw = ctypes.string_at(ptr.contents.CredentialBlob, size)
+            return raw.decode("utf-8", "ignore").strip()
+        finally:
+            advapi.CredFree(ptr)
+    except Exception:
+        return None
+
+
+def _cred_write(token):
+    """Кладёт токен в Windows Credential Manager. False — не получилось."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class CREDENTIAL(ctypes.Structure):
+            _fields_ = [("Flags", wintypes.DWORD), ("Type", wintypes.DWORD),
+                        ("TargetName", wintypes.LPWSTR), ("Comment", wintypes.LPWSTR),
+                        ("LastWritten", wintypes.FILETIME),
+                        ("CredentialBlobSize", wintypes.DWORD),
+                        ("CredentialBlob", ctypes.POINTER(ctypes.c_char)),
+                        ("Persist", wintypes.DWORD),
+                        ("AttributeCount", wintypes.DWORD),
+                        ("Attributes", ctypes.c_void_p),
+                        ("TargetAlias", wintypes.LPWSTR),
+                        ("UserName", wintypes.LPWSTR)]
+
+        advapi = ctypes.windll.advapi32
+        blob = (token or "").encode("utf-8")
+        buf = ctypes.create_string_buffer(blob, len(blob))
+        cred = CREDENTIAL()
+        cred.Type = 1                      # CRED_TYPE_GENERIC
+        cred.TargetName = GITHUB_CRED_TARGET
+        cred.Comment = "Shadowing Studio: GitHub token"
+        cred.CredentialBlobSize = len(blob)
+        cred.CredentialBlob = ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))
+        cred.Persist = 2                   # CRED_PERSIST_LOCAL_MACHINE
+        cred.UserName = "github"
+        return bool(advapi.CredWriteW(ctypes.byref(cred), 0))
+    except Exception:
+        return False
+
+
 def load_github_key():
+    # Сначала хранилище Windows: токен не лежит открытым текстом в папке проекта
+    key = _cred_read()
+    if key:
+        return key
     try:
         if GITHUB_KEY_FILE.exists():
             return GITHUB_KEY_FILE.read_text(encoding="utf-8").strip()
@@ -286,9 +364,32 @@ def load_github_key():
 
 
 def save_github_key(key):
+    key = (key or "").strip()
+    if not key:
+        # Пустой токен — стираем сохранённый
+        if os.name == "nt":
+            try:
+                import ctypes
+                ctypes.windll.advapi32.CredDeleteW(GITHUB_CRED_TARGET, 1, 0)
+            except Exception:
+                pass
+        try:
+            if GITHUB_KEY_FILE.exists():
+                GITHUB_KEY_FILE.unlink()
+        except Exception:
+            pass
+        return True
+    if _cred_write(key):
+        # Старый файл с токеном больше не нужен
+        try:
+            if GITHUB_KEY_FILE.exists():
+                GITHUB_KEY_FILE.unlink()
+        except Exception:
+            pass
+        return True
     try:
         APP_DIR.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(GITHUB_KEY_FILE, (key or "").strip())
+        atomic_write_text(GITHUB_KEY_FILE, key)
         return True
     except Exception as e:
         log_event(f"Не удалось сохранить ключ GitHub: {e}")
@@ -392,6 +493,48 @@ def github_check(token, repo):
     if not (info or {}).get("permissions", {}).get("push", True):
         raise GitHubError("у токена нет прав на запись в этот репозиторий")
     return login
+
+
+def github_get_file(token, repo, branch, path):
+    """Читает файл из репозитория. Нет файла — None."""
+    url = f"https://api.github.com/repos/{repo}/contents/{urllib.parse.quote(path)}"
+    try:
+        code, info = github_api(token, "GET", f"{url}?ref={urllib.parse.quote(branch)}")
+    except GitHubError as e:
+        if str(e).startswith("404"):
+            return None
+        raise
+    if not isinstance(info, dict) or not info.get("content"):
+        return None
+    try:
+        return base64.b64decode(info["content"])
+    except Exception:
+        return None
+
+
+def update_player_on_github(token, repo, branch, folder):
+    """Проверяет плеер в репозитории и обновляет его, если он устарел.
+
+    Возвращает (обновлён, текст для пользователя). Уроки не трогаются.
+    """
+    folder = (folder or "").strip("/")
+    prefix = f"{folder}/" if folder else ""
+    files = [("player.html", build_player_html("Lessons").encode("utf-8"), "Плеер: обновление"),
+             ("sw.js", PLAYER_SW.encode("utf-8"), "Плеер: офлайн-режим"),
+             ("manifest.webmanifest",
+              json.dumps(PLAYER_MANIFEST, ensure_ascii=False, indent=1).encode("utf-8"),
+              "Плеер: установка на телефон")]
+    changed = []
+    for name, content, message in files:
+        old = github_get_file(token, repo, branch, prefix + name)
+        if old == content:
+            continue
+        github_put_file(token, repo, branch, prefix + name, content, message)
+        changed.append(name)
+    if not changed:
+        return False, "Плеер уже актуален — обновлять нечего."
+    return True, "Плеер обновлён: " + ", ".join(changed) + ".\n\n" \
+                 "На телефоне откройте настройки плеера и нажмите «Check for updates»."
 
 
 def fetch_british_voices(api_key, model_id=None):
@@ -810,6 +953,7 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
+<meta name="ss-build" content="__BUILD__">
 <title>__TITLE__</title>
 <style>
   :root {
@@ -861,6 +1005,9 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   }
   /* Закладка фразы: подсвечивается только текст */
   .phrase.marked { color: var(--accent); }
+  /* Текст скрыт глазиком: вместо слов — большая полупрозрачная иконка */
+  .phrase.hidden-text { display: flex; align-items: center; justify-content: center; min-height: 1.35em; }
+  .phrase.hidden-text svg { width: 1.6em; height: 1.6em; opacity: .18; }
   .sub { font-size: calc(var(--size, 26px) * 0.55); line-height: 1.4; color: var(--muted); text-align: center; }
   .sub:empty { display: none; }
   .sub.ipa { color: var(--accent); font-size: calc(var(--size, 26px) * 0.5); }
@@ -880,6 +1027,10 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   .track.fav svg { width: 17px; height: 17px; }
   .track.fav[aria-pressed="true"] svg { fill: currentColor; }
   .track.fav:disabled { opacity: .35; cursor: default; }
+  /* Петля: зацикливает текущую фразу. Стоит справа в ряду Rus/IPA/Notes */
+  .track.loop { flex: 0 0 auto; width: 40px; max-width: 40px; display: grid; place-items: center; padding: 8px 6px; }
+  .track.loop svg { width: 17px; height: 17px; }
+  .track.loop[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 
   .controls { display: flex; align-items: center; justify-content: center; gap: 26px; padding: 34px 0 4px; }
   .ctrl {
@@ -893,6 +1044,17 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
 
   .settings { display: none; flex-direction: column; gap: 10px; padding-top: 6px; }
   .settings.open { display: flex; }
+  /* Шторка настроек: группы с подписями, как в приложении */
+  .set-group { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .set-group:last-of-type { border-bottom: 0; }
+  /* Настройки прокручиваются внутри шторки, если не влезают на экран */
+  #settings { overflow-y: auto; min-height: 0; padding-top: 0; }
+  .set-title { font-size: 11px; color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
+  .set-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .set-row .label { min-width: 62px; }
+  .set-row .spacer { flex: 1 1 auto; }
+  .set-hint { font-size: 11px; color: var(--muted); line-height: 1.4; }
+  .set-hint.warn { color: #e8a04c; }
   .row { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; }
   .chip {
     border: 1px solid var(--line); background: var(--card); color: var(--text);
@@ -910,13 +1072,32 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
 
   .status { flex: 0 0 auto; padding: 10px 0 2px; }
   .status-line {
+    position: relative;
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums;
     letter-spacing: 0.01em; margin-bottom: 6px;
   }
   .status-line span { white-space: nowrap; }
+  /* Точки повторов: по одной на каждый повтор, загораются по ходу.
+     Ряд стоит ровно по центру полосы, независимо от ширины подписей по краям */
+  .dots {
+    position: absolute; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+  }
+  .dots i {
+    width: 6px; height: 6px; border-radius: 50%;
+    background: var(--line); transition: background .15s ease;
+  }
+  .dots i.on { background: var(--muted); }
   .bar { height: 2px; border-radius: 1px; background: var(--line); overflow: hidden; }
   .bar-fill { width: 0; height: 100%; background: var(--accent); border-radius: 1px; }
+  /* Полоса — ещё и перемотка: тап переводит к нужной фразе */
+  .bar.hit { position: relative; height: 14px; background: none; overflow: visible; cursor: pointer; touch-action: none; }
+  .bar.hit::before {
+    content: ''; position: absolute; left: 0; right: 0; top: 6px; height: 2px;
+    border-radius: 1px; background: var(--line);
+  }
+  .bar.hit .bar-fill { position: absolute; left: 0; top: 6px; height: 2px; }
 
   /* Меню уроков */
   .sheet {
@@ -1021,6 +1202,13 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
     font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums;
     vertical-align: super; line-height: 0; margin-left: 1px;
   }
+  /* Бирюзовый «new» — в тон теме, но заметно отличается от счётчика */
+  .lesson-plays.is-new { color: #4ecdc4; font-weight: 700; letter-spacing: .02em; }
+  /* Длительность и число фраз: мелким серым справа от названия, перед корзиной */
+  .lesson-meta {
+    flex: 0 0 auto; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums;
+    white-space: nowrap; margin-left: 6px; opacity: .8;
+  }
   .lesson-del, .lesson-star, .lesson-back, .lesson-kill {
     flex: 0 0 auto; width: 36px; height: 36px; display: grid; place-items: center;
     border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer;
@@ -1102,9 +1290,16 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
 </main>
 
 <div class="tracks" id="tracks">
+  <button class="track loop" id="eye" aria-pressed="false" aria-label="Hide text" title="Hide text">
+    <svg class="ico-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>
+    <svg class="ico-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" hidden><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+  </button>
   <button class="track" data-track="ru" aria-pressed="false">Rus</button>
   <button class="track" data-track="ipa" aria-pressed="false">IPA</button>
   <button class="track" data-track="notes" aria-pressed="false">Notes</button>
+  <button class="track loop" id="loop" aria-pressed="false" aria-label="Loop this phrase" title="Loop this phrase">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+  </button>
 </div>
 
 <div class="controls">
@@ -1119,44 +1314,92 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   </button>
 </div>
 
-<div class="settings" id="settings">
-  <div class="row">
-    <button class="chip" id="auto" aria-pressed="true">Auto</button>
-    <span class="label">Speed</span>
-    <button class="chip" id="slower" aria-label="Slower">−</button>
-    <span class="speed" id="speed">100%</span>
-    <button class="chip" id="faster" aria-label="Faster">+</button>
-  </div>
+<div class="sheet" id="settings-sheet">
+  <div class="sheet-body">
+    <div class="grab" id="settings-grab"></div>
+    <div class="sheet-head">
+      <span class="sheet-title">Settings</span>
+    </div>
+    <div class="settings open" id="settings">
+      <div class="set-group">
+        <div class="set-title">Playback</div>
+        <div class="set-row">
+          <button class="chip" id="auto" aria-pressed="true">Auto</button>
+          <span class="set-hint">Next phrase after the last repeat</span>
+        </div>
+        <div class="set-row">
+          <span class="label">Speed</span>
+          <button class="chip" id="slower" aria-label="Slower">−</button>
+          <span class="speed" id="speed">100%</span>
+          <button class="chip" id="faster" aria-label="Faster">+</button>
+        </div>
+        <div class="set-row">
+          <span class="label">Repeats</span>
+          <button class="chip" id="rep-less" aria-label="Fewer repeats">−</button>
+          <span class="speed" id="repeats">3</span>
+          <button class="chip" id="rep-more" aria-label="More repeats">+</button>
+        </div>
+        <div class="set-row">
+          <span class="label">Pause</span>
+          <button class="chip" id="pause-less" aria-label="Shorter pause">−</button>
+          <span class="speed" id="pause">20%</span>
+          <button class="chip" id="pause-more" aria-label="Longer pause">+</button>
+        </div>
+        <div class="set-hint" id="clean-hint" hidden>Old lesson: repeats and pauses are already inside the audio. Rebuild it in the app to change them.</div>
+      </div>
 
-  <div class="row">
-    <span class="label">Text</span>
-    <button class="chip" id="smaller" aria-label="Smaller">A−</button>
-    <button class="chip" id="bigger" aria-label="Bigger">A+</button>
-  </div>
+      <div class="set-group">
+        <div class="set-title">Text</div>
+        <div class="set-row">
+          <span class="label">Size</span>
+          <button class="chip" id="smaller" aria-label="Smaller">A−</button>
+          <button class="chip" id="bigger" aria-label="Bigger">A+</button>
+        </div>
+        <div class="set-row">
+          <span class="label">Listened</span>
+          <button class="chip" id="listened-less" aria-label="Fewer phrases">−</button>
+          <span class="speed" id="listened">10</span>
+          <button class="chip" id="listened-more" aria-label="More phrases">+</button>
+        </div>
+        <div class="set-hint">A lesson counts as listened when this many phrases are played.</div>
+      </div>
 
-  <div class="row">
-    <button class="chip" id="marks-lesson" aria-label="Download bookmarks of this lesson">Lesson marks</button>
-    <button class="chip" id="marks-all" aria-label="Download bookmarks of all lessons">All marks</button>
-  </div>
+      <div class="set-group">
+        <div class="set-title">Bookmarks</div>
+        <div class="set-row">
+          <button class="chip" id="marks-lesson" aria-label="Download bookmarks of this lesson">Lesson marks</button>
+          <button class="chip" id="marks-all" aria-label="Download bookmarks of all lessons">All marks</button>
+        </div>
+      </div>
 
-  <div class="row">
-    <span class="label">GitHub</span>
-    <input class="gh-input" id="gh-token" type="password" placeholder="fine-grained token: this repo, Contents RW" autocomplete="off" spellcheck="false">
-    <button class="chip" id="gh-save">Save</button>
-    <button class="chip" id="gh-check">Check</button>
-  </div>
-  <div class="row">
-    <span class="label" id="gh-status">A token is needed to delete lessons and save marks</span>
+      <div class="set-group">
+        <div class="set-title">GitHub</div>
+        <div class="set-row">
+          <input class="gh-input" id="gh-token" type="password" placeholder="fine-grained token: this repo, Contents RW" autocomplete="off" spellcheck="false">
+          <button class="chip" id="gh-save">Save</button>
+          <button class="chip" id="gh-check">Check</button>
+        </div>
+        <div class="set-hint" id="gh-status">A token is needed to delete lessons and save marks</div>
+      </div>
+
+      <div class="set-group">
+        <div class="set-title">App</div>
+        <div class="set-row">
+          <button class="chip" id="app-update" aria-label="Check for a new player version">Check for updates</button>
+        </div>
+        <div class="set-hint" id="app-status">Player version: <span id="app-ver">—</span></div>
+      </div>
+    </div>
   </div>
 </div>
 
 <div class="status">
   <div class="status-line">
     <span id="st-phrase" aria-live="polite">1 / 1</span>
+    <span class="dots" id="st-dots" aria-hidden="true"></span>
     <span id="st-time">0:00 / 0:00</span>
-    <span id="st-left">−0:00</span>
   </div>
-  <div class="bar"><div class="bar-fill" id="bar-fill"></div></div>
+  <div class="bar hit" id="bar" role="slider" aria-label="Lesson progress: tap to jump to a phrase" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="bar-fill" id="bar-fill"></div></div>
 </div>
 
 <audio id="audio" preload="auto"></audio>
@@ -1223,9 +1466,12 @@ const autoBtn = document.getElementById('auto');
 const speedEl = document.getElementById('speed');
 const stPhrase = document.getElementById('st-phrase');
 const stTime = document.getElementById('st-time');
-const stLeft = document.getElementById('st-left');
+const stDots = document.getElementById('st-dots');
 const barFill = document.getElementById('bar-fill');
+const barEl = document.getElementById('bar');
 const titleBtn = document.getElementById('title');
+const eyeBtn = document.getElementById('eye');
+const loopBtn = document.getElementById('loop');
 const sheet = document.getElementById('sheet');
 const lessonsEl = document.getElementById('lessons');
 const fileInput = document.getElementById('file');
@@ -1246,8 +1492,16 @@ const state = {
   auto: true,
   size: 1,
   speed: 1,
+  repeats: 3,      // сколько раз звучит каждая фраза
+  pause: 20,       // пауза после фразы, % от её длины
+  listened: 10,    // сколько фраз нужно прослушать, чтобы урок считался пройденным
+  hidden: false,   // текст фразы скрыт (глазик в шапке)
+  loop: false,     // зациклить текущую фразу
   playing: false,
   settings: false,
+  rep: 0,          // текущий повтор фразы (с 0)
+  phase: 'speech', // 'speech' — звучит фраза, 'pause' — идёт пауза
+  pauseUntil: 0,   // время, когда закончится пауза
 };
 
 // Закладки фраз: marks[i] === true. Хранятся в памяти телефона и в файле
@@ -1333,6 +1587,11 @@ function load() {
     if (typeof saved.auto === 'boolean') state.auto = saved.auto;
     if (Number.isInteger(saved.size) && saved.size >= 0 && saved.size < SIZES.length) state.size = saved.size;
     if (typeof saved.speed === 'number' && SPEEDS.includes(saved.speed)) state.speed = saved.speed;
+    if (Number.isInteger(saved.repeats) && saved.repeats >= 1 && saved.repeats <= 10) state.repeats = saved.repeats;
+    if (Number.isInteger(saved.pause) && saved.pause >= 0 && saved.pause <= 300) state.pause = saved.pause;
+    if (Number.isInteger(saved.listened) && saved.listened >= 1 && saved.listened <= 200) state.listened = saved.listened;
+    if (typeof saved.hidden === 'boolean') state.hidden = saved.hidden;
+    if (typeof saved.loop === 'boolean') state.loop = saved.loop;
   } catch (e) {}
 }
 
@@ -1340,6 +1599,8 @@ function save() {
   try {
     localStorage.setItem('ss-player:settings', JSON.stringify({
       tracks: state.tracks, auto: state.auto, size: state.size, speed: state.speed,
+      repeats: state.repeats, pause: state.pause, listened: state.listened,
+      hidden: state.hidden, loop: state.loop,
     }));
   } catch (e) {}
 }
@@ -1359,26 +1620,122 @@ function total() {
   return DATA.duration || 0;
 }
 
+// Реальная длина урока: повторы, паузы и скорость воспроизведения.
+// Скорость ускоряет только речь; пауза — реальное время и от скорости не зависит.
+// Для уроков формата 1 повторы и паузы уже вклеены в звук — считаем как есть.
+function lessonPlan() {
+  const speed = state.speed || 1;
+  const reps = isClean() ? state.repeats : 1;
+  const pause = isClean() ? state.pause : 0;
+  let speech = 0, pauses = 0;
+  DATA.phrases.forEach(p => {
+    const d = Math.max(0, (p.t1 || 0) - (p.t0 || 0));
+    speech += d * reps;
+    pauses += d * pause / 100 * reps;
+  });
+  return { speech, pauses, total: speech / speed + pauses };
+}
+
+// Сколько секунд урока прошло до текущей фразы (с учётом повторов и пауз)
+function elapsedBefore(i) {
+  const speed = state.speed || 1;
+  const reps = isClean() ? state.repeats : 1;
+  const pause = isClean() ? state.pause : 0;
+  let speech = 0, pauses = 0;
+  for (let k = 0; k < i && k < DATA.phrases.length; k++) {
+    const p = DATA.phrases[k];
+    const d = Math.max(0, (p.t1 || 0) - (p.t0 || 0));
+    speech += d * reps;
+    pauses += d * pause / 100 * reps;
+  }
+  return speech / speed + pauses;
+}
+
 function updateStatus() {
   const p = phrase();
-  const all = total();
-  // Пока не играем — показываем начало текущей фразы, чтобы индикатор не прыгал
-  const pos = state.playing ? audio.currentTime : p.t0;
+  const plan = lessonPlan();
+  const all = plan.total;
+  const speed = state.speed || 1;
+  const d = Math.max(0, (p.t1 || 0) - (p.t0 || 0));
+  const pauseLen = d * (isClean() ? state.pause : 0) / 100;
+  // Позиция внутри текущей фразы: звук или пауза
+  let pos = elapsedBefore(state.i);
+  if (state.playing) {
+    if (state.phase === 'pause') {
+      const left = Math.max(0, (state.pauseUntil - performance.now()) / 1000);
+      pos += d * state.rep / speed + pauseLen * state.rep + (pauseLen - left);
+    } else {
+      const inPhrase = Math.max(0, audio.currentTime - (p.t0 || 0));
+      pos += (d * state.rep + inPhrase) / speed + pauseLen * state.rep;
+    }
+  }
+  pos = Math.min(pos, all);
   stPhrase.textContent = DATA.phrases.length ? (state.i + 1) + ' / ' + DATA.phrases.length : '—';
   stTime.textContent = fmt(pos) + ' / ' + fmt(all);
-  stLeft.textContent = '−' + fmt(all - pos);
-  barFill.style.width = (all > 0 ? Math.min(100, Math.max(0, pos / all * 100)) : 0) + '%';
+  const pct = all > 0 ? Math.min(100, Math.max(0, pos / all * 100)) : 0;
+  barTarget = pct;
+  barEl.setAttribute('aria-valuenow', String(Math.round(pct)));
+  renderDots();
+}
+
+// Полоса догоняет реальную позицию плавно: каждый кадр подтягиваем её
+// к цели, а не перескакиваем. При перемотке тапом — сразу к цели.
+let barTarget = 0;
+let barShown = 0;
+function barTick() {
+  const diff = barTarget - barShown;
+  if (Math.abs(diff) < 0.05) {
+    barShown = barTarget;
+  } else {
+    barShown += diff * 0.18;
+  }
+  barFill.style.width = barShown.toFixed(2) + '%';
+  requestAnimationFrame(barTick);
+}
+requestAnimationFrame(barTick);
+
+// Точки повторов: столько, сколько повторов; пройденные — светлее.
+// При одном повторе точки не нужны — они ничего не показывают.
+let dotsCount = -1;
+function renderDots() {
+  const n = isClean() ? state.repeats : 1;
+  if (n < 2) {
+    if (dotsCount !== 0) { dotsCount = 0; stDots.innerHTML = ''; }
+    return;
+  }
+  if (n !== dotsCount) {
+    dotsCount = n;
+    stDots.innerHTML = '';
+    for (let k = 0; k < n; k++) stDots.appendChild(document.createElement('i'));
+  }
+  const done = state.playing ? state.rep : -1;
+  Array.from(stDots.children).forEach((el, k) => el.classList.toggle('on', k <= done));
 }
 
 function render() {
   const p = phrase();
-  phraseEl.textContent = p.en || '';
+  // Текст скрыт глазиком: вместо слов — большая полупрозрачная иконка
+  if (state.hidden) {
+    phraseEl.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+  } else {
+    phraseEl.textContent = p.en || '';
+  }
+  phraseEl.classList.toggle('hidden-text', state.hidden);
   phraseEl.classList.toggle('marked', isMarked(state.i));
   phraseEl.setAttribute('aria-pressed', isMarked(state.i) ? 'true' : 'false');
   TRACKS.forEach(k => {
     const el = subEls[k];
-    el.textContent = state.tracks[k] ? (p[k] || '') : '';
+    el.textContent = state.hidden ? '' : (state.tracks[k] ? (p[k] || '') : '');
   });
+  // Глазик: открытый — текст виден, зачёркнутый — скрыт
+  eyeBtn.setAttribute('aria-pressed', state.hidden ? 'false' : 'true');
+  eyeBtn.setAttribute('aria-label', state.hidden ? 'Show text' : 'Hide text');
+  eyeBtn.title = state.hidden ? 'Show text' : 'Hide text';
+  eyeBtn.querySelector('.ico-eye').hidden = state.hidden;
+  eyeBtn.querySelector('.ico-eye-off').hidden = !state.hidden;
+  // Петля: зацикливает текущую фразу
+  loopBtn.setAttribute('aria-pressed', state.loop ? 'true' : 'false');
+  loopBtn.title = state.loop ? 'Loop is on: tap to turn off' : 'Loop this phrase';
   document.documentElement.style.setProperty('--size', SIZES[state.size] + 'px');
   speedEl.textContent = Math.round(state.speed * 100) + '%';
   autoBtn.setAttribute('aria-pressed', state.auto ? 'true' : 'false');
@@ -1392,8 +1749,19 @@ function render() {
   document.getElementById('faster').disabled = state.speed >= SPEEDS[SPEEDS.length - 1];
   document.getElementById('smaller').disabled = state.size <= 0;
   document.getElementById('bigger').disabled = state.size >= SIZES.length - 1;
-  document.getElementById('settings').classList.toggle('open', state.settings);
-  document.getElementById('gear').setAttribute('aria-expanded', state.settings ? 'true' : 'false');
+  // Повторы и пауза действуют только на уроки формата 2 (чистый звук)
+  const clean = isClean();
+  document.getElementById('repeats').textContent = String(state.repeats);
+  document.getElementById('pause').textContent = state.pause + '%';
+  document.getElementById('rep-less').disabled = !clean || state.repeats <= 1;
+  document.getElementById('rep-more').disabled = !clean || state.repeats >= 10;
+  document.getElementById('pause-less').disabled = !clean || state.pause <= 0;
+  document.getElementById('pause-more').disabled = !clean || state.pause >= 300;
+  // Старый урок (формат 1): повторы и паузы уже вклеены в звук
+  document.getElementById('clean-hint').hidden = clean;
+  document.getElementById('listened').textContent = String(state.listened);
+  document.getElementById('listened-less').disabled = state.listened <= 1;
+  document.getElementById('listened-more').disabled = state.listened >= 200;
   document.getElementById('marks-lesson').disabled = !DATA.key || !markCount();
   document.getElementById('marks-all').disabled = !anyMarks();
   audio.playbackRate = state.speed;
@@ -1409,20 +1777,51 @@ function setPlaying(on) {
   document.getElementById('play').setAttribute('aria-label', on ? 'Pause' : 'Play');
 }
 
-function playCurrent() {
+// Урок формата 2: звук «чистый», повторы и паузы добавляет плеер.
+// Старые уроки (формат 1) уже содержат повторы в звуке — играем как раньше.
+function isClean() { return Number(DATA.version) >= 2; }
+
+// Играем фразу с начала. Повтор — это тот же запуск, но без сброса счётчика.
+function playPhrase() {
   const p = phrase();
   if (!p || p.t1 <= p.t0) return;
+  state.phase = 'speech';
   try { audio.currentTime = p.t0; } catch (e) {}
   audio.playbackRate = state.speed;
   audio.play().then(() => {
     setPlaying(true);
-    countPlay(DATA.key);
+    markHeard(state.i);
   })
     .catch(() => { setPlaying(false); });
 }
 
+function playCurrent() {
+  state.rep = 0;
+  playPhrase();
+}
+
+// Пауза после фразы. Звук НЕ ставим на паузу: при заблокированном экране
+// браузер замораживает страницу, и урок замирал бы. Вместо этого перематываем
+// на тихий участок в конце урока и держим воспроизведение живым.
+function startPause() {
+  const p = phrase();
+  const ms = Math.max(0, (p.t1 - p.t0) * 1000 * state.pause / 100);
+  state.phase = 'pause';
+  state.pauseUntil = performance.now() + ms;
+  try { audio.currentTime = silenceAt(); } catch (e) {}
+  audio.play().catch(() => {});
+}
+
+// Тихий участок в конце урока: там звук почти нулевой, но воспроизведение идёт
+function silenceAt() {
+  const d = audio.duration;
+  if (isFinite(d) && d > 0.5) return Math.max(0, d - 0.35);
+  return 0;
+}
+
 function stop() {
   audio.pause();
+  state.phase = 'speech';
   setPlaying(false);
 }
 
@@ -1442,14 +1841,20 @@ function go(delta) {
   const wasPlaying = state.playing;
   stop();
   state.i = Math.min(DATA.phrases.length - 1, Math.max(0, state.i + delta));
+  state.rep = 0;
   savePos();
+  updateMediaPosition();
   render();
+  // Перемотка — сразу к цели, без «догоняния»
+  barShown = barTarget;
+  barFill.style.width = barShown.toFixed(2) + '%';
   if (wasPlaying) playCurrent();
 }
 
 function toStart() {
   stop();
   state.i = 0;
+  state.rep = 0;
   savePos();
   try { audio.currentTime = phrase().t0 || 0; } catch (e) {}
   render();
@@ -1507,6 +1912,7 @@ function slidePhrase(dir, startOffset) {
   phraseBlock.style.transform = 'translateX(' + (dir > 0 ? w : -w) + 'px)';
 
   state.i = target;
+  state.rep = 0;
   savePos();
   render();
 
@@ -1701,6 +2107,8 @@ function lessonFromZip(files) {
   const meta = files['lesson.json'];
   if (!meta) throw new Error('no lesson.json in the file');
   const data = JSON.parse(new TextDecoder().decode(meta));
+  // version 2 — «чистый» звук: повторы и паузы добавляет плеер; 1 — уже склеены в звуке
+  data.version = Number(data.version) || 1;
   const audioName = data.audio || 'audio.mp3';
   const sound = files[audioName];
   if (!sound) throw new Error('no audio in the file');
@@ -1808,6 +2216,12 @@ function savePlays() {
 
 function playCount(key) { return Number(plays[key]) || 0; }
 
+// Урок считается прослушанным, когда сыграно не меньше state.listened разных
+// фраз. Счётчик растёт один раз за сессию — как и раньше.
+let heardPhrases = new Set();
+
+function resetHeard() { heardPhrases = new Set(); }
+
 function countPlay(key) {
   if (!key || playedThisSession[key]) return;
   playedThisSession[key] = true;
@@ -1815,6 +2229,13 @@ function countPlay(key) {
   playsPending[key] = (Number(playsPending[key]) || 0) + 1;
   savePlays();
   refreshLessons();
+}
+
+// Отмечает фразу как прослушанную и засчитывает урок при достижении порога
+function markHeard(i) {
+  if (!DATA.key) return;
+  heardPhrases.add(i);
+  if (heardPhrases.size >= Math.max(1, state.listened)) countPlay(DATA.key);
 }
 
 // Подсказка под кнопками: показывается и плавно гаснет через 5 секунд
@@ -1997,13 +2418,37 @@ sheetDrag(document.getElementById('marks-sheet'),
   document.querySelector('#marks-sheet .sheet-body'),
   document.getElementById('marks-grab'), closeMarks);
 
+// --- Шторка настроек: выезжает снизу, свайпом вниз убирается ---
+const settingsSheet = document.getElementById('settings-sheet');
+
+function openSettings() {
+  state.settings = true;
+  document.getElementById('gear').setAttribute('aria-expanded', 'true');
+  settingsSheet.classList.add('open');
+  requestAnimationFrame(() => settingsSheet.classList.add('shown'));
+}
+
+function closeSettings() {
+  state.settings = false;
+  document.getElementById('gear').setAttribute('aria-expanded', 'false');
+  settingsSheet.classList.remove('shown');
+  setTimeout(() => {
+    if (!settingsSheet.classList.contains('shown')) settingsSheet.classList.remove('open');
+  }, 260);
+}
+
+sheetDrag(settingsSheet, document.querySelector('#settings-sheet .sheet-body'),
+  document.getElementById('settings-grab'), closeSettings);
+settingsSheet.addEventListener('click', e => { if (e.target === settingsSheet) closeSettings(); });
+
 // Свайп снизу вверх по нижней части экрана открывает меню уроков
 let pullStart = null;
 document.addEventListener('touchstart', e => {
   if (e.touches.length !== 1) { pullStart = null; return; }
   const y = e.touches[0].clientY;
   const nearBottom = y > window.innerHeight * 0.85;
-  const anyOpen = sheet.classList.contains('shown') || marksSheet.classList.contains('shown');
+  const anyOpen = sheet.classList.contains('shown') || marksSheet.classList.contains('shown')
+    || settingsSheet.classList.contains('shown');
   pullStart = (nearBottom && !anyOpen) ? y : null;
 }, { passive: true });
 document.addEventListener('touchmove', e => {
@@ -2204,6 +2649,21 @@ function downloadMarks() {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
+// Длительность и число фраз урока для списка: «2:14 · 12»
+function lessonMeta(item) {
+  const data = (item && item.data) || {};
+  const n = Array.isArray(data.phrases) ? data.phrases.length : 0;
+  let d = Number(data.duration) || 0;
+  if (!d && n) {
+    const last = data.phrases[n - 1];
+    d = Number(last && last.t1) || 0;
+  }
+  const parts = [];
+  if (d > 0) parts.push(fmt(d));
+  if (n) parts.push(String(n));
+  return parts.join(' · ');
+}
+
 function refreshLessons() {
   const titleEl = document.getElementById('sheet-title');
   const favBtn = document.getElementById('fav-filter');
@@ -2314,9 +2774,14 @@ function refreshLessons() {
       // Счётчик прослушиваний — степенью сразу после названия: Money² или Moneyⁿᵉʷ
       const n = playCount(item.key);
       const cnt = document.createElement('span');
-      cnt.className = 'lesson-plays';
+      cnt.className = 'lesson-plays' + (n > 0 ? '' : ' is-new');
       cnt.textContent = n > 0 ? String(n) : 'new';
       name.appendChild(cnt);
+      // Длительность и число фраз — мелким серым перед корзиной
+      const meta = document.createElement('span');
+      meta.className = 'lesson-meta';
+      meta.textContent = lessonMeta(item);
+      row.appendChild(meta);
       row.appendChild(del);
     }
     lessonsEl.appendChild(row);
@@ -2340,14 +2805,21 @@ async function openLesson(key) {
   audioUrl = URL.createObjectURL(item.blob);
   audio.src = audioUrl;
   loadMarks();
+  resetHeard();
   state.i = loadPos(key);   // возвращаемся на фразу, где остановились
+  state.rep = 0;
+  state.phase = 'speech';
   try { localStorage.setItem(LAST_KEY, key); } catch (e) {}
   titleBtn.textContent = DATA.title || key;
   document.title = DATA.title || key;
   try { audio.currentTime = phrase().t0 || 0; } catch (e) {}
   if ('mediaSession' in navigator) {
-    navigator.mediaSession.metadata = new MediaMetadata({ title: DATA.title, artist: 'Shadowing Studio' });
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: DATA.title, artist: 'Shadowing Studio', album: 'Shadowing Studio',
+      artwork: ARTWORK,
+    });
   }
+  updateMediaPosition();
   render();
 }
 
@@ -2358,6 +2830,8 @@ function clearCurrent() {
   audio.removeAttribute('src');
   DATA = { title: '', key: '', duration: 0, phrases: [] };
   marks = [];
+  state.rep = 0;
+  state.phase = 'speech';
   titleBtn.textContent = 'Lessons';
   document.title = 'Lessons';
   render();
@@ -2561,7 +3035,9 @@ async function syncFromManifest(manual) {
     }
     // По 3 урока одновременно: быстрее, но телефон не захлёбывается
     const LANES = 3;
-    let next = 0;
+    let next = 0, finished = 0;
+    const total = todo.length;
+    if (total) note('Downloading lessons: 0 of ' + total);
     const lane = async () => {
       while (next < todo.length) {
         const { item, key, have } = todo[next++];
@@ -2573,12 +3049,17 @@ async function syncFromManifest(manual) {
           const fav = have && typeof have.favorite === 'boolean' ? have.favorite : !!data.favorite;
           const trashed = have ? !!have.trashed : false;
           const addedAt = have && have.added ? have.added : Date.now();
+          // Закладки, поставленные на телефоне, могли ещё не уйти в файл
+          if (have && have.data && Array.isArray(have.data.marks)) data.marks = have.data.marks;
           await dbPut({ key, title: data.title || key, data, blob, stamp: item.stamp || '',
                         file: item.file, favorite: fav, trashed, added: addedAt });
           if (have) updated += 1; else addedCount += 1;
         } catch (e) {
           failed += 1;
         }
+        finished += 1;
+        // Прогресс: «12 из 40» — видно, что синхронизация идёт, а не зависла
+        if (total > 1) note('Downloading lessons: ' + finished + ' of ' + total);
       }
     };
     await Promise.all(Array.from({ length: Math.min(LANES, todo.length) }, lane));
@@ -2887,23 +3368,86 @@ async function ghDeleteLesson(item) {
 }
 
 // --- События ---
+// Фраза закончилась: пауза после каждого повтора, затем следующий повтор
+// или следующая фраза. Схема: (фраза → пауза) × повторы → следующая фраза.
+function onPhraseEnd() {
+  if (isClean() && state.pause > 0) { startPause(); return; }
+  afterPause();
+}
+
+// Пауза закончилась (или её нет): повторяем фразу или идём дальше.
+function afterPause() {
+  if (isClean() && state.rep + 1 < state.repeats) {
+    state.rep += 1;
+    playPhrase();
+    return;
+  }
+  // Петля: фраза повторяется бесконечно, пока её не выключат
+  if (state.loop) {
+    state.rep = 0;
+    playPhrase();
+    return;
+  }
+  if (state.auto && state.i < DATA.phrases.length - 1) {
+    state.i += 1;
+    state.rep = 0;
+    savePos();
+    updateMediaPosition();
+    render();
+    playCurrent();
+  } else {
+    stop();
+  }
+}
+
 audio.addEventListener('timeupdate', () => {
   updateStatus();
-  if (!state.playing) return;
+  if (!state.playing || state.phase !== 'speech') return;
   const p = phrase();
-  if (audio.currentTime >= p.t1 - 0.02) {
-    if (state.auto && state.i < DATA.phrases.length - 1) {
-      state.i += 1;
-      savePos();
-      render();
-      playCurrent();
-    } else {
-      stop();
+  // Запас 0.02 с — чтобы не проскочить конец фразы между событиями timeupdate
+  if (audio.currentTime >= p.t1 - 0.02) onPhraseEnd();
+});
+
+// Во время паузы звук играет тихий участок в конце урока. Если он закончился
+// раньше паузы — возвращаемся в его начало, чтобы воспроизведение не встало.
+audio.addEventListener('ended', () => {
+  if (state.playing && state.phase === 'pause') {
+    try { audio.currentTime = silenceAt(); } catch (e) {}
+    audio.play().catch(() => {});
+    return;
+  }
+  setPlaying(false);
+  updateStatus();
+});
+
+// Пауза между фразами: ждём её окончания и продолжаем со следующей фразы.
+// setTimeout, а не requestAnimationFrame: при заблокированном экране кадры
+// не рисуются, и на rAF урок замирал бы на паузе.
+function pauseTick() {
+  if (state.playing && state.phase === 'pause') {
+    updateStatus();
+    if (performance.now() >= state.pauseUntil) {
+      state.phase = 'speech';
+      afterPause();
     }
   }
-});
+  setTimeout(pauseTick, 50);
+}
+setTimeout(pauseTick, 50);
+
+// Полоса и время двигаются плавно, но не чаще ~16 раз в секунду:
+// каждый кадр перерисовывать незачем, а на телефоне это экономит батарею.
+let lastDraw = 0;
+function smoothTick(ts) {
+  if (state.playing && state.phase === 'speech' && ts - lastDraw > 60) {
+    lastDraw = ts;
+    updateStatus();
+  }
+  requestAnimationFrame(smoothTick);
+}
+requestAnimationFrame(smoothTick);
+
 audio.addEventListener('loadedmetadata', updateStatus);
-audio.addEventListener('ended', () => { setPlaying(false); updateStatus(); });
 
 document.getElementById('play').addEventListener('click', () => {
   if (state.playing) stop(); else playCurrent();
@@ -2925,17 +3469,71 @@ document.getElementById('smaller').addEventListener('click', () => {
 document.getElementById('bigger').addEventListener('click', () => {
   if (state.size < SIZES.length - 1) { state.size += 1; render(); }
 });
+// Повторы: 1 — режим прослушивания (фразы подряд, без повторов)
+document.getElementById('rep-less').addEventListener('click', () => {
+  if (state.repeats > 1) { state.repeats -= 1; render(); }
+});
+document.getElementById('rep-more').addEventListener('click', () => {
+  if (state.repeats < 10) { state.repeats += 1; render(); }
+});
+// Пауза после фразы, % от её длины; 0 — без паузы
+document.getElementById('pause-less').addEventListener('click', () => {
+  if (state.pause > 0) { state.pause = Math.max(0, state.pause - 10); render(); }
+});
+document.getElementById('pause-more').addEventListener('click', () => {
+  if (state.pause < 300) { state.pause = Math.min(300, state.pause + 10); render(); }
+});
 document.querySelectorAll('.track').forEach(b => {
   b.addEventListener('click', () => {
     const k = b.dataset.track;
-    if (!k) return;  // звёздочка избранного обрабатывается отдельно
+    if (!k) return;  // петля и звёздочка избранного обрабатываются отдельно
     state.tracks[k] = !state.tracks[k];
     render();
   });
 });
-document.getElementById('gear').addEventListener('click', () => {
-  state.settings = !state.settings;
+// Глазик: скрыть или показать текст фразы
+eyeBtn.addEventListener('click', () => {
+  state.hidden = !state.hidden;
   render();
+});
+// Петля: зациклить текущую фразу
+loopBtn.addEventListener('click', () => {
+  state.loop = !state.loop;
+  render();
+});
+// Порог прослушивания: сколько фраз нужно сыграть
+document.getElementById('listened-less').addEventListener('click', () => {
+  if (state.listened > 1) { state.listened -= 1; render(); }
+});
+document.getElementById('listened-more').addEventListener('click', () => {
+  if (state.listened < 200) { state.listened += 1; render(); }
+});
+// Шестерёнка открывает шторку настроек
+document.getElementById('gear').addEventListener('click', () => openSettings());
+
+// Тап по полосе: перейти к фразе, которая идёт в этом месте урока
+function seekToFraction(frac) {
+  if (!DATA.phrases.length) return;
+  const all = lessonPlan().total;
+  if (!(all > 0)) return;
+  const target = Math.min(all, Math.max(0, frac * all));
+  let idx = 0;
+  for (let k = 0; k < DATA.phrases.length; k++) {
+    if (elapsedBefore(k) <= target) idx = k; else break;
+  }
+  const wasPlaying = state.playing;
+  stop();
+  state.i = idx;
+  state.rep = 0;
+  savePos();
+  updateMediaPosition();
+  render();
+  if (wasPlaying) playCurrent();
+}
+barEl.addEventListener('click', e => {
+  const r = barEl.getBoundingClientRect();
+  if (!r.width) return;
+  seekToFraction((e.clientX - r.left) / r.width);
 });
 
 // Двойной тап по английскому тексту — закладка фразы.
@@ -3018,6 +3616,52 @@ document.getElementById('gh-save').addEventListener('click', () => {
 });
 document.getElementById('gh-check').addEventListener('click', ghCheck);
 
+// Версия плеера: отпечаток сборки из <meta name="ss-build">.
+// Сравниваем со свежим player.html с сервера — так видно, что вышла новая сборка.
+const BUILD = (document.querySelector('meta[name="ss-build"]') || {}).content || '';
+const APP_VER = document.getElementById('app-ver');
+const APP_STATUS = document.getElementById('app-status');
+const APP_BTN = document.getElementById('app-update');
+if (APP_VER) APP_VER.textContent = BUILD || 'dev';
+
+function appStatus(text) {
+  if (APP_STATUS) APP_STATUS.textContent = text;
+}
+
+async function appCheck() {
+  if (!BUILD) { appStatus('This copy is not from GitHub Pages — nothing to compare'); return; }
+  appStatus('Checking…');
+  APP_BTN.disabled = true;
+  try {
+    const res = await fetch('player.html?check=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const text = await res.text();
+    const m = text.match(/<meta name="ss-build" content="([^"]+)"/);
+    const remote = m ? m[1] : '';
+    if (!remote) { appStatus('Could not read the version on the server'); return; }
+    if (remote === BUILD) { appStatus('Up to date: ' + BUILD); return; }
+    appStatus('New version ' + remote + ' — updating…');
+    // Сносим кэш Service Worker и перезагружаем страницу с обходом кэша
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map(k => caches.delete(k)));
+    }
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map(r => r.update().catch(() => {})));
+    }
+    const url = new URL(location.href);
+    url.searchParams.set('v', remote);
+    location.replace(url.toString());
+  } catch (e) {
+    appStatus('Update failed: ' + (e.message || e));
+  } finally {
+    APP_BTN.disabled = false;
+  }
+}
+
+APP_BTN.addEventListener('click', appCheck);
+
 fileInput.addEventListener('change', () => {
   const files = Array.from(fileInput.files || []);
   fileInput.value = '';
@@ -3038,12 +3682,48 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && state.playing) keepAwake();
 });
 
-// Кнопки на заблокированном экране
+// Кнопки на заблокированном экране: перемотка — по фразам, а не по секундам
 if ('mediaSession' in navigator) {
   navigator.mediaSession.setActionHandler('play', () => playCurrent());
   navigator.mediaSession.setActionHandler('pause', () => stop());
   navigator.mediaSession.setActionHandler('previoustrack', () => go(-1));
   navigator.mediaSession.setActionHandler('nexttrack', () => go(1));
+  try {
+    navigator.mediaSession.setActionHandler('seekbackward', () => go(-1));
+    navigator.mediaSession.setActionHandler('seekforward', () => go(1));
+  } catch (e) {}
+}
+
+// Обложка на экране блокировки: логотип SS, нарисованный на месте
+const ARTWORK = (() => {
+  try {
+    const c = document.createElement('canvas');
+    c.width = c.height = 512;
+    const g = c.getContext('2d');
+    g.fillStyle = '#171512'; g.fillRect(0, 0, 512, 512);
+    g.fillStyle = '#f08a3c';
+    g.beginPath();
+    if (g.roundRect) g.roundRect(96, 96, 320, 320, 72); else g.rect(96, 96, 320, 320);
+    g.fill();
+    g.fillStyle = '#1a120a';
+    g.font = 'bold 150px "Segoe UI", system-ui, sans-serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('SS', 256, 262);
+    return [{ src: c.toDataURL('image/png'), sizes: '512x512', type: 'image/png' }];
+  } catch (e) { return []; }
+})();
+
+// Позиция урока на экране блокировки: фраза и доля пройденного
+function updateMediaPosition() {
+  if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
+  const all = lessonPlan().total;
+  if (!(all > 0)) return;
+  const pos = Math.min(all, elapsedBefore(state.i));
+  try {
+    navigator.mediaSession.setPositionState({
+      duration: all, position: Math.max(0, pos), playbackRate: 1,
+    });
+  } catch (e) {}
 }
 
 // Старт: настройки, список уроков, последний открытый урок
@@ -3092,7 +3772,12 @@ window.addEventListener('pagehide', () => {
 
 
 def lesson_data(title, timeline):
-    """Данные урока для плеера: название, длительность и фразы с таймингами."""
+    """Данные урока для плеера: название, длительность и фразы с таймингами.
+
+    В уроке (формат 2) звук «чистый»: каждая фраза записана один раз, без
+    повторов и пауз. Повторы и паузу между ними плеер добавляет сам — из своих
+    настроек. Поэтому границы фраз берутся из первого повтора каждой фразы.
+    """
     texts = timeline.get("texts") or []
     ru = timeline.get("translation") or {}
     notes = timeline.get("notes") or {}
@@ -3128,10 +3813,114 @@ def lesson_data(title, timeline):
     return data
 
 
+def lesson_audio(timeline):
+    """Границы фраз в «чистом» звуке: [(t0, t1), ...] по порядку фраз.
+
+    В таймингах каждая фраза записана столько раз, сколько было повторов.
+    Для урока берём первый повтор каждой фразы и пересчитываем время так,
+    будто повторов и пауз нет: фразы идут встык, в том же порядке.
+    """
+    texts = timeline.get("texts") or []
+    first = {}
+    for e in timeline.get("entries", []):
+        try:
+            i = int(e["i"])
+            t0, t1 = float(e["t0"]), float(e["t1"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if i not in first:
+            first[i] = (t0, t1)
+    spans, at = [], 0.0
+    for i in range(len(texts)):
+        t0, t1 = first.get(i, (0.0, 0.0))
+        d = max(0.0, t1 - t0)
+        spans.append((round(at, 3), round(at + d, 3)))
+        at += d
+    return spans
+
+
+def _silence_edges(wav, noise_db=-45, min_d=0.03):
+    """Находит тишину в начале и в конце файла: (начало, конец) в секундах.
+
+    Возвращает границы «звучащей» части. Если тишины нет — 0 и полная длина.
+    """
+    total = core.duration(wav)
+    r = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-nostats", "-i", str(wav), "-af",
+         f"silencedetect=noise={noise_db}dB:d={min_d}", "-f", "null", "-"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    log = r.stderr or ""
+    start, end = 0.0, total
+    # Тишина в начале: silence_start: 0 … silence_end: X
+    m = re.search(r"silence_start:\s*([0-9.]+).*?silence_end:\s*([0-9.]+)", log, re.S)
+    if m and float(m.group(1)) <= 0.01:
+        start = float(m.group(2))
+    # Тишина в конце: последний silence_start без silence_end
+    starts = re.findall(r"silence_start:\s*([0-9.]+)", log)
+    ends = re.findall(r"silence_end:\s*([0-9.]+)", log)
+    if len(starts) > len(ends):
+        end = float(starts[-1])
+    return max(0.0, start), min(total, end)
+
+
+def build_clean_audio(mp3, timeline, target):
+    """Собирает «чистый» mp3: каждая фраза один раз, без пауз между ними.
+
+    Вырезает из готового mp3 первый повтор каждой фразы и склеивает их встык.
+    Края подрезаются по тишине, на краях — микрофейды 8 мс.
+
+    Возвращает границы фраз в готовом звуке [(t0, t1), ...] — по фактическим
+    длительностям частей, чтобы lesson.json совпадал со звуком до миллисекунды.
+    """
+    mp3 = Path(mp3)
+    target = Path(target)
+    spans = lesson_audio(timeline)
+    if not spans:
+        raise ValueError("в таймингах нет фраз")
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        parts, bounds, at = [], [], 0.0
+        for n, (t0, t1) in enumerate(spans, 1):
+            if t1 <= t0:
+                continue
+            raw = tmp / f"r{n:03d}.wav"
+            # Запас по 0.15 с с каждой стороны, чтобы тишина на краях была видна
+            pad = 0.15
+            start = max(0.0, t0 - pad)
+            dur = (t1 - t0) + pad * 2
+            core.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}",
+                      "-i", str(mp3), "-ac", "1", "-ar", "44100", str(raw)])
+            a, b = _silence_edges(raw)
+            # Не даём подрезке съесть больше 0.2 с с каждой стороны
+            a = min(a, 0.2)
+            b = max(b, core.duration(raw) - 0.2)
+            part = tmp / f"p{n:03d}.wav"
+            # Микрофейды 8 мс на краях: убирают щелчки, если граница попала в звук
+            core.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{a:.3f}", "-t", f"{b - a:.3f}",
+                      "-i", str(raw), "-ac", "1", "-ar", "44100",
+                      "-af", "afade=t=in:st=0:d=0.008,areverse,afade=t=in:st=0:d=0.008,areverse",
+                      str(part)])
+            d = core.duration(part)
+            bounds.append((round(at, 3), round(at + d, 3)))
+            at += d
+            parts.append(part)
+        if not parts:
+            raise ValueError("в таймингах нет звука фраз")
+        lst = tmp / "list.txt"
+        lst.write_text("".join(f"file '{p.as_posix()}'\n" for p in parts), encoding="utf-8")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        core.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst),
+                  "-c:a", "libmp3lame", "-b:a", "96k", str(target)])
+    return bounds
+
+
 def build_player_html(title):
     """Собирает плеер-оболочку player.html: уроки импортируются в него отдельными .lesson."""
-    return (PLAYER_TEMPLATE
+    html = (PLAYER_TEMPLATE
             .replace("__TITLE__", html_escape(title)))
+    # Отпечаток версии: по нему плеер на телефоне понимает, что вышла новая сборка
+    return html.replace("__BUILD__", hashlib.sha1(html.encode("utf-8")).hexdigest()[:10])
 
 
 # Service Worker: кэширует плеер и список уроков, чтобы страница открывалась
@@ -3192,22 +3981,39 @@ def write_player_files(base):
                       json.dumps(PLAYER_MANIFEST, ensure_ascii=False, indent=1))
 
 
+def _lesson_meta(mp3, timeline, bounds):
+    """lesson.json формата 2: фразы с границами в готовом «чистом» звуке.
+
+    bounds — фактические границы фраз из build_clean_audio: они совпадают
+    со звуком, поэтому плеер не захватывает хвосты соседних фраз.
+    """
+    data = lesson_data(mp3.stem, timeline)
+    for p, (t0, t1) in zip(data["phrases"], bounds):
+        p["t0"], p["t1"] = t0, t1
+    data["format"] = "shadowing-lesson"
+    data["version"] = 2
+    data["audio"] = "audio.mp3"
+    data["duration"] = bounds[-1][1] if bounds else 0.0
+    return data
+
+
 def build_lesson_file(mp3, timeline, target):
     """Собирает <название>.lesson — zip с lesson.json (фразы) и audio.mp3 (звук).
 
     Один файл вместо пары html+mp3: в плеере достаточно выбрать его в «Добавить».
+    Звук «чистый»: каждая фраза один раз, без повторов и пауз — их добавляет плеер.
     """
     mp3 = Path(mp3)
     target = Path(target)
-    data = lesson_data(mp3.stem, timeline)
-    data["format"] = "shadowing-lesson"
-    data["version"] = 1
-    data["audio"] = "audio.mp3"
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
-    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("lesson.json", json.dumps(data, ensure_ascii=False))
-        z.write(mp3, "audio.mp3")
+    with tempfile.TemporaryDirectory() as t:
+        clean = Path(t) / "audio.mp3"
+        bounds = build_clean_audio(mp3, timeline, clean)
+        data = _lesson_meta(mp3, timeline, bounds)
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("lesson.json", json.dumps(data, ensure_ascii=False))
+            z.write(clean, "audio.mp3")
     os.replace(tmp, target)
     return target
 
@@ -3221,18 +4027,18 @@ def build_lesson_bytes(mp3, timeline, favorite=None, marks=None):
     None — закладки не трогаем.
     """
     mp3 = Path(mp3)
-    data = lesson_data(mp3.stem, timeline)
-    data["format"] = "shadowing-lesson"
-    data["version"] = 1
-    data["audio"] = "audio.mp3"
-    if favorite is not None:
-        data["favorite"] = bool(favorite)
-    if marks is not None:
-        data["marks"] = [bool(x) for x in marks]
     buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("lesson.json", json.dumps(data, ensure_ascii=False))
-        z.write(mp3, "audio.mp3")
+    with tempfile.TemporaryDirectory() as t:
+        clean = Path(t) / "audio.mp3"
+        bounds = build_clean_audio(mp3, timeline, clean)
+        data = _lesson_meta(mp3, timeline, bounds)
+        if favorite is not None:
+            data["favorite"] = bool(favorite)
+        if marks is not None:
+            data["marks"] = [bool(x) for x in marks]
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("lesson.json", json.dumps(data, ensure_ascii=False))
+            z.write(clean, "audio.mp3")
     return buf.getvalue()
 
 
@@ -3396,7 +4202,9 @@ def build_file(chunks, extras, tts_hints, out, cfg, step, cancel):
         for i, w in enumerate(wavs, 1):
             d = core.duration(w)
             sil = tmp / f"s{i:02d}.wav"
-            pause_d = d * (1 + cfg.pause / 100)
+            # Пауза не короче 150 мс: иначе нарезка «чистого» звука для
+            # формата 2 не находит границу фразы и захватывает соседнюю
+            pause_d = max(0.15, d * cfg.pause / 100)
             core.silence_wav(sil, pause_d)
             for rep in range(cfg.repeats):
                 entries += [w, sil]
@@ -4518,13 +5326,22 @@ def run_gui(problems, dnd):
     lw = frame(fb)
     lw.pack(fill="both", expand=True, pady=(12, 0))
     
-    tree = ttk.Treeview(lw, columns=("status", "name", "ipa"), show="headings", selectmode="extended")
+    tree = ttk.Treeview(lw, columns=("status", "name", "ipa", "fmt", "len", "phr", "up"),
+                        show="headings", selectmode="extended")
     tree.heading("status", text="", anchor="center")
     tree.heading("name", text="Файл", anchor="w")
     tree.heading("ipa", text="IPA", anchor="center")
+    tree.heading("fmt", text="Формат", anchor="center")
+    tree.heading("len", text="Длит.", anchor="e")
+    tree.heading("phr", text="Фраз", anchor="center")
+    tree.heading("up", text="Выгружен", anchor="center")
     tree.column("status", width=30, anchor="center", stretch=False)
-    tree.column("name", width=220, anchor="w", stretch=True)
-    tree.column("ipa", width=50, anchor="center", stretch=False)
+    tree.column("name", width=200, anchor="w", stretch=True)
+    tree.column("ipa", width=44, anchor="center", stretch=False)
+    tree.column("fmt", width=58, anchor="center", stretch=False)
+    tree.column("len", width=56, anchor="e", stretch=False)
+    tree.column("phr", width=46, anchor="center", stretch=False)
+    tree.column("up", width=86, anchor="center", stretch=False)
     tree.pack(fill="both", expand=True)
 
     info_var = tk.StringVar()
@@ -4538,6 +5355,10 @@ def run_gui(problems, dnd):
     eye_btn.pack(side="right")
 
     statuses = []
+
+    # Когда урок выгружен в GitHub: {ключ урока: время}. Заполняется после
+    # выгрузки и при чтении lessons.json — для колонки «Выгружен».
+    uploaded = {}
 
     def mp3_for(path):
         out = out_var.get().strip()
@@ -4576,6 +5397,35 @@ def run_gui(problems, dnd):
 
     wipa_cache = {}
 
+    # Сведения об уроке для таблицы: формат, длительность, число фраз, дата
+    # выгрузки. Кэш по времени mp3 — список перерисовывается часто.
+    lesson_info_cache = {}
+
+    def lesson_info(path):
+        mp3 = mp3_for(path)
+        try:
+            mt = mp3.stat().st_mtime
+        except OSError:
+            return {"fmt": "", "len": "", "phr": "", "up": ""}
+        hit = lesson_info_cache.get(str(mp3))
+        if hit and hit[0] == mt:
+            return hit[1]
+        info = {"fmt": "", "len": "", "phr": "", "up": ""}
+        tl = sp.load_timeline(str(mp3))
+        if tl:
+            info["fmt"] = "v2" if int(tl.get("version") or 1) >= 2 else "v1"
+            texts = tl.get("texts") or []
+            info["phr"] = str(len(texts)) if texts else ""
+            d = float(tl.get("duration") or 0)
+            if d > 0:
+                m, s = divmod(int(round(d)), 60)
+                info["len"] = f"{m}:{s:02d}"
+        up = uploaded.get(Path(mp3).stem)
+        if up:
+            info["up"] = time.strftime("%d.%m %H:%M", time.localtime(up))
+        lesson_info_cache[str(mp3)] = (mt, info)
+        return info
+
     def has_wipa(f):
         """Есть ли в .ss транскрипция Wiktionary (результат кэшируется по времени файла)."""
         try:
@@ -4612,8 +5462,12 @@ def run_gui(problems, dnd):
             tags = [st] if st in ("ready", "outdated") else []
             ipa_icon = "✅" if has_wipa(f) else "🔤"
             if ipa_icon == "✅": tags.append("wipa")
-            
-            tree.insert("", "end", iid=str(i), values=(prefix, Path(f).name, ipa_icon), tags=tuple(tags))
+
+            info = lesson_info(f)
+            tree.insert("", "end", iid=str(i),
+                        values=(prefix, Path(f).name, ipa_icon,
+                                info["fmt"], info["len"], info["phr"], info["up"]),
+                        tags=tuple(tags))
             
         n_ready = sum(1 for s in statuses if s == 'ready')
         n_out = sum(1 for s in statuses if s == 'outdated')
@@ -4830,9 +5684,11 @@ def run_gui(problems, dnd):
         tl = sp.load_timeline(str(mp3_path))
         audio_state = "none"
         first_take = {}
+        clean_spans = []   # границы фраз в «чистом» звуке (как в уроке для плеера)
         if tl:
             for e in tl["entries"]:
                 first_take.setdefault(int(e["i"]), e)
+            clean_spans = lesson_audio(tl)
             st = file_status(path)
             if st == "none":
                 audio_state = "none"
@@ -5057,8 +5913,10 @@ def run_gui(problems, dnd):
             if not take:
                 play_status.configure(text="нет таймингов")
                 return
+            # Играем первый повтор фразы — так же, как она звучит в уроке для плеера
+            t0, t1 = clean_spans[i] if i < len(clean_spans) else (take["t0"], take["t1"])
             try:
-                ok = seg_player.play(take["t0"], take["t1"])
+                ok = seg_player.play(t0, t1)
             except Exception:
                 play_status.configure(text="нужна библиотека sounddevice")
                 return
@@ -5088,7 +5946,8 @@ def run_gui(problems, dnd):
             if not take:
                 play_status.configure(text="нет таймингов")
                 return "break"
-            if seg_player.loaded(mp3_path, take["t0"], take["t1"]):
+            t0, t1 = clean_spans[i] if i < len(clean_spans) else (take["t0"], take["t1"])
+            if seg_player.loaded(mp3_path, t0, t1):
                 start_audio(i)
                 return "break"
             if play_state["loading"] == i:
@@ -5098,7 +5957,7 @@ def run_gui(problems, dnd):
 
             def worker():
                 try:
-                    seg_player.ensure_loaded(mp3_path, take["t0"], take["t1"])
+                    seg_player.ensure_loaded(mp3_path, t0, t1)
                     q_play.put(("loaded", i))
                 except Exception as e:
                     q_play.put(("error", str(e)))
@@ -5608,11 +6467,24 @@ def run_gui(problems, dnd):
     ttk.Spinbox(sbody, from_=1, to=10, width=6, textvariable=rep_var).grid(row=4, column=1, sticky="w", padx=(14, 0))
 
     pause_var = tk.IntVar(value=int(settings["pause"]))
-    label(sbody, "Пауза = длина +").grid(row=5, column=0, sticky="w", pady=5)
+    label(sbody, "Пауза после фразы").grid(row=5, column=0, sticky="w", pady=5)
     pf = frame(sbody)
     pf.grid(row=5, column=1, sticky="w", padx=(14, 0))
     ttk.Spinbox(pf, from_=0, to=300, increment=5, width=6, textvariable=pause_var).pack(side="left")
     label(pf, "  %", fg="muted").pack(side="left")
+    # Отрицательная пауза ломает склейку: при -100% пауза становится нулевой,
+    # при меньших значениях — отрицательной. Держим поле в пределах 0…300.
+    def _clamp_pause(*_):
+        try:
+            v = int(pause_var.get())
+        except (tk.TclError, ValueError):
+            return
+        if v < 0:
+            pause_var.set(0)
+        elif v > 300:
+            pause_var.set(300)
+    pause_var.trace_add("write", _clamp_pause)
+    _clamp_pause()
 
     over_var = tk.BooleanVar(value=bool(settings["overwrite"]))
     open_var = tk.BooleanVar(value=bool(settings["open_after"]))
@@ -5661,12 +6533,25 @@ def run_gui(problems, dnd):
     gen_sel_btn = ttk.Button(acts, text="▶  Выбранные",
                              command=lambda: start([int(i) for i in tree.selection()]))
     gen_sel_btn.pack(side="left", padx=(10, 0))
-    vlc_btn = ttk.Button(acts, text="⤓  Для VLC", command=lambda: export_for_vlc())
-    vlc_btn.pack(side="left", padx=(10, 0))
-    player_btn = ttk.Button(acts, text="📱  Плеер", command=lambda: export_player())
-    player_btn.pack(side="left", padx=(10, 0))
-    upload_btn = ttk.Button(acts, text="☁  В плеер", command=lambda: upload_lessons())
-    upload_btn.pack(side="left", padx=(10, 0))
+    # Одно меню «Экспорт ▾» вместо трёх кнопок: папка, GitHub, VLC
+    export_menu = tk.Menu(root, tearoff=0)
+    export_menu.add_command(label="📱  Уроки в папку (для плеера)",
+                            command=lambda: export_player())
+    export_menu.add_command(label="☁  В плеер (GitHub) — синхронизация",
+                            command=lambda: export_lesson_v2())
+    export_menu.add_command(label="🔄  Обновить плеер на GitHub",
+                            command=lambda: update_player_click())
+    export_menu.add_separator()
+    export_menu.add_command(label="⤓  Для VLC (mp4 + субтитры)",
+                            command=lambda: export_for_vlc())
+    export_btn = ttk.Button(acts, text="Экспорт ▾", style="Accent.TButton",
+                            command=lambda: export_menu.tk_popup(
+                                export_btn.winfo_rootx(),
+                                export_btn.winfo_rooty() + export_btn.winfo_height()))
+    export_btn.pack(side="left")
+    preview_btn = ttk.Button(acts, text="👁  Предпросмотр",
+                             command=lambda: preview_like_phone())
+    preview_btn.pack(side="left", padx=(10, 0))
     cancel_btn = ttk.Button(acts, text="■  Остановить", state="disabled")
     cancel_btn.pack(side="left", padx=(10, 0))
     status_var = tk.StringVar(value="Готово к работе")
@@ -5774,9 +6659,8 @@ def run_gui(problems, dnd):
         busy["mode"] = None
         status_var.set(text)
         gen_all_btn.configure(state="normal")
-        vlc_btn.configure(state="normal")
-        player_btn.configure(state="normal")
-        upload_btn.configure(state="normal")
+        export_btn.configure(state="normal")
+        preview_btn.configure(state="normal")
         cancel_btn.configure(state="disabled")
         refresh_list()
 
@@ -5796,9 +6680,8 @@ def run_gui(problems, dnd):
                     cancel_btn.configure(state="disabled")
                     gen_all_btn.configure(state="normal")
                     gen_sel_btn.configure(state="normal" if tree.selection() else "disabled")
-                    vlc_btn.configure(state="normal")
-                    player_btn.configure(state="normal")
-                    upload_btn.configure(state="normal")
+                    export_btn.configure(state="normal")
+                    preview_btn.configure(state="normal")
                     if was_cancelled:
                         status_var.set(f"Экспорт уроков остановлен: готово {done} из {total}")
                     else:
@@ -5815,6 +6698,35 @@ def run_gui(problems, dnd):
                                                   else "xdg-open", base_dir])
                         except Exception as e:
                             log_line(f"Не удалось открыть папку: {e}")
+                elif m[0] == "lesson_done":
+                    done, total, repo, folder = m[1], m[2], m[3], m[4]
+                    was_cancelled = len(m) > 5 and m[5]
+                    skipped = m[6] if len(m) > 6 else 0
+                    busy["mode"] = None
+                    cancel_btn.configure(state="disabled")
+                    gen_all_btn.configure(state="normal")
+                    gen_sel_btn.configure(state="normal" if tree.selection() else "disabled")
+                    export_btn.configure(state="normal")
+                    preview_btn.configure(state="normal")
+                    # Сводка — в статус-строке, без модального окна
+                    if was_cancelled:
+                        status_var.set(f"Выгрузка остановлена: {done} из {total}")
+                    else:
+                        tail = f" · без изменений: {skipped}" if skipped else ""
+                        status_var.set(f"Выгружено в GitHub: {done} из {total}{tail}")
+                        log_line(f"☁ Готово: {done} из {total}{tail}. "
+                                 f"Плеер: https://{repo.split('/')[0].lower()}.github.io/"
+                                 f"{repo.split('/')[-1]}/player.html")
+                    refresh_list()
+                elif m[0] == "lesson_error":
+                    busy["mode"] = None
+                    cancel_btn.configure(state="disabled")
+                    gen_all_btn.configure(state="normal")
+                    gen_sel_btn.configure(state="normal" if tree.selection() else "disabled")
+                    export_btn.configure(state="normal")
+                    preview_btn.configure(state="normal")
+                    status_var.set("Выгрузка уроков формата 2 не удалась")
+                    err(f"Не удалось выгрузить уроки формата 2:\n{m[1]}")
                 elif m[0] == "vlc_done":
                     done, total, base_dir = m[1], m[2], m[3]
                     was_cancelled = len(m) > 4 and m[4]
@@ -5822,9 +6734,8 @@ def run_gui(problems, dnd):
                     cancel_btn.configure(state="disabled")
                     gen_all_btn.configure(state="normal")
                     gen_sel_btn.configure(state="normal" if tree.selection() else "disabled")
-                    vlc_btn.configure(state="normal")
-                    player_btn.configure(state="normal")
-                    upload_btn.configure(state="normal")
+                    export_btn.configure(state="normal")
+                    preview_btn.configure(state="normal")
                     if was_cancelled:
                         status_var.set(f"Экспорт остановлен: готово {done} из {total}")
                     else:
@@ -5848,9 +6759,8 @@ def run_gui(problems, dnd):
                     cancel_btn.configure(state="disabled")
                     gen_all_btn.configure(state="normal")
                     gen_sel_btn.configure(state="normal" if tree.selection() else "disabled")
-                    vlc_btn.configure(state="normal")
-                    player_btn.configure(state="normal")
-                    upload_btn.configure(state="normal")
+                    export_btn.configure(state="normal")
+                    preview_btn.configure(state="normal")
                     if was_cancelled:
                         status_var.set(f"Выгрузка остановлена: {done} из {total}")
                     else:
@@ -5865,9 +6775,8 @@ def run_gui(problems, dnd):
                     cancel_btn.configure(state="disabled")
                     gen_all_btn.configure(state="normal")
                     gen_sel_btn.configure(state="normal" if tree.selection() else "disabled")
-                    vlc_btn.configure(state="normal")
-                    player_btn.configure(state="normal")
-                    upload_btn.configure(state="normal")
+                    export_btn.configure(state="normal")
+                    preview_btn.configure(state="normal")
                     status_var.set("Выгрузка не удалась")
                     err(f"Не удалось выгрузить уроки:\n{m[1]}")
                 elif m[0] == "gh_check":
@@ -5876,6 +6785,27 @@ def run_gui(problems, dnd):
                         if cb:
                             try:
                                 cb(m[1], m[2])
+                            except tk.TclError:
+                                pass
+                elif m[0] == "player_update_done":
+                    busy["mode"] = None
+                    export_btn.configure(state="normal")
+                    preview_btn.configure(state="normal")
+                    status_var.set("Плеер обновлён" if m[1] else "Плеер уже актуален")
+                    log_line(("✔ " if m[1] else "· ") + m[2].replace("\n\n", " "))
+                    msg(m[2], "Плеер")
+                elif m[0] == "player_update_error":
+                    busy["mode"] = None
+                    export_btn.configure(state="normal")
+                    preview_btn.configure(state="normal")
+                    status_var.set("Не удалось обновить плеер")
+                    err(f"Не удалось обновить плеер на GitHub:\n{m[1]}")
+                elif m[0] == "gh_player_done":
+                    for w in root.winfo_children():
+                        cb = getattr(w, "_gh_player_done", None)
+                        if cb:
+                            try:
+                                cb()
                             except tk.TclError:
                                 pass
                 elif m[0] == "done":
@@ -6002,12 +6932,53 @@ def run_gui(problems, dnd):
         bar["value"], bar["maximum"] = 0, total
         gen_all_btn.configure(state="disabled")
         gen_sel_btn.configure(state="disabled")
-        vlc_btn.configure(state="disabled")
-        player_btn.configure(state="disabled")
-        upload_btn.configure(state="disabled")
+        export_btn.configure(state="disabled")
+        preview_btn.configure(state="disabled")
         cancel_btn.configure(state="normal")
         status_var.set("Начинаю…")
         threading.Thread(target=work, args=(jobs, cfg, total), daemon=True).start()
+
+    def preview_like_phone():
+        """Предпросмотр урока так, как его увидит телефон: чистый звук + плеер.
+
+        Собирает .lesson во временную папку и открывает его в браузере —
+        с повторами, паузами и закладками, как на телефоне.
+        """
+        if busy["mode"]:
+            warn("Дождитесь завершения текущей операции.")
+            return
+        sel = [int(i) for i in tree.selection()]
+        if not sel:
+            warn("Выберите урок в списке.")
+            return
+        i = sel[0]
+        if not 0 <= i < len(files):
+            return
+        f = files[i]
+        mp3 = mp3_for(f)
+        tl = sp.load_timeline(str(mp3))
+        if not mp3.exists() or tl is None:
+            warn("Сначала создайте аудио для этого файла.")
+            return
+        try:
+            base = Path(tempfile.mkdtemp(prefix="ss_preview_"))
+            atomic_write_text(base / "player.html", build_player_html("Lessons"))
+            write_player_files(base)
+            build_lesson_file(mp3, tl, base / f"{Path(mp3).stem}.lesson")
+            # lessons.json — чтобы плеер сразу открыл урок, без «Добавить»
+            manifest = {"version": 1, "lessons": [{
+                "key": Path(mp3).stem, "title": Path(mp3).stem,
+                "file": f"{Path(mp3).stem}.lesson", "stamp": "preview"}]}
+            atomic_write_text(base / "lessons.json",
+                              json.dumps(manifest, ensure_ascii=False))
+            url = (base / "player.html").as_uri()
+            if os.name == "nt":
+                os.startfile(url)
+            else:
+                subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", url])
+            status_var.set(f"Предпросмотр: {Path(mp3).stem}")
+        except Exception as e:
+            err(f"Не удалось открыть предпросмотр:\n{e}")
 
     def export_for_vlc():
         if busy["mode"]:
@@ -6048,9 +7019,8 @@ def run_gui(problems, dnd):
         bar["value"], bar["maximum"] = 0, len(ready)
         gen_all_btn.configure(state="disabled")
         gen_sel_btn.configure(state="disabled")
-        vlc_btn.configure(state="disabled")
-        player_btn.configure(state="disabled")
-        upload_btn.configure(state="disabled")
+        export_btn.configure(state="disabled")
+        preview_btn.configure(state="disabled")
         cancel_btn.configure(state="normal")
         status_var.set("Экспорт для VLC…")
 
@@ -6121,9 +7091,8 @@ def run_gui(problems, dnd):
         bar["value"], bar["maximum"] = 0, len(ready)
         gen_all_btn.configure(state="disabled")
         gen_sel_btn.configure(state="disabled")
-        vlc_btn.configure(state="disabled")
-        player_btn.configure(state="disabled")
-        upload_btn.configure(state="disabled")
+        export_btn.configure(state="disabled")
+        preview_btn.configure(state="disabled")
         cancel_btn.configure(state="normal")
         status_var.set("Сборка уроков для плеера…")
 
@@ -6131,9 +7100,9 @@ def run_gui(problems, dnd):
             done = 0
             try:
                 player = base / "player.html"
-                if not player.exists():
-                    atomic_write_text(player, build_player_html("Lessons"))
-                    q.put(("log", f"✔ {player.name} — плеер (открывается на телефоне)"))
+                # Всегда перезаписываем: иначе в папке остаётся старая версия плеера
+                atomic_write_text(player, build_player_html("Lessons"))
+                q.put(("log", f"✔ {player.name} — плеер (открывается на телефоне)"))
                 write_player_files(base)
                 q.put(("log", "✔ sw.js, manifest.webmanifest — офлайн-запуск"))
             except Exception as e:
@@ -6152,6 +7121,198 @@ def run_gui(problems, dnd):
                     q.put(("log", f"✖ {name}: {e}"))
                 q.put(("progress", k, len(ready), f"Урок: {name}"))
             q.put(("player_done", done, len(ready), str(base), cancel.is_set()))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def update_player_click():
+        """Обновляет плеер на GitHub, не трогая уроки.
+
+        Сравнивает player.html, sw.js и manifest.webmanifest в репозитории
+        с тем, что встроено в приложение, и заливает только отличающиеся файлы.
+        """
+        if busy["mode"]:
+            warn("Дождитесь завершения текущей операции.")
+            return
+        token = load_github_key()
+        if not token:
+            github_settings_dialog()
+            warn("Вставьте токен GitHub и нажмите «Сохранить», затем повторите.")
+            return
+        repo = settings.get("github_repo") or GITHUB_DEFAULT_REPO
+        branch = settings.get("github_branch") or GITHUB_DEFAULT_BRANCH
+        folder = (settings.get("github_dir") or GITHUB_DEFAULT_DIR).strip("/")
+        busy["mode"] = "player_update"
+        export_btn.configure(state="disabled")
+        preview_btn.configure(state="disabled")
+        status_var.set("Проверяю плеер на GitHub…")
+
+        def worker():
+            try:
+                changed, text = update_player_on_github(token, repo, branch, folder)
+                q.put(("player_update_done", changed, text))
+            except Exception as e:
+                q.put(("player_update_error", str(e)))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def export_lesson_v2():
+        """Собирает уроки формата 2 и сразу выгружает их в GitHub для синхронизации.
+
+        В звуке нет ни повторов, ни пауз — их добавляет плеер из своих настроек.
+        Поэтому пауза не попадает в список фраз и не повторяется как фраза.
+        """
+        if busy["mode"]:
+            warn("Дождитесь завершения текущей операции.")
+            return
+        if not files:
+            warn("Сначала добавьте файлы .ss.")
+            return
+        sel = [int(i) for i in tree.selection()]
+        indices = sel or list(range(len(files)))
+        ready = []
+        for i in indices:
+            if not 0 <= i < len(files):
+                continue
+            f = files[i]
+            mp3 = mp3_for(f)
+            tl = sp.load_timeline(str(mp3))
+            if not mp3.exists():
+                log_line(f"⚠ {Path(f).name}: аудио не создано")
+                continue
+            if tl is None:
+                log_line(f"⚠ {Path(f).name}: нет таймингов — создайте аудио заново")
+                continue
+            ready.append((Path(f).name, mp3, tl))
+        if not ready:
+            status_var.set("Нечего собирать в формат 2")
+            return
+        token = load_github_key()
+        if not token:
+            github_settings_dialog()
+            warn("Вставьте токен GitHub и нажмите «Сохранить», затем повторите выгрузку.")
+            return
+        repo = settings.get("github_repo") or GITHUB_DEFAULT_REPO
+        branch = settings.get("github_branch") or GITHUB_DEFAULT_BRANCH
+        folder = (settings.get("github_dir") or GITHUB_DEFAULT_DIR).strip("/")
+        cancel.clear()
+        busy["mode"] = "lesson"
+        bar["value"], bar["maximum"] = 0, len(ready) + 2
+        gen_all_btn.configure(state="disabled")
+        gen_sel_btn.configure(state="disabled")
+        export_btn.configure(state="disabled")
+        preview_btn.configure(state="disabled")
+        cancel_btn.configure(state="normal")
+        status_var.set("Сборка и выгрузка уроков формата 2…")
+
+        def worker():
+            done = 0
+            skipped = 0
+            try:
+                q.put(("log", f"☁ {repo} / {folder} ({branch}) — формат 2"))
+                # 1. Плеер и манифест: если их ещё нет в репозитории — создаём.
+                q.put(("progress", 1, len(ready) + 2, "Плеер…"))
+                github_put_file(token, repo, branch, f"{folder}/player.html",
+                                build_player_html("Lessons").encode("utf-8"),
+                                "Плеер: обновление")
+                q.put(("log", "✔ player.html"))
+                github_put_file(token, repo, branch, f"{folder}/sw.js",
+                                PLAYER_SW.encode("utf-8"), "Плеер: офлайн-режим")
+                github_put_file(token, repo, branch, f"{folder}/manifest.webmanifest",
+                                json.dumps(PLAYER_MANIFEST, ensure_ascii=False, indent=1).encode("utf-8"),
+                                "Плеер: установка на телефон")
+                q.put(("log", "✔ sw.js, manifest.webmanifest"))
+                manifest = {"version": 1, "lessons": []}
+                try:
+                    code, info = github_api(
+                        token, "GET",
+                        f"https://api.github.com/repos/{repo}/contents/"
+                        f"{urllib.parse.quote(folder + '/lessons.json')}?ref={urllib.parse.quote(branch)}")
+                    if code == 200 and isinstance(info, dict) and info.get("content"):
+                        old = json.loads(base64.b64decode(info["content"]).decode("utf-8"))
+                        if isinstance(old.get("lessons"), list):
+                            manifest["lessons"] = old["lessons"]
+                except GitHubError as e:
+                    if not str(e).startswith("404"):
+                        raise
+                by_key = {x.get("key"): x for x in manifest["lessons"] if isinstance(x, dict)}
+                # Время выгрузки для колонки «Выгружен»: берём из манифеста
+                for k, e in by_key.items():
+                    if isinstance(e, dict) and e.get("uploaded"):
+                        uploaded[k] = float(e["uploaded"])
+                manifest["repo"] = repo
+                manifest["branch"] = branch
+                manifest["dir"] = folder
+                # 2. Сами уроки — в формате 2.
+                for k, (name, mp3, tl) in enumerate(ready, 1):
+                    if cancel.is_set():
+                        break
+                    try:
+                        q.put(("log", f"⤓ {name}: собираю урок формата 2…"))
+                        key = Path(mp3).stem
+                        fname = re.sub(r"[^\w\-. ]+", "_", key).strip() or "lesson"
+                        fname = f"{fname}.lesson"
+                        # Пометки «избранное» и закладки фраз ставит плеер на
+                        # телефоне — сохраняем их при пересборке урока
+                        fav = None
+                        marks = None
+                        old = by_key.get(key) or {}
+                        if old.get("file") == fname:
+                            prev = github_get_json(token, repo, branch, f"{folder}/{fname}")
+                            if isinstance(prev, dict):
+                                if isinstance(prev.get("favorite"), bool):
+                                    fav = prev["favorite"]
+                                if isinstance(prev.get("marks"), list):
+                                    marks = prev["marks"]
+                        # Закладки, поставленные на телефоне, могли ещё не уйти
+                        # в файл — берём их из манифеста, чтобы не потерять
+                        if marks is None and isinstance(old.get("marks"), list):
+                            marks = old["marks"]
+                        blob = build_lesson_bytes(mp3, tl, fav, marks)
+                        stamp = hashlib.sha1(blob).hexdigest()[:16]
+                        # Урок не изменился — не тратим трафик и не плодим коммиты
+                        if old.get("file") == fname and old.get("stamp") == stamp:
+                            skipped += 1
+                            q.put(("log", f"· {fname}: без изменений"))
+                            q.put(("progress", k + 1, len(ready) + 2, f"Урок v2: {name}"))
+                            continue
+                        github_put_file(token, repo, branch, f"{folder}/{fname}", blob,
+                                        f"Урок v2: {key}")
+                        entry = {"key": key, "title": key, "file": fname,
+                                 "stamp": stamp, "uploaded": time.time()}
+                        uploaded[key] = entry["uploaded"]
+                        if fav is not None:
+                            entry["favorite"] = fav
+                        if marks is not None:
+                            entry["marks"] = [bool(x) for x in marks]
+                        by_key[key] = entry
+                        q.put(("log", f"✔ {fname} ({len(blob) / 1024 / 1024:.1f} МБ, формат 2)"))
+                        done += 1
+                    except Exception as e:
+                        q.put(("log", f"✖ {name}: {e}"))
+                    q.put(("progress", k + 1, len(ready) + 2, f"Урок v2: {name}"))
+                # 3. Уроки, удалённые с телефона (череп в корзине плеера).
+                for key, entry in list(by_key.items()):
+                    if not isinstance(entry, dict) or not entry.get("deleted"):
+                        continue
+                    fname = entry.get("file")
+                    try:
+                        if fname:
+                            github_delete_file(token, repo, branch, f"{folder}/{fname}",
+                                               f"Удалён урок: {key}")
+                        by_key.pop(key, None)
+                        q.put(("log", f"🗑 {key}: удалён из GitHub"))
+                    except Exception as e:
+                        q.put(("log", f"✖ {key}: не удалось удалить — {e}"))
+                # 4. Манифест — последним, чтобы плеер не увидел урок без файла.
+                manifest["lessons"] = sorted(by_key.values(), key=lambda x: str(x.get("title") or ""))
+                github_put_file(token, repo, branch, f"{folder}/lessons.json",
+                                json.dumps(manifest, ensure_ascii=False, indent=1).encode("utf-8"),
+                                "Уроки: список обновлён")
+                q.put(("log", "✔ lessons.json"))
+                q.put(("progress", len(ready) + 2, len(ready) + 2, "Готово"))
+                q.put(("lesson_done", done, len(ready), repo, folder, cancel.is_set(), skipped))
+            except Exception as e:
+                q.put(("lesson_error", str(e)))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -6181,7 +7342,7 @@ def run_gui(problems, dnd):
             ent = ttk.Entry(form, textvariable=var, show="•" if secret else "")
             ent.grid(row=r, column=1, sticky="ew", padx=(10, 0), pady=4)
         tk.Label(dlg, text="Токен: github.com/settings/tokens → Generate new token (classic), галочка repo.\n"
-                           "Он хранится вне папки проекта.",
+                           "Он хранится в защищённом хранилище Windows (Credential Manager), а не в папке проекта.",
                  bg=p["app"], fg=p["muted"], font=F_SMALL, anchor="w", justify="left").pack(
             fill="x", padx=18, pady=(10, 0))
         status = tk.StringVar(value="")
@@ -6216,10 +7377,44 @@ def run_gui(problems, dnd):
                 pass
 
         dlg._gh_check = on_check
+
+        def update_player():
+            collect()
+            token = load_github_key()
+            if not token:
+                status.set("Сначала вставьте токен GitHub.")
+                return
+            status.set("Проверяю плеер в репозитории…")
+            update_btn.configure(state="disabled")
+
+            def run():
+                try:
+                    changed, text = update_player_on_github(
+                        token, settings["github_repo"], settings["github_branch"],
+                        settings["github_dir"])
+                    q.put(("gh_check", True, text))
+                except Exception as e:
+                    q.put(("gh_check", False, f"Не получилось: {e}"))
+                finally:
+                    q.put(("gh_player_done",))
+
+            threading.Thread(target=run, daemon=True).start()
+
+        def on_player_done():
+            try:
+                if dlg.winfo_exists():
+                    update_btn.configure(state="normal")
+            except tk.TclError:
+                pass
+
+        dlg._gh_player_done = on_player_done
+
         row_btns = tk.Frame(dlg, bg=p["app"])
         row_btns.pack(fill="x", padx=18, pady=(12, 16))
         ttk.Button(row_btns, text="Закрыть", command=dlg.destroy).pack(side="right")
         ttk.Button(row_btns, text="Проверить", command=check).pack(side="right", padx=8)
+        update_btn = ttk.Button(row_btns, text="Обновить плеер", command=update_player)
+        update_btn.pack(side="right", padx=8)
         ttk.Button(row_btns, text="Сохранить", style="Accent.TButton",
                    command=lambda: (collect(), dlg.destroy())).pack(side="right")
         dlg.update_idletasks()
@@ -6230,159 +7425,10 @@ def run_gui(problems, dnd):
         except tk.TclError:
             pass
 
-    def upload_lessons():
-        """Выгрузка выделенных уроков в GitHub: на телефоне плеер подтянет их сам."""
-        if busy["mode"]:
-            warn("Дождитесь завершения текущей операции.")
-            return
-        if not files:
-            warn("Сначала добавьте файлы .ss.")
-            return
-        sel = [int(i) for i in tree.selection()]
-        if not sel:
-            # Ничего не выделено — предлагаем выгрузить все готовые уроки
-            ready_idx = [i for i, f in enumerate(files) if mp3_for(f).exists()]
-            if not ready_idx:
-                warn("Нет готовых уроков: сначала создайте аудио.")
-                return
-            if not ask_confirm(root, P(),
-                               f"Ничего не выделено. Выгрузить все готовые уроки ({len(ready_idx)})?"):
-                return
-            sel = ready_idx
-        ready = []
-        for i in sel:
-            if not 0 <= i < len(files):
-                continue
-            f = files[i]
-            mp3 = mp3_for(f)
-            if not mp3.exists():
-                log_line(f"⚠ {Path(f).name}: аудио не создано")
-                continue
-            tl = sp.load_timeline(str(mp3))
-            if tl is None:
-                log_line(f"⚠ {Path(f).name}: нет таймингов — создайте аудио заново")
-                continue
-            ready.append((Path(f).name, mp3, tl))
-        if not ready:
-            status_var.set("Нечего выгружать")
-            return
-        token = load_github_key()
-        if not token:
-            github_settings_dialog()
-            warn("Вставьте токен GitHub и нажмите «Сохранить», затем повторите выгрузку.")
-            return
-        repo = settings.get("github_repo") or GITHUB_DEFAULT_REPO
-        branch = settings.get("github_branch") or GITHUB_DEFAULT_BRANCH
-        folder = (settings.get("github_dir") or GITHUB_DEFAULT_DIR).strip("/")
-        cancel.clear()
-        busy["mode"] = "upload"
-        bar["value"], bar["maximum"] = 0, len(ready) + 2
-        gen_all_btn.configure(state="disabled")
-        gen_sel_btn.configure(state="disabled")
-        vlc_btn.configure(state="disabled")
-        player_btn.configure(state="disabled")
-        upload_btn.configure(state="disabled")
-        cancel_btn.configure(state="normal")
-        status_var.set("Выгрузка в плеер…")
-
-        def worker():
-            done = 0
-            try:
-                q.put(("log", f"☁ {repo} / {folder} ({branch})"))
-                # 1. Плеер и манифест: если их ещё нет в репозитории — создаём.
-                q.put(("progress", 1, len(ready) + 2, "Плеер…"))
-                github_put_file(token, repo, branch, f"{folder}/player.html",
-                                build_player_html("Lessons").encode("utf-8"),
-                                "Плеер: обновление")
-                q.put(("log", "✔ player.html"))
-                github_put_file(token, repo, branch, f"{folder}/sw.js",
-                                PLAYER_SW.encode("utf-8"), "Плеер: офлайн-режим")
-                github_put_file(token, repo, branch, f"{folder}/manifest.webmanifest",
-                                json.dumps(PLAYER_MANIFEST, ensure_ascii=False, indent=1).encode("utf-8"),
-                                "Плеер: установка на телефон")
-                q.put(("log", "✔ sw.js, manifest.webmanifest"))
-                manifest = {"version": 1, "lessons": []}
-                try:
-                    code, info = github_api(
-                        token, "GET",
-                        f"https://api.github.com/repos/{repo}/contents/"
-                        f"{urllib.parse.quote(folder + '/lessons.json')}?ref={urllib.parse.quote(branch)}")
-                    if code == 200 and isinstance(info, dict) and info.get("content"):
-                        old = json.loads(base64.b64decode(info["content"]).decode("utf-8"))
-                        if isinstance(old.get("lessons"), list):
-                            manifest["lessons"] = old["lessons"]
-                except GitHubError as e:
-                    if not str(e).startswith("404"):
-                        raise
-                by_key = {x.get("key"): x for x in manifest["lessons"] if isinstance(x, dict)}
-                # Телефон читает эти поля и пишет в ту же папку/ветку
-                manifest["repo"] = repo
-                manifest["branch"] = branch
-                manifest["dir"] = folder
-                # 2. Сами уроки.
-                for k, (name, mp3, tl) in enumerate(ready, 1):
-                    if cancel.is_set():
-                        break
-                    try:
-                        q.put(("log", f"⤓ {name}: собираю урок…"))
-                        key = Path(mp3).stem
-                        fname = re.sub(r"[^\w\-. ]+", "_", key).strip() or "lesson"
-                        fname = f"{fname}.lesson"
-                        # Пометки «избранное» и закладки фраз ставит плеер на
-                        # телефоне — сохраняем их при пересборке урока
-                        fav = None
-                        marks = None
-                        old = by_key.get(key) or {}
-                        if old.get("file") == fname:
-                            prev = github_get_json(token, repo, branch, f"{folder}/{fname}")
-                            if isinstance(prev, dict):
-                                if isinstance(prev.get("favorite"), bool):
-                                    fav = prev["favorite"]
-                                if isinstance(prev.get("marks"), list):
-                                    marks = prev["marks"]
-                        blob = build_lesson_bytes(mp3, tl, fav, marks)
-                        github_put_file(token, repo, branch, f"{folder}/{fname}", blob,
-                                        f"Урок: {key}")
-                        entry = {"key": key, "title": key, "file": fname,
-                                 "stamp": hashlib.sha1(blob).hexdigest()[:16]}
-                        if fav is not None:
-                            entry["favorite"] = fav
-                        by_key[key] = entry
-                        q.put(("log", f"✔ {fname} ({len(blob) / 1024 / 1024:.1f} МБ)"))
-                        done += 1
-                    except Exception as e:
-                        q.put(("log", f"✖ {name}: {e}"))
-                    q.put(("progress", k + 1, len(ready) + 2, f"Урок: {name}"))
-                # 3. Уроки, удалённые с телефона (череп в корзине плеера).
-                for key, entry in list(by_key.items()):
-                    if not isinstance(entry, dict) or not entry.get("deleted"):
-                        continue
-                    fname = entry.get("file")
-                    try:
-                        if fname:
-                            github_delete_file(token, repo, branch, f"{folder}/{fname}",
-                                               f"Удалён урок: {key}")
-                        by_key.pop(key, None)
-                        q.put(("log", f"🗑 {key}: удалён из GitHub"))
-                    except Exception as e:
-                        q.put(("log", f"✖ {key}: не удалось удалить — {e}"))
-                # 4. Манифест — последним, чтобы плеер не увидел урок без файла.
-                manifest["lessons"] = sorted(by_key.values(), key=lambda x: str(x.get("title") or ""))
-                github_put_file(token, repo, branch, f"{folder}/lessons.json",
-                                json.dumps(manifest, ensure_ascii=False, indent=1).encode("utf-8"),
-                                "Уроки: список обновлён")
-                q.put(("log", "✔ lessons.json"))
-                q.put(("progress", len(ready) + 2, len(ready) + 2, "Готово"))
-                q.put(("upload_done", done, len(ready), repo, folder, cancel.is_set()))
-            except Exception as e:
-                q.put(("upload_error", str(e)))
-
-        threading.Thread(target=worker, daemon=True).start()
-
     def stop():
         cancel.set()
         status_var.set("Останавливаю выгрузку…" if busy["mode"] == "upload"
-                       else "Останавливаю экспорт…" if busy["mode"] == "vlc" else "Останавливаю…")
+                       else "Останавливаю экспорт…" if busy["mode"] in ("vlc", "lesson") else "Останавливаю…")
 
     def on_close():
         try: preview_player.stop()
