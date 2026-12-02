@@ -2,13 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#171512">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="d0e085ff2e">
+<meta name="ss-build" content="8149292ff3">
 <title>Lessons</title>
 <style>
   :root {
@@ -17,7 +17,7 @@
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   [hidden] { display: none !important; }
-  html, body { margin: 0; height: 100%; }
+  html, body { margin: 0; height: 100%; touch-action: manipulation; }
   body {
     background: var(--bg); color: var(--text);
     font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -49,7 +49,7 @@
   .gear[aria-expanded="true"] { color: var(--accent); border-color: var(--line); background: var(--card); }
 
   main { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; gap: 10px; min-height: 120px; overflow-y: auto; overflow-x: hidden; }
-  .phrase-block { display: flex; flex-direction: column; gap: 10px; width: 100%; }
+  .phrase-block { display: flex; flex-direction: column; gap: 10px; width: 100%; touch-action: pan-y; }
   .phrase {
     font-size: var(--size, 26px); line-height: 1.35; font-weight: 600;
     text-align: center; overflow-wrap: anywhere;
@@ -161,13 +161,6 @@
   .dots i.on { background: var(--muted); }
   .bar { height: 2px; border-radius: 1px; background: var(--line); overflow: hidden; }
   .bar-fill { width: 0; height: 100%; background: var(--accent); border-radius: 1px; }
-  /* Полоса — ещё и перемотка: тап переводит к нужной фразе */
-  .bar.hit { position: relative; height: 14px; background: none; overflow: visible; cursor: pointer; touch-action: none; }
-  .bar.hit::before {
-    content: ''; position: absolute; left: 0; right: 0; top: 6px; height: 2px;
-    border-radius: 1px; background: var(--line);
-  }
-  .bar.hit .bar-fill { position: absolute; left: 0; top: 6px; height: 2px; }
 
   /* Меню уроков */
   .sheet {
@@ -458,6 +451,7 @@
           <button class="chip" id="app-update" aria-label="Check for a new player version">Check for updates</button>
         </div>
         <div class="set-hint" id="app-status">Player version: <span id="app-ver">—</span></div>
+        <div class="set-hint" id="app-remote" hidden>On the server: <span id="app-remote-ver">—</span></div>
       </div>
     </div>
   </div>
@@ -469,7 +463,7 @@
     <span class="dots" id="st-dots" aria-hidden="true"></span>
     <span id="st-time">0:00 / 0:00</span>
   </div>
-  <div class="bar hit" id="bar" role="slider" aria-label="Lesson progress: tap to jump to a phrase" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="bar-fill" id="bar-fill"></div></div>
+  <div class="bar" id="bar" role="progressbar" aria-label="Lesson progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="bar-fill" id="bar-fill"></div></div>
 </div>
 
 <audio id="audio" preload="auto"></audio>
@@ -742,17 +736,14 @@ function updateStatus() {
   pos = Math.min(pos, all);
   stPhrase.textContent = DATA.phrases.length ? (state.i + 1) + ' / ' + DATA.phrases.length : '—';
   stTime.textContent = fmt(pos) + ' / ' + fmt(all);
+  // Полоса — только индикатор общего прогресса: доля пройденного времени урока
   const pct = all > 0 ? Math.min(100, Math.max(0, pos / all * 100)) : 0;
-  // Полоса — как уровень воды: поднимается, но сама не опускается.
-  // Расчёт позиции на стыке повторов и пауз может на миг дать меньше —
-  // тогда полоса просто стоит на месте.
-  if (pct > barTarget) barTarget = pct;
-  barEl.setAttribute('aria-valuenow', String(Math.round(barTarget)));
+  barTarget = pct;
+  barEl.setAttribute('aria-valuenow', String(Math.round(pct)));
   renderDots();
 }
 
-// Полоса догоняет реальную позицию плавно: каждый кадр подтягиваем её
-// к цели, а не перескакиваем. При перемотке тапом — сразу к цели.
+// Полоса плавно догоняет реальную позицию: каждый кадр подтягиваем её к цели.
 let barTarget = 0;
 let barShown = 0;
 function barTick() {
@@ -919,8 +910,7 @@ function go(delta) {
   savePos();
   updateMediaPosition();
   render();
-  // Перемотка — прямое указание: полоса прыгает к цели, в том числе назад
-  barTarget = barShown = 0;
+  // Переход к другой фразе — полоса сразу встаёт на новое место
   updateStatus();
   barShown = barTarget;
   barFill.style.width = barShown.toFixed(2) + '%';
@@ -935,7 +925,6 @@ function toStart() {
   try { audio.currentTime = phrase().t0 || 0; } catch (e) {}
   render();
   // Начало урока — полоса тоже возвращается в начало
-  barTarget = barShown = 0;
   updateStatus();
   barShown = barTarget;
   barFill.style.width = barShown.toFixed(2) + '%';
@@ -1577,16 +1566,16 @@ phraseBlock.addEventListener('touchend', e => {
   if (e.touches.length < 2) pinchStart = 0;
 }, { passive: true });
 
-// Двойной тап по пустому месту в режиме концентрации — выход.
+// Двойной тап по пустому месту — переключает режим концентрации.
 // По самому тексту двойной тап по-прежнему ставит закладку.
 let focusTapTimer = null;
 document.addEventListener('click', e => {
-  if (!document.body.classList.contains('focus')) return;
   if (phraseBlock.contains(e.target)) return;
+  if (e.target.closest('button, input, .sheet, .bar')) return;
   if (focusTapTimer) {
     clearTimeout(focusTapTimer);
     focusTapTimer = null;
-    setFocus(false);
+    setFocus(!document.body.classList.contains('focus'));
     return;
   }
   focusTapTimer = setTimeout(() => { focusTapTimer = null; }, 280);
@@ -2642,36 +2631,6 @@ document.getElementById('listened-more').addEventListener('click', () => {
 // Шестерёнка открывает шторку настроек
 document.getElementById('gear').addEventListener('click', () => openSettings());
 
-// Тап по полосе: перейти к фразе, которая идёт в этом месте урока
-function seekToFraction(frac) {
-  if (!DATA.phrases.length) return;
-  const all = lessonPlan().total;
-  if (!(all > 0)) return;
-  const target = Math.min(all, Math.max(0, frac * all));
-  let idx = 0;
-  for (let k = 0; k < DATA.phrases.length; k++) {
-    if (elapsedBefore(k) <= target) idx = k; else break;
-  }
-  const wasPlaying = state.playing;
-  stop();
-  state.i = idx;
-  state.rep = 0;
-  savePos();
-  updateMediaPosition();
-  render();
-  // Тап по полосе — прямое указание: прыгаем к выбранному месту, в том числе назад
-  barTarget = barShown = 0;
-  updateStatus();
-  barShown = barTarget;
-  barFill.style.width = barShown.toFixed(2) + '%';
-  if (wasPlaying) playCurrent();
-}
-barEl.addEventListener('click', e => {
-  const r = barEl.getBoundingClientRect();
-  if (!r.width) return;
-  seekToFraction((e.clientX - r.left) / r.width);
-});
-
 // Двойной тап по английскому тексту — закладка фразы.
 // Одиночный тап ничего не делает: случайное касание не ставит закладку.
 let markTapTimer = null;
@@ -2758,6 +2717,8 @@ const BUILD = (document.querySelector('meta[name="ss-build"]') || {}).content ||
 const APP_VER = document.getElementById('app-ver');
 const APP_STATUS = document.getElementById('app-status');
 const APP_BTN = document.getElementById('app-update');
+const APP_REMOTE = document.getElementById('app-remote');
+const APP_REMOTE_VER = document.getElementById('app-remote-ver');
 if (APP_VER) APP_VER.textContent = BUILD || 'dev';
 
 function appStatus(text) {
@@ -2775,6 +2736,9 @@ async function appCheck() {
     const m = text.match(/<meta name="ss-build" content="([^"]+)"/);
     const remote = m ? m[1] : '';
     if (!remote) { appStatus('Could not read the version on the server'); return; }
+    // Показываем обе версии, чтобы было видно, обновилось ли
+    if (APP_REMOTE_VER) APP_REMOTE_VER.textContent = remote;
+    if (APP_REMOTE) APP_REMOTE.hidden = false;
     if (remote === BUILD) { appStatus('Up to date: ' + BUILD); return; }
     appStatus('New version ' + remote + ' — updating…');
     // Сносим кэш Service Worker и перезагружаем страницу с обходом кэша
