@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="b616cdba5b">
+<meta name="ss-build" content="d0e085ff2e">
 <title>Lessons</title>
 <style>
   :root {
@@ -63,6 +63,21 @@
   /* Текст скрыт глазиком: вместо слов — большая полупрозрачная иконка */
   .phrase.hidden-text { display: flex; align-items: center; justify-content: center; min-height: 1.35em; }
   .phrase.hidden-text svg { width: 1.6em; height: 1.6em; opacity: .18; }
+
+  /* Режим концентрации: интерфейс разъезжается в стороны, остаётся только текст.
+     Включается разведением двух пальцев на тексте, выключается сведением. */
+  header, .tracks, .controls, .status {
+    transition: opacity .3s ease, transform .3s ease;
+  }
+  main { transition: padding .3s ease; }
+  .phrase-block { transition: transform .3s ease; }
+  body.focus header { opacity: 0; transform: translateY(-24px); pointer-events: none; }
+  body.focus .tracks { opacity: 0; transform: translateX(-40px); pointer-events: none; }
+  body.focus .controls { opacity: 0; transform: translateY(24px); pointer-events: none; }
+  body.focus .status { opacity: 0; transform: translateY(24px); pointer-events: none; }
+  /* Текст крупнее и с воздухом по краям: не прилипает к границам экрана */
+  body.focus main { padding: 8vh 6vw; }
+  body.focus .phrase-block { transform: scale(1.18); }
   .sub { font-size: calc(var(--size, 26px) * 0.55); line-height: 1.4; color: var(--muted); text-align: center; }
   .sub:empty { display: none; }
   .sub.ipa { color: var(--accent); font-size: calc(var(--size, 26px) * 0.5); }
@@ -728,8 +743,11 @@ function updateStatus() {
   stPhrase.textContent = DATA.phrases.length ? (state.i + 1) + ' / ' + DATA.phrases.length : '—';
   stTime.textContent = fmt(pos) + ' / ' + fmt(all);
   const pct = all > 0 ? Math.min(100, Math.max(0, pos / all * 100)) : 0;
-  barTarget = pct;
-  barEl.setAttribute('aria-valuenow', String(Math.round(pct)));
+  // Полоса — как уровень воды: поднимается, но сама не опускается.
+  // Расчёт позиции на стыке повторов и пауз может на миг дать меньше —
+  // тогда полоса просто стоит на месте.
+  if (pct > barTarget) barTarget = pct;
+  barEl.setAttribute('aria-valuenow', String(Math.round(barTarget)));
   renderDots();
 }
 
@@ -782,8 +800,9 @@ function render() {
     const el = subEls[k];
     el.textContent = state.hidden ? '' : (state.tracks[k] ? (p[k] || '') : '');
   });
-  // Глазик: открытый — текст виден, зачёркнутый — скрыт
-  eyeBtn.setAttribute('aria-pressed', state.hidden ? 'false' : 'true');
+  // Глазик: по умолчанию текст виден и кнопка не активна.
+  // Нажали — текст скрыт, кнопка подсвечена (как включённая петля).
+  eyeBtn.setAttribute('aria-pressed', state.hidden ? 'true' : 'false');
   eyeBtn.setAttribute('aria-label', state.hidden ? 'Show text' : 'Hide text');
   eyeBtn.title = state.hidden ? 'Show text' : 'Hide text';
   eyeBtn.querySelector('.ico-eye').hidden = state.hidden;
@@ -900,7 +919,9 @@ function go(delta) {
   savePos();
   updateMediaPosition();
   render();
-  // Перемотка — сразу к цели, без «догоняния»
+  // Перемотка — прямое указание: полоса прыгает к цели, в том числе назад
+  barTarget = barShown = 0;
+  updateStatus();
   barShown = barTarget;
   barFill.style.width = barShown.toFixed(2) + '%';
   if (wasPlaying) playCurrent();
@@ -913,6 +934,11 @@ function toStart() {
   savePos();
   try { audio.currentTime = phrase().t0 || 0; } catch (e) {}
   render();
+  // Начало урока — полоса тоже возвращается в начало
+  barTarget = barShown = 0;
+  updateStatus();
+  barShown = barTarget;
+  barFill.style.width = barShown.toFixed(2) + '%';
 }
 
 // --- Свайп по фразе: следующая/предыдущая как соседние страницы ---
@@ -1515,6 +1541,56 @@ document.addEventListener('touchmove', e => {
   }
 }, { passive: true });
 document.addEventListener('touchend', () => { pullStart = null; });
+
+// --- Режим концентрации: два пальца на тексте, разводим — интерфейс уходит ---
+// Состояние не запоминается: при следующем открытии плеер снова развёрнут.
+let pinchStart = 0;
+let pinchDone = false;
+
+function pinchDistance(touches) {
+  const dx = touches[0].clientX - touches[1].clientX;
+  const dy = touches[0].clientY - touches[1].clientY;
+  return Math.hypot(dx, dy);
+}
+
+function setFocus(on) {
+  document.body.classList.toggle('focus', on);
+}
+
+phraseBlock.addEventListener('touchstart', e => {
+  if (e.touches.length !== 2) { pinchStart = 0; return; }
+  pinchStart = pinchDistance(e.touches);
+  pinchDone = false;
+}, { passive: true });
+
+phraseBlock.addEventListener('touchmove', e => {
+  if (!pinchStart || e.touches.length !== 2 || pinchDone) return;
+  const d = pinchDistance(e.touches);
+  const focused = document.body.classList.contains('focus');
+  // Развели на 60 px — включаем, свели на 60 px — выключаем
+  if (!focused && d - pinchStart > 60) { pinchDone = true; setFocus(true); }
+  else if (focused && pinchStart - d > 60) { pinchDone = true; setFocus(false); }
+  if (e.cancelable) e.preventDefault();
+}, { passive: false });
+
+phraseBlock.addEventListener('touchend', e => {
+  if (e.touches.length < 2) pinchStart = 0;
+}, { passive: true });
+
+// Двойной тап по пустому месту в режиме концентрации — выход.
+// По самому тексту двойной тап по-прежнему ставит закладку.
+let focusTapTimer = null;
+document.addEventListener('click', e => {
+  if (!document.body.classList.contains('focus')) return;
+  if (phraseBlock.contains(e.target)) return;
+  if (focusTapTimer) {
+    clearTimeout(focusTapTimer);
+    focusTapTimer = null;
+    setFocus(false);
+    return;
+  }
+  focusTapTimer = setTimeout(() => { focusTapTimer = null; }, 280);
+});
 
 function isFav(item) { return !!(item && item.favorite); }
 function isTrashed(item) { return !!(item && item.trashed); }
@@ -2583,6 +2659,11 @@ function seekToFraction(frac) {
   savePos();
   updateMediaPosition();
   render();
+  // Тап по полосе — прямое указание: прыгаем к выбранному месту, в том числе назад
+  barTarget = barShown = 0;
+  updateStatus();
+  barShown = barTarget;
+  barFill.style.width = barShown.toFixed(2) + '%';
   if (wasPlaying) playCurrent();
 }
 barEl.addEventListener('click', e => {
