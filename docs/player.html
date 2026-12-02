@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="bf4fa25b3f">
+<meta name="ss-build" content="381654c8ed">
 <title>Lessons</title>
 <style>
   :root {
@@ -709,8 +709,8 @@ function lessonPlan() {
   const reps = isClean() ? state.repeats : 1;
   const pause = isClean() ? state.pause : 0;
   let speech = 0, pauses = 0;
-  DATA.phrases.forEach(p => {
-    const d = Math.max(0, (p.t1 || 0) - (p.t0 || 0));
+  DATA.phrases.forEach((p, idx) => {
+    const d = phraseSpan(p, idx);
     speech += d * reps;
     pauses += d * pause / 100 * reps;
   });
@@ -725,7 +725,7 @@ function elapsedBefore(i) {
   let speech = 0, pauses = 0;
   for (let k = 0; k < i && k < DATA.phrases.length; k++) {
     const p = DATA.phrases[k];
-    const d = Math.max(0, (p.t1 || 0) - (p.t0 || 0));
+    const d = phraseSpan(p, k);
     speech += d * reps;
     pauses += d * pause / 100 * reps;
   }
@@ -750,7 +750,7 @@ function updateStatus() {
   const plan = lessonPlan();
   const all = plan.total;
   const speed = state.speed || 1;
-  const d = Math.max(0, (p.t1 || 0) - (p.t0 || 0));
+  const d = phraseSpan(p, state.i);
   const pauseLen = d * (isClean() ? state.pause : 0) / 100;
   // Позиция внутри текущей фразы: звук или пауза
   let pos = elapsedBefore(state.i);
@@ -866,6 +866,10 @@ function render() {
   document.getElementById('marks-lesson').disabled = !DATA.key || !markCount();
   document.getElementById('marks-all').disabled = !anyMarks();
   audio.playbackRate = state.speed;
+  // Скорость сменили на ходу — пересчитываем таймер конца фразы
+  if (phraseTimer && Math.abs((audio.playbackRate || 1) - phraseTimerRate) > 1e-3) {
+    schedulePhraseEnd();
+  }
   updateStatus();
   save();
   // В режиме концентрации длина фразы может отличаться — подгоняем увеличение.
@@ -885,22 +889,93 @@ function setPlaying(on) {
 // Старые уроки (формат 1) уже содержат повторы в звуке — играем как раньше.
 function isClean() { return Number(DATA.version) >= 2; }
 
+// Конец фразы: у формата 2 — конец речи (t1). У формата 1 повторы и паузы
+// уже вклеены в звук: ждём t2 (если он есть) или начало следующей фразы,
+// иначе последняя пауза старого урока не проигрывалась бы.
+function phraseEndTime() {
+  const p = phrase();
+  if (!p) return 0;
+  return phraseEndTimeFor(p, state.i);
+}
+
+// Длина фразы для расчёта прогресса и паузы
+function phraseSpan(p, i) {
+  return Math.max(0, phraseEndTimeFor(p, i) - (p.t0 || 0));
+}
+function phraseEndTimeFor(p, i) {
+  const t0 = Number(p.t0) || 0;
+  if (isClean()) return Number(p.t1) || 0;
+  const t2 = Number(p.t2);
+  if (isFinite(t2) && t2 > (Number(p.t1) || 0)) return t2;
+  const nxt = DATA.phrases[i + 1];
+  if (nxt && Number(nxt.t0) > t0) return Number(nxt.t0);
+  return Number(p.t1) || 0;
+}
+
+// Точный таймер конца фразы. timeupdate приходит раз в ~250 мс — на стыке
+// фраз этого хватало, чтобы услышать начало следующей. Таймер срабатывает
+// по расчётному времени, а timeupdate остаётся страховкой.
+let phraseTimer = null;
+let phraseTimerRate = 1;
+function clearPhraseTimer() {
+  if (phraseTimer) { clearTimeout(phraseTimer); phraseTimer = null; }
+}
+function schedulePhraseEnd() {
+  clearPhraseTimer();
+  if (!state.playing || state.phase !== 'speech') return;
+  const end = phraseEndTime();
+  const rate = audio.playbackRate || 1;
+  phraseTimerRate = rate;
+  const left = Math.max(0, end - audio.currentTime);
+  phraseTimer = setTimeout(() => {
+    phraseTimer = null;
+    if (!state.playing || state.phase !== 'speech') return;
+    if (audio.currentTime >= end - 0.02) { onPhraseEnd(); return; }
+    // Скорость сменилась или браузер притормозил — досчитываем остаток
+    schedulePhraseEnd();
+  }, left / rate * 1000 + 8);
+}
+
+// Пустая или битая фраза (нет звука) — её нужно пропустить
+function playable(i) {
+  const p = DATA.phrases[i];
+  return !!p && Number(p.t1) > Number(p.t0);
+}
+function firstPlayable(from) {
+  for (let k = Math.max(0, from); k < DATA.phrases.length; k++) if (playable(k)) return k;
+  return -1;
+}
+
 // Играем фразу с начала. Повтор — это тот же запуск, но без сброса счётчика.
 function playPhrase() {
   const p = phrase();
-  if (!p || p.t1 <= p.t0) return;
+  if (!p || !playable(state.i)) return false;
   state.phase = 'speech';
   try { audio.currentTime = p.t0; } catch (e) {}
   audio.playbackRate = state.speed;
   audio.play().then(() => {
     setPlaying(true);
     markHeard(state.i);
+    schedulePhraseEnd();
   })
-    .catch(() => { setPlaying(false); });
+    .catch(() => { setPlaying(false); clearPhraseTimer(); });
+  return true;
 }
 
 function playCurrent() {
   state.rep = 0;
+  const k = firstPlayable(state.i);
+  if (k < 0) {
+    stop();
+    stPhrase.textContent = 'No playable phrases';
+    return;
+  }
+  if (k !== state.i) {
+    state.i = k;
+    savePos();
+    updateMediaPosition();
+    render();
+  }
   resetProgress();
   playPhrase();
 }
@@ -909,15 +984,17 @@ function playCurrent() {
 // браузер замораживает страницу, и урок замирал бы. Вместо этого перематываем
 // на тихий участок в конце урока и держим воспроизведение живым.
 function startPause() {
+  clearPhraseTimer();
   const p = phrase();
-  const ms = Math.max(0, (p.t1 - p.t0) * 1000 * state.pause / 100);
+  const ms = Math.max(0, phraseSpan(p, state.i) * 1000 * state.pause / 100);
   state.phase = 'pause';
   state.pauseUntil = performance.now() + ms;
   try { audio.currentTime = silenceAt(); } catch (e) {}
   audio.play().catch(() => {});
 }
 
-// Тихий участок в конце урока: там звук почти нулевой, но воспроизведение идёт
+// Тихий участок в конце урока. В формате 2 в конце файла лежит хвост
+// тишины (CLEAN_TAIL), поэтому перемотка всегда попадает в тишину.
 function silenceAt() {
   const d = audio.duration;
   if (isFinite(d) && d > 0.5) return Math.max(0, d - 0.35);
@@ -925,6 +1002,7 @@ function silenceAt() {
 }
 
 function stop() {
+  clearPhraseTimer();
   audio.pause();
   state.phase = 'speech';
   setPlaying(false);
@@ -1224,6 +1302,15 @@ function lessonFromZip(files) {
   const sound = files[audioName];
   if (!sound) throw new Error('no audio in the file');
   if (!Array.isArray(data.phrases) || !data.phrases.length) throw new Error('no phrases in the lesson');
+  // Тайминги — только числа; битую фразу помечаем пустой (t1 = t0),
+  // чтобы плеер её пропустил, а не завис на ней.
+  data.phrases.forEach(p => {
+    const t0 = Number(p.t0), t1 = Number(p.t1);
+    p.t0 = isFinite(t0) && t0 >= 0 ? t0 : 0;
+    p.t1 = isFinite(t1) && t1 > p.t0 ? t1 : p.t0;
+    const t2 = Number(p.t2);
+    if (isFinite(t2) && t2 > p.t1) p.t2 = t2; else delete p.t2;
+  });
   return { data, blob: new Blob([sound], { type: 'audio/mpeg' }) };
 }
 
@@ -2624,23 +2711,35 @@ function afterPause() {
     return;
   }
   if (state.auto && state.i < DATA.phrases.length - 1) {
-    state.i += 1;
-    state.rep = 0;
-    savePos();
-    updateMediaPosition();
-    render();
-    playCurrent();
-  } else {
-    stop();
+    const n = firstPlayable(state.i + 1);
+    if (n >= 0) {
+      state.i = n;
+      state.rep = 0;
+      savePos();
+      updateMediaPosition();
+      render();
+      playCurrent();
+      return;
+    }
   }
+  stop();
 }
 
 audio.addEventListener('timeupdate', () => {
   updateStatus();
   if (!state.playing || state.phase !== 'speech') return;
-  const p = phrase();
+  // Таймер — основной переход, это страховка притормозившего браузера.
   // Запас 0.02 с — чтобы не проскочить конец фразы между событиями timeupdate
-  if (audio.currentTime >= p.t1 - 0.02) onPhraseEnd();
+  if (audio.currentTime >= phraseEndTime() - 0.02) onPhraseEnd();
+});
+
+// Аудио не загрузилось или не декодировалось — говорим об этом, а не молчим
+audio.addEventListener('error', () => {
+  if (!audio.currentSrc) return;  // src уже убрали при закрытии урока
+  clearPhraseTimer();
+  setPlaying(false);
+  updateStatus();
+  stPhrase.textContent = 'Audio error';
 });
 
 // Во время паузы звук играет тихий участок в конце урока. Если он закончился
