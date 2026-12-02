@@ -512,6 +512,13 @@ def github_get_file(token, repo, branch, path):
         return None
 
 
+def player_build():
+    """Отпечаток текущей сборки плеера — тот же, что попадает в player.html."""
+    html = build_player_html("Lessons")
+    m = re.search(r'<meta name="ss-build" content="([^"]+)"', html)
+    return m.group(1) if m else ""
+
+
 def update_player_on_github(token, repo, branch, folder):
     """Проверяет плеер в репозитории и обновляет его, если он устарел.
 
@@ -531,10 +538,12 @@ def update_player_on_github(token, repo, branch, folder):
             continue
         github_put_file(token, repo, branch, prefix + name, content, message)
         changed.append(name)
+    ver = player_build()
     if not changed:
-        return False, "Плеер уже актуален — обновлять нечего."
-    return True, "Плеер обновлён: " + ", ".join(changed) + ".\n\n" \
-                 "На телефоне откройте настройки плеера и нажмите «Check for updates»."
+        return False, f"Плеер уже актуален — версия {ver}, обновлять нечего."
+    return True, f"Плеер обновлён до версии {ver}: " + ", ".join(changed) + ".\n\n" \
+                 "На телефоне откройте настройки плеера и нажмите «Check for updates» — " \
+                 "там будет видна версия на сервере."
 
 
 def fetch_british_voices(api_key, model_id=None):
@@ -947,7 +956,7 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#171512">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -962,7 +971,7 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   [hidden] { display: none !important; }
-  html, body { margin: 0; height: 100%; }
+  html, body { margin: 0; height: 100%; touch-action: manipulation; }
   body {
     background: var(--bg); color: var(--text);
     font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -994,7 +1003,7 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   .gear[aria-expanded="true"] { color: var(--accent); border-color: var(--line); background: var(--card); }
 
   main { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; gap: 10px; min-height: 120px; overflow-y: auto; overflow-x: hidden; }
-  .phrase-block { display: flex; flex-direction: column; gap: 10px; width: 100%; }
+  .phrase-block { display: flex; flex-direction: column; gap: 10px; width: 100%; touch-action: pan-y; }
   .phrase {
     font-size: var(--size, 26px); line-height: 1.35; font-weight: 600;
     text-align: center; overflow-wrap: anywhere;
@@ -1008,6 +1017,32 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   /* Текст скрыт глазиком: вместо слов — большая полупрозрачная иконка */
   .phrase.hidden-text { display: flex; align-items: center; justify-content: center; min-height: 1.35em; }
   .phrase.hidden-text svg { width: 1.6em; height: 1.6em; opacity: .18; }
+
+  /* Режим концентрации: интерфейс гаснет на месте, текст переезжает в центр экрана.
+     Элементы остаются в потоке и только теряют прозрачность — поэтому во время
+     перехода ничего не «подпрыгивает» и не оказывается над текстом. */
+  header, .tracks, .controls, .status {
+    transition: opacity .3s ease, transform .3s ease;
+  }
+  main { transition: padding .3s ease; }
+  .phrase-block { transition: transform .3s ease; }
+  body.focus header { opacity: 0; transform: translateY(-24px); pointer-events: none; }
+  body.focus .tracks { opacity: 0; transform: translateY(24px); pointer-events: none; }
+  body.focus .controls { opacity: 0; transform: translateY(24px); pointer-events: none; }
+  body.focus .status { opacity: 0; transform: translateY(24px); pointer-events: none; }
+  /* Воздух по краям: текст не прилипает к границам экрана.
+     overflow: visible — сдвинутый блок не создаёт прокрутку и не обрезается. */
+  body.focus { overflow: hidden; }
+  body.focus main { padding: 4vh 5vw; overflow: visible; }
+  /* Длинная фраза переносится и не вылезает за края экрана */
+  body.focus .phrase { overflow-wrap: break-word; word-break: break-word; hyphens: auto; }
+  /* Увеличение — через размер шрифта, а не transform: текст переносится по ширине экрана.
+     Коэффициент подгоняется под высоту экрана (см. fitFocusText), чтобы текст
+     помещался целиком и прокрутка не требовалась. */
+  body.focus .phrase { font-size: calc(var(--size, 26px) * var(--focus-k, 1.18)); }
+  body.focus .sub { font-size: calc(var(--size, 26px) * var(--focus-k, 1.18) * 0.55); }
+  body.focus .sub.ipa { font-size: calc(var(--size, 26px) * var(--focus-k, 1.18) * 0.5); }
+  body.focus .sub.notes { font-size: calc(var(--size, 26px) * var(--focus-k, 1.18) * 0.45); }
   .sub { font-size: calc(var(--size, 26px) * 0.55); line-height: 1.4; color: var(--muted); text-align: center; }
   .sub:empty { display: none; }
   .sub.ipa { color: var(--accent); font-size: calc(var(--size, 26px) * 0.5); }
@@ -1091,13 +1126,6 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   .dots i.on { background: var(--muted); }
   .bar { height: 2px; border-radius: 1px; background: var(--line); overflow: hidden; }
   .bar-fill { width: 0; height: 100%; background: var(--accent); border-radius: 1px; }
-  /* Полоса — ещё и перемотка: тап переводит к нужной фразе */
-  .bar.hit { position: relative; height: 14px; background: none; overflow: visible; cursor: pointer; touch-action: none; }
-  .bar.hit::before {
-    content: ''; position: absolute; left: 0; right: 0; top: 6px; height: 2px;
-    border-radius: 1px; background: var(--line);
-  }
-  .bar.hit .bar-fill { position: absolute; left: 0; top: 6px; height: 2px; }
 
   /* Меню уроков */
   .sheet {
@@ -1385,9 +1413,14 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
       <div class="set-group">
         <div class="set-title">App</div>
         <div class="set-row">
+          <button class="chip" id="auto-focus" aria-pressed="false">Focus in landscape</button>
+          <span class="set-hint">Turn it on when you rotate the phone sideways</span>
+        </div>
+        <div class="set-row">
           <button class="chip" id="app-update" aria-label="Check for a new player version">Check for updates</button>
         </div>
         <div class="set-hint" id="app-status">Player version: <span id="app-ver">—</span></div>
+        <div class="set-hint" id="app-remote" hidden>On the server: <span id="app-remote-ver">—</span></div>
       </div>
     </div>
   </div>
@@ -1399,7 +1432,7 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
     <span class="dots" id="st-dots" aria-hidden="true"></span>
     <span id="st-time">0:00 / 0:00</span>
   </div>
-  <div class="bar hit" id="bar" role="slider" aria-label="Lesson progress: tap to jump to a phrase" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="bar-fill" id="bar-fill"></div></div>
+  <div class="bar" id="bar" role="progressbar" aria-label="Lesson progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="bar-fill" id="bar-fill"></div></div>
 </div>
 
 <audio id="audio" preload="auto"></audio>
@@ -1497,6 +1530,7 @@ const state = {
   listened: 10,    // сколько фраз нужно прослушать, чтобы урок считался пройденным
   hidden: false,   // текст фразы скрыт (глазик в шапке)
   loop: false,     // зациклить текущую фразу
+  autoFocus: false, // включать режим концентрации в горизонтальной ориентации
   playing: false,
   settings: false,
   rep: 0,          // текущий повтор фразы (с 0)
@@ -1592,6 +1626,7 @@ function load() {
     if (Number.isInteger(saved.listened) && saved.listened >= 1 && saved.listened <= 200) state.listened = saved.listened;
     if (typeof saved.hidden === 'boolean') state.hidden = saved.hidden;
     if (typeof saved.loop === 'boolean') state.loop = saved.loop;
+    if (typeof saved.autoFocus === 'boolean') state.autoFocus = saved.autoFocus;
   } catch (e) {}
 }
 
@@ -1600,7 +1635,7 @@ function save() {
     localStorage.setItem('ss-player:settings', JSON.stringify({
       tracks: state.tracks, auto: state.auto, size: state.size, speed: state.speed,
       repeats: state.repeats, pause: state.pause, listened: state.listened,
-      hidden: state.hidden, loop: state.loop,
+      hidden: state.hidden, loop: state.loop, autoFocus: state.autoFocus,
     }));
   } catch (e) {}
 }
@@ -1651,6 +1686,19 @@ function elapsedBefore(i) {
   return speech / speed + pauses;
 }
 
+// Показанная позиция урока. Во время прослушивания только растёт:
+// на стыке фраз и пауз расчёт может на миг дать меньше, и полоса дёргалась бы.
+let shownPos = 0;
+
+function resetProgress() {
+  shownPos = elapsedBefore(state.i);
+  const all = lessonPlan().total;
+  const pct = all > 0 ? Math.min(100, Math.max(0, shownPos / all * 100)) : 0;
+  barTarget = barShown = pct;
+  barFill.style.width = pct.toFixed(2) + '%';
+  barEl.setAttribute('aria-valuenow', String(Math.round(pct)));
+}
+
 function updateStatus() {
   const p = phrase();
   const plan = lessonPlan();
@@ -1662,24 +1710,26 @@ function updateStatus() {
   let pos = elapsedBefore(state.i);
   if (state.playing) {
     if (state.phase === 'pause') {
+      // Фраза уже сыграна целиком, идёт пауза после повтора rep
       const left = Math.max(0, (state.pauseUntil - performance.now()) / 1000);
-      pos += d * state.rep / speed + pauseLen * state.rep + (pauseLen - left);
+      pos += d * (state.rep + 1) / speed + pauseLen * state.rep + (pauseLen - left);
     } else {
       const inPhrase = Math.max(0, audio.currentTime - (p.t0 || 0));
       pos += (d * state.rep + inPhrase) / speed + pauseLen * state.rep;
     }
   }
   pos = Math.min(pos, all);
+  if (pos > shownPos) shownPos = pos;
   stPhrase.textContent = DATA.phrases.length ? (state.i + 1) + ' / ' + DATA.phrases.length : '—';
-  stTime.textContent = fmt(pos) + ' / ' + fmt(all);
-  const pct = all > 0 ? Math.min(100, Math.max(0, pos / all * 100)) : 0;
+  stTime.textContent = fmt(shownPos) + ' / ' + fmt(all);
+  // Полоса — только индикатор общего прогресса: доля пройденного времени урока
+  const pct = all > 0 ? Math.min(100, Math.max(0, shownPos / all * 100)) : 0;
   barTarget = pct;
   barEl.setAttribute('aria-valuenow', String(Math.round(pct)));
   renderDots();
 }
 
-// Полоса догоняет реальную позицию плавно: каждый кадр подтягиваем её
-// к цели, а не перескакиваем. При перемотке тапом — сразу к цели.
+// Полоса плавно догоняет реальную позицию: каждый кадр подтягиваем её к цели.
 let barTarget = 0;
 let barShown = 0;
 function barTick() {
@@ -1727,8 +1777,9 @@ function render() {
     const el = subEls[k];
     el.textContent = state.hidden ? '' : (state.tracks[k] ? (p[k] || '') : '');
   });
-  // Глазик: открытый — текст виден, зачёркнутый — скрыт
-  eyeBtn.setAttribute('aria-pressed', state.hidden ? 'false' : 'true');
+  // Глазик: по умолчанию текст виден и кнопка не активна.
+  // Нажали — текст скрыт, кнопка подсвечена (как включённая петля).
+  eyeBtn.setAttribute('aria-pressed', state.hidden ? 'true' : 'false');
   eyeBtn.setAttribute('aria-label', state.hidden ? 'Show text' : 'Hide text');
   eyeBtn.title = state.hidden ? 'Show text' : 'Hide text';
   eyeBtn.querySelector('.ico-eye').hidden = state.hidden;
@@ -1740,6 +1791,10 @@ function render() {
   speedEl.textContent = Math.round(state.speed * 100) + '%';
   autoBtn.setAttribute('aria-pressed', state.auto ? 'true' : 'false');
   autoBtn.classList.toggle('on', state.auto);
+  // Авто-концентрация при повороте в горизонталь
+  const afBtn = document.getElementById('auto-focus');
+  afBtn.setAttribute('aria-pressed', state.autoFocus ? 'true' : 'false');
+  afBtn.classList.toggle('on', state.autoFocus);
   document.querySelectorAll('.track').forEach(b => {
     const k = b.dataset.track;
     if (!k) return;
@@ -1767,6 +1822,9 @@ function render() {
   audio.playbackRate = state.speed;
   updateStatus();
   save();
+  // В режиме концентрации длина фразы может отличаться — подгоняем увеличение.
+  // Проверка на focus идёт первой: до загрузки скрипта режим выключен.
+  if (document.body.classList.contains('focus') && !phraseBusy && !phSwiping) refitFocus();
 }
 
 function setPlaying(on) {
@@ -1797,6 +1855,7 @@ function playPhrase() {
 
 function playCurrent() {
   state.rep = 0;
+  resetProgress();
   playPhrase();
 }
 
@@ -1845,9 +1904,9 @@ function go(delta) {
   savePos();
   updateMediaPosition();
   render();
-  // Перемотка — сразу к цели, без «догоняния»
-  barShown = barTarget;
-  barFill.style.width = barShown.toFixed(2) + '%';
+  // Переход к другой фразе — полоса сразу встаёт на новое место
+  resetProgress();
+  updateStatus();
   if (wasPlaying) playCurrent();
 }
 
@@ -1858,6 +1917,9 @@ function toStart() {
   savePos();
   try { audio.currentTime = phrase().t0 || 0; } catch (e) {}
   render();
+  // Начало урока — полоса тоже возвращается в начало
+  resetProgress();
+  updateStatus();
 }
 
 // --- Свайп по фразе: следующая/предыдущая как соседние страницы ---
@@ -1866,7 +1928,7 @@ let suppressPhraseClick = false;
 
 function reboundPhrase() {
   phraseBlock.style.transition = 'transform .18s ease';
-  phraseBlock.style.transform = '';
+  phraseBlock.style.transform = blockTransform(0);
   setTimeout(() => { phraseBlock.style.transition = ''; }, 200);
 }
 
@@ -1909,11 +1971,12 @@ function slidePhrase(dir, startOffset) {
   // Новая фраза ждёт за противоположным краем экрана
   const w = window.innerWidth;
   phraseBlock.style.transition = 'none';
-  phraseBlock.style.transform = 'translateX(' + (dir > 0 ? w : -w) + 'px)';
+  phraseBlock.style.transform = blockTransform(dir > 0 ? w : -w);
 
   state.i = target;
   state.rep = 0;
   savePos();
+  resetProgress();
   render();
 
   void phraseBlock.offsetWidth;
@@ -1922,13 +1985,15 @@ function slidePhrase(dir, startOffset) {
   ghost.style.transition = 'transform ' + dur + 'ms ' + ease;
   ghost.style.transform = 'translateX(' + (dir > 0 ? -w : w) + 'px)';
   phraseBlock.style.transition = 'transform ' + dur + 'ms ' + ease;
-  phraseBlock.style.transform = 'translateX(0)';
+  phraseBlock.style.transform = blockTransform(0);
   if (wasPlaying) playCurrent();
 
   setTimeout(() => {
     ghost.remove();
     phraseBlock.style.transition = '';
-    phraseBlock.style.transform = '';
+    phraseBlock.style.transform = blockTransform(0);
+    // Новая фраза может быть длиннее — подгоняем увеличение под экран
+    refitFocus();
     phraseBusy = false;
   }, dur + 20);
 }
@@ -1966,7 +2031,7 @@ phraseEl.addEventListener('pointermove', e => {
   }
   if (phAxis !== 'x') return;
   phDX = dx;
-  phraseBlock.style.transform = 'translateX(' + phraseShift(dx) + 'px)';
+  phraseBlock.style.transform = blockTransform(phraseShift(dx));
   if (e.cancelable) e.preventDefault();
 }, { passive: false });
 
@@ -2461,6 +2526,127 @@ document.addEventListener('touchmove', e => {
 }, { passive: true });
 document.addEventListener('touchend', () => { pullStart = null; });
 
+// --- Режим концентрации: два пальца на экране, разводим — интерфейс уходит ---
+// Состояние не запоминается: при следующем открытии плеер снова развёрнут.
+// Слушаем весь документ: палец может лежать и на тексте, и рядом с ним.
+let pinchStart = 0;
+let pinchDone = false;
+
+function pinchDistance(touches) {
+  const dx = touches[0].clientX - touches[1].clientX;
+  const dy = touches[0].clientY - touches[1].clientY;
+  return Math.hypot(dx, dy);
+}
+
+// Сдвиг блока по вертикали в режиме концентрации. Учитывается во всех
+// transform блока (свайп, возврат), иначе текст «прыгал» бы при жестах.
+let focusShift = 0;
+function blockTransform(x) {
+  const parts = [];
+  if (x) parts.push('translateX(' + x + 'px)');
+  if (focusShift) parts.push('translateY(' + focusShift + 'px)');
+  return parts.join(' ');
+}
+
+function setFocus(on) {
+  const block = document.getElementById('phrase-block');
+  if (!on) {
+    focusShift = 0;
+    document.body.classList.remove('focus');
+    document.body.style.removeProperty('--focus-k');
+    block.style.transform = blockTransform(0);
+    return;
+  }
+  document.body.classList.add('focus');
+  refitFocus();
+}
+
+// Подгоняет увеличенный текст под экран: если фраза не помещается по высоте,
+// коэффициент уменьшается, чтобы всё было видно без прокрутки.
+function fitFocusText() {
+  document.body.style.setProperty('--focus-k', '1.18');
+  const block = document.getElementById('phrase-block');
+  const avail = window.innerHeight * 0.86;
+  const h = block.offsetHeight;   // замер уже с увеличенным шрифтом
+  if (h > avail) {
+    const k = Math.max(0.6, 1.18 * avail / h);
+    document.body.style.setProperty('--focus-k', k.toFixed(3));
+  }
+}
+
+// Пересчитывает размер шрифта и сдвиг блока, чтобы его центр совпал с центром экрана
+function refitFocus() {
+  if (!document.body.classList.contains('focus')) return;
+  const block = document.getElementById('phrase-block');
+  focusShift = 0;
+  block.style.transform = '';
+  fitFocusText();
+  const r = block.getBoundingClientRect();
+  // Оптический центр: поднимаем текст на полстроки — так композиция
+  // кажется ровнее, хотя геометрически блок оказывается чуть выше центра.
+  const fs = parseFloat(getComputedStyle(phraseEl).fontSize) || 26;
+  const line = fs * 1.35 * 0.5;
+  focusShift = Math.round(window.innerHeight / 2 - (r.top + r.height / 2) - line);
+  block.style.transform = blockTransform(0);
+}
+
+// Поворот экрана или изменение размера окна — пересчитываем сдвиг
+window.addEventListener('resize', () => {
+  if (document.body.classList.contains('focus')) setFocus(true);
+});
+
+// Авто-концентрация: повернул телефон горизонтально — режим включился,
+// вернул вертикально — выключился. Срабатывает только на смене ориентации.
+const landscape = window.matchMedia('(orientation: landscape)');
+function autoFocusOnRotate() {
+  if (state.autoFocus) setFocus(landscape.matches);
+}
+landscape.addEventListener('change', autoFocusOnRotate);
+
+// Кнопка в настройках: включить/выключить авто-концентрацию
+document.getElementById('auto-focus').addEventListener('click', () => {
+  state.autoFocus = !state.autoFocus;
+  render();
+  // Включили, а телефон уже лежит горизонтально — сразу переходим в режим
+  if (state.autoFocus) setFocus(landscape.matches);
+});
+
+document.addEventListener('touchstart', e => {
+  if (e.touches.length !== 2) { pinchStart = 0; return; }
+  pinchStart = pinchDistance(e.touches);
+  pinchDone = false;
+}, { passive: true });
+
+document.addEventListener('touchmove', e => {
+  if (!pinchStart || e.touches.length !== 2 || pinchDone) return;
+  const d = pinchDistance(e.touches);
+  const focused = document.body.classList.contains('focus');
+  // Развели на 50 px — включаем, свели на 50 px — выключаем
+  if (!focused && d - pinchStart > 50) { pinchDone = true; setFocus(true); }
+  else if (focused && pinchStart - d > 50) { pinchDone = true; setFocus(false); }
+  if (e.cancelable) e.preventDefault();
+}, { passive: false });
+
+document.addEventListener('touchend', e => {
+  if (e.touches.length < 2) pinchStart = 0;
+}, { passive: true });
+document.addEventListener('touchcancel', () => { pinchStart = 0; }, { passive: true });
+
+// Двойной тап по пустому месту — переключает режим концентрации.
+// По самому тексту двойной тап по-прежнему ставит закладку.
+let focusTapTimer = null;
+document.addEventListener('click', e => {
+  if (phraseBlock.contains(e.target)) return;
+  if (e.target.closest('button, input, .sheet, .bar')) return;
+  if (focusTapTimer) {
+    clearTimeout(focusTapTimer);
+    focusTapTimer = null;
+    setFocus(!document.body.classList.contains('focus'));
+    return;
+  }
+  focusTapTimer = setTimeout(() => { focusTapTimer = null; }, 280);
+});
+
 function isFav(item) { return !!(item && item.favorite); }
 function isTrashed(item) { return !!(item && item.trashed); }
 
@@ -2820,6 +3006,8 @@ async function openLesson(key) {
     });
   }
   updateMediaPosition();
+  // Новый урок — прогресс начинается с его сохранённой фразы
+  resetProgress();
   render();
 }
 
@@ -2834,6 +3022,7 @@ function clearCurrent() {
   state.phase = 'speech';
   titleBtn.textContent = 'Lessons';
   document.title = 'Lessons';
+  shownPos = 0;
   render();
 }
 
@@ -3511,31 +3700,6 @@ document.getElementById('listened-more').addEventListener('click', () => {
 // Шестерёнка открывает шторку настроек
 document.getElementById('gear').addEventListener('click', () => openSettings());
 
-// Тап по полосе: перейти к фразе, которая идёт в этом месте урока
-function seekToFraction(frac) {
-  if (!DATA.phrases.length) return;
-  const all = lessonPlan().total;
-  if (!(all > 0)) return;
-  const target = Math.min(all, Math.max(0, frac * all));
-  let idx = 0;
-  for (let k = 0; k < DATA.phrases.length; k++) {
-    if (elapsedBefore(k) <= target) idx = k; else break;
-  }
-  const wasPlaying = state.playing;
-  stop();
-  state.i = idx;
-  state.rep = 0;
-  savePos();
-  updateMediaPosition();
-  render();
-  if (wasPlaying) playCurrent();
-}
-barEl.addEventListener('click', e => {
-  const r = barEl.getBoundingClientRect();
-  if (!r.width) return;
-  seekToFraction((e.clientX - r.left) / r.width);
-});
-
 // Двойной тап по английскому тексту — закладка фразы.
 // Одиночный тап ничего не делает: случайное касание не ставит закладку.
 let markTapTimer = null;
@@ -3622,6 +3786,8 @@ const BUILD = (document.querySelector('meta[name="ss-build"]') || {}).content ||
 const APP_VER = document.getElementById('app-ver');
 const APP_STATUS = document.getElementById('app-status');
 const APP_BTN = document.getElementById('app-update');
+const APP_REMOTE = document.getElementById('app-remote');
+const APP_REMOTE_VER = document.getElementById('app-remote-ver');
 if (APP_VER) APP_VER.textContent = BUILD || 'dev';
 
 function appStatus(text) {
@@ -3639,6 +3805,9 @@ async function appCheck() {
     const m = text.match(/<meta name="ss-build" content="([^"]+)"/);
     const remote = m ? m[1] : '';
     if (!remote) { appStatus('Could not read the version on the server'); return; }
+    // Показываем обе версии, чтобы было видно, обновилось ли
+    if (APP_REMOTE_VER) APP_REMOTE_VER.textContent = remote;
+    if (APP_REMOTE) APP_REMOTE.hidden = false;
     if (remote === BUILD) { appStatus('Up to date: ' + BUILD); return; }
     appStatus('New version ' + remote + ' — updating…');
     // Сносим кэш Service Worker и перезагружаем страницу с обходом кэша
@@ -3733,6 +3902,8 @@ loadPlays();
 if (!gh.repo) ghFromLocation();
 ghStatus(gh.token ? 'Token saved on this device' : 'Fine-grained token · this repo · Contents RW');
 render();
+// Авто-концентрация включена, а телефон уже лежит горизонтально
+if (state.autoFocus && landscape.matches) setFocus(true);
 // Офлайн-режим: страница и список уроков кэшируются, уроки лежат в IndexedDB
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
@@ -6800,6 +6971,15 @@ def run_gui(problems, dnd):
                     preview_btn.configure(state="normal")
                     status_var.set("Не удалось обновить плеер")
                     err(f"Не удалось обновить плеер на GitHub:\n{m[1]}")
+                elif m[0] == "player_auto_done":
+                    # Автообновление при запуске: тихо, только журнал и статус
+                    if m[1]:
+                        log_line("☁ Плеер обновлён при запуске: " + m[2].split("\n")[0])
+                        status_var.set("Плеер обновлён на GitHub")
+                    else:
+                        log_line("· Плеер на GitHub актуален")
+                elif m[0] == "player_auto_error":
+                    log_line("⚠ Плеер при запуске не обновлён: " + m[1])
                 elif m[0] == "gh_player_done":
                     for w in root.winfo_children():
                         cb = getattr(w, "_gh_player_done", None)
@@ -7155,6 +7335,28 @@ def run_gui(problems, dnd):
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def auto_update_player():
+        """Тихо обновляет плеер на GitHub при запуске приложения.
+
+        Работает в фоне и ничего не блокирует. Если токена нет или нет связи —
+        просто пишет строку в журнал. Уроки не трогаются.
+        """
+        token = load_github_key()
+        if not token:
+            return
+        repo = settings.get("github_repo") or GITHUB_DEFAULT_REPO
+        branch = settings.get("github_branch") or GITHUB_DEFAULT_BRANCH
+        folder = (settings.get("github_dir") or GITHUB_DEFAULT_DIR).strip("/")
+
+        def worker():
+            try:
+                changed, text = update_player_on_github(token, repo, branch, folder)
+                q.put(("player_auto_done", changed, text))
+            except Exception as e:
+                q.put(("player_auto_error", str(e)))
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def export_lesson_v2():
         """Собирает уроки формата 2 и сразу выгружает их в GitHub для синхронизации.
 
@@ -7345,7 +7547,7 @@ def run_gui(problems, dnd):
                            "Он хранится в защищённом хранилище Windows (Credential Manager), а не в папке проекта.",
                  bg=p["app"], fg=p["muted"], font=F_SMALL, anchor="w", justify="left").pack(
             fill="x", padx=18, pady=(10, 0))
-        status = tk.StringVar(value="")
+        status = tk.StringVar(value=f"Версия плеера в приложении: {player_build()}")
         tk.Label(dlg, textvariable=status, bg=p["app"], fg=p["muted"], font=F_SMALL,
                  anchor="w", justify="left", wraplength=520).pack(fill="x", padx=18, pady=(8, 0))
 
@@ -7457,6 +7659,8 @@ def run_gui(problems, dnd):
     poll_voices()
     poll_previews()
     poll_ipa()
+    # Плеер на GitHub обновляется сам при запуске — в фоне, без окон
+    auto_update_player()
 
     # Размер окна — по содержимому, чтобы все элементы помещались сразу
     root.update_idletasks()
