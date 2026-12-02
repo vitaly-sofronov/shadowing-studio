@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="4a5c8d3585">
+<meta name="ss-build" content="3c03979fcc">
 <title>Lessons</title>
 <style>
   :root {
@@ -78,6 +78,9 @@
   /* Пока слово выделено долгим нажатием, текст становится выделяемым:
      иначе браузер не отдаёт выделение в буфер обмена и в переводчик. */
   .phrase.selecting { user-select: text; -webkit-user-select: text; }
+  /* Выделение — жёлтым из нашей палитры, текст остаётся тёмным и читаемым */
+  .phrase.selecting ::selection { background: #f5c542; color: #1a120a; }
+  .phrase.selecting::selection { background: #f5c542; color: #1a120a; }
   /* Закладка фразы: подсвечивается только текст */
   .phrase.marked { color: var(--accent); }
   /* Текст скрыт глазиком: вместо слов — большая полупрозрачная иконка */
@@ -145,6 +148,12 @@
 
   .settings { display: none; flex-direction: column; gap: 10px; padding-top: 6px; }
   .settings.open { display: flex; }
+  /* Настройки длиннее шторки: прокручиваем их, а не тянем шторку вниз */
+  #settings-sheet .settings {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    scrollbar-width: none; -ms-overflow-style: none;
+  }
+  #settings-sheet .settings::-webkit-scrollbar { width: 0; height: 0; }
   /* Шторка настроек: группы с подписями, как в приложении */
   .set-group { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }
   .set-group:last-of-type { border-bottom: 0; }
@@ -1098,6 +1107,7 @@ let suppressPhraseClick = false;
 let phraseDownAt = 0;   // когда нажали на фразу: по нему отличаем тап от выделения
 let phraseHoldTimer = null;   // долгое нажатие: выделяем слово под пальцем
 let phraseHeld = false;       // выделение уже началось — тап не засчитываем
+let phraseSel = null;         // исходное слово выделения: { node, a, b }
 
 // Выделен ли сейчас текст фразы (долгое нажатие, протяжка по тексту)
 function phraseHasSelection() {
@@ -1106,8 +1116,9 @@ function phraseHasSelection() {
   return phraseEl.contains(sel.getRangeAt(0).commonAncestorContainer);
 }
 
-// Слово под точкой (x, y) — для выделения долгим нажатием
-function wordRangeAt(x, y) {
+// Слово под точкой (x, y) — для выделения долгим нажатием.
+// Возвращает границы слова в тексте фразы: { node, a, b }.
+function wordAt(x, y) {
   let node = null, offset = 0;
   if (document.caretRangeFromPoint) {
     const r = document.caretRangeFromPoint(x, y);
@@ -1124,18 +1135,56 @@ function wordRangeAt(x, y) {
   while (a > 0 && isWord(text[a - 1])) a--;
   while (b < text.length && isWord(text[b])) b++;
   if (b <= a) return null;
+  return { node, a, b };
+}
+
+// Точка вставки под пальцем: { node, offset } — для протяжки выделения
+function caretAt(x, y) {
+  if (document.caretRangeFromPoint) {
+    const r = document.caretRangeFromPoint(x, y);
+    if (r) return { node: r.startContainer, offset: r.startOffset };
+  } else if (document.caretPositionFromPoint) {
+    const p = document.caretPositionFromPoint(x, y);
+    if (p) return { node: p.offsetNode, offset: p.offset };
+  }
+  return null;
+}
+
+// Выделение от слова под пальцем до точки (x, y): тянем вправо или влево —
+// захватываем соседние слова. Начало выделения — граница исходного слова.
+function extendSelectionTo(x, y) {
+  if (!phraseSel) return;
+  const c = caretAt(x, y);
+  if (!c || !phraseEl.contains(c.node)) return;
   const range = document.createRange();
-  range.setStart(node, a);
-  range.setEnd(node, b);
-  return range;
+  const start = phraseSel.node, end = c.node;
+  // Сравниваем позиции: если палец левее начала слова — выделяем назад
+  const probe = document.createRange();
+  probe.setStart(start, phraseSel.a);
+  probe.setEnd(start, phraseSel.a);
+  const after = probe.comparePoint(end, c.offset);
+  if (after < 0) {
+    range.setStart(end, c.offset);
+    range.setEnd(start, phraseSel.b);
+  } else {
+    range.setStart(start, phraseSel.a);
+    range.setEnd(end, c.offset);
+  }
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
 }
 
 function selectWordAt(x, y) {
-  const range = wordRangeAt(x, y);
-  if (!range) return false;
+  const w = wordAt(x, y);
+  if (!w) return false;
   // На время выделения разрешаем выделение в CSS: при user-select: none
   // браузер не отдаёт текст в буфер обмена и в переводчик.
   phraseEl.classList.add('selecting');
+  phraseSel = w;
+  const range = document.createRange();
+  range.setStart(w.node, w.a);
+  range.setEnd(w.node, w.b);
   const sel = window.getSelection();
   sel.removeAllRanges();
   sel.addRange(range);
@@ -1147,6 +1196,7 @@ function clearPhraseSelection() {
   const sel = window.getSelection && window.getSelection();
   if (sel && !sel.isCollapsed && phraseHasSelection()) sel.removeAllRanges();
   phraseEl.classList.remove('selecting');
+  phraseSel = null;
 }
 
 function clearPhraseHold() {
@@ -1252,7 +1302,9 @@ phraseEl.addEventListener('pointerdown', e => {
     if (!phActive || phSwiping) return;
     if (selectWordAt(hx, hy)) {
       phraseHeld = true;
-      phActive = false;   // дальше жест не обрабатываем: идёт выделение
+      phActive = false;   // свайп фразы отменён: идёт выделение
+      // Захватываем палец: дальше тянем выделение, а не фразу
+      try { phraseEl.setPointerCapture(e.pointerId); } catch (err) {}
     }
   }, 450);
   // Мышь ведём и за пределами текста; для касаний захватим после определения оси
@@ -1262,6 +1314,12 @@ phraseEl.addEventListener('pointerdown', e => {
 });
 
 phraseEl.addEventListener('pointermove', e => {
+  // Выделение уже началось: тянем его вправо или влево, захватывая соседние слова
+  if (phraseHeld) {
+    if (e.cancelable) e.preventDefault();
+    extendSelectionTo(e.clientX, e.clientY);
+    return;
+  }
   if (!phActive) return;
   const dx = e.clientX - phStartX, dy = e.clientY - phStartY;
   if (!phAxis) {
@@ -1281,6 +1339,11 @@ phraseEl.addEventListener('pointermove', e => {
 
 function endPhraseSwipe(e) {
   clearPhraseHold();
+  if (phraseHeld) {
+    // Отпустили палец после выделения: выделение остаётся, тап не засчитываем
+    try { phraseEl.releasePointerCapture(e.pointerId); } catch (err) {}
+    return;
+  }
   if (!phActive) return;
   phActive = false;
   try { phraseEl.releasePointerCapture(e.pointerId); } catch (err) {}
@@ -1668,7 +1731,7 @@ function sheetDrag(overlay, body, grab, onClose, onSwipeRight, onSwipeLeft) {
 
   // Тянем за содержимое; вниз — только когда список прокручен в самый верх
   body.addEventListener('touchstart', e => {
-    const list = e.target.closest('.lessons, .marks-list');
+    const list = e.target.closest('.lessons, .marks-list, .settings');
     begin(e.touches[0].clientX, e.touches[0].clientY, !(list && list.scrollTop > 0));
   }, { passive: true });
   body.addEventListener('touchmove', e => {
