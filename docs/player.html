@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="aae2b5e5df">
+<meta name="ss-build" content="b93fc8b0d2">
 <title>Lessons</title>
 <style>
   :root {
@@ -459,6 +459,10 @@
       <div class="set-group">
         <div class="set-title">App</div>
         <div class="set-row">
+          <button class="chip" id="auto-focus" aria-pressed="false">Focus in landscape</button>
+          <span class="set-hint">Turn it on when you rotate the phone sideways</span>
+        </div>
+        <div class="set-row">
           <button class="chip" id="app-update" aria-label="Check for a new player version">Check for updates</button>
         </div>
         <div class="set-hint" id="app-status">Player version: <span id="app-ver">—</span></div>
@@ -572,6 +576,7 @@ const state = {
   listened: 10,    // сколько фраз нужно прослушать, чтобы урок считался пройденным
   hidden: false,   // текст фразы скрыт (глазик в шапке)
   loop: false,     // зациклить текущую фразу
+  autoFocus: false, // включать режим концентрации в горизонтальной ориентации
   playing: false,
   settings: false,
   rep: 0,          // текущий повтор фразы (с 0)
@@ -667,6 +672,7 @@ function load() {
     if (Number.isInteger(saved.listened) && saved.listened >= 1 && saved.listened <= 200) state.listened = saved.listened;
     if (typeof saved.hidden === 'boolean') state.hidden = saved.hidden;
     if (typeof saved.loop === 'boolean') state.loop = saved.loop;
+    if (typeof saved.autoFocus === 'boolean') state.autoFocus = saved.autoFocus;
   } catch (e) {}
 }
 
@@ -675,7 +681,7 @@ function save() {
     localStorage.setItem('ss-player:settings', JSON.stringify({
       tracks: state.tracks, auto: state.auto, size: state.size, speed: state.speed,
       repeats: state.repeats, pause: state.pause, listened: state.listened,
-      hidden: state.hidden, loop: state.loop,
+      hidden: state.hidden, loop: state.loop, autoFocus: state.autoFocus,
     }));
   } catch (e) {}
 }
@@ -831,6 +837,10 @@ function render() {
   speedEl.textContent = Math.round(state.speed * 100) + '%';
   autoBtn.setAttribute('aria-pressed', state.auto ? 'true' : 'false');
   autoBtn.classList.toggle('on', state.auto);
+  // Авто-концентрация при повороте в горизонталь
+  const afBtn = document.getElementById('auto-focus');
+  afBtn.setAttribute('aria-pressed', state.autoFocus ? 'true' : 'false');
+  afBtn.classList.toggle('on', state.autoFocus);
   document.querySelectorAll('.track').forEach(b => {
     const k = b.dataset.track;
     if (!k) return;
@@ -1618,13 +1628,33 @@ function refitFocus() {
   block.style.transform = '';
   fitFocusText();
   const r = block.getBoundingClientRect();
-  focusShift = Math.round(window.innerHeight / 2 - (r.top + r.height / 2));
+  // Оптический центр: поднимаем текст примерно на одну строку — так композиция
+  // кажется ровнее, хотя геометрически блок оказывается чуть выше центра.
+  const fs = parseFloat(getComputedStyle(phraseEl).fontSize) || 26;
+  const line = fs * 1.35;
+  focusShift = Math.round(window.innerHeight / 2 - (r.top + r.height / 2) - line);
   block.style.transform = blockTransform(0);
 }
 
 // Поворот экрана или изменение размера окна — пересчитываем сдвиг
 window.addEventListener('resize', () => {
   if (document.body.classList.contains('focus')) setFocus(true);
+});
+
+// Авто-концентрация: повернул телефон горизонтально — режим включился,
+// вернул вертикально — выключился. Срабатывает только на смене ориентации.
+const landscape = window.matchMedia('(orientation: landscape)');
+function autoFocusOnRotate() {
+  if (state.autoFocus) setFocus(landscape.matches);
+}
+landscape.addEventListener('change', autoFocusOnRotate);
+
+// Кнопка в настройках: включить/выключить авто-концентрацию
+document.getElementById('auto-focus').addEventListener('click', () => {
+  state.autoFocus = !state.autoFocus;
+  render();
+  // Включили, а телефон уже лежит горизонтально — сразу переходим в режим
+  if (state.autoFocus) setFocus(landscape.matches);
 });
 
 document.addEventListener('touchstart', e => {
@@ -2918,6 +2948,8 @@ loadPlays();
 if (!gh.repo) ghFromLocation();
 ghStatus(gh.token ? 'Token saved on this device' : 'Fine-grained token · this repo · Contents RW');
 render();
+// Авто-концентрация включена, а телефон уже лежит горизонтально
+if (state.autoFocus && landscape.matches) setFocus(true);
 // Офлайн-режим: страница и список уроков кэшируются, уроки лежат в IndexedDB
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
