@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="3505207345">
+<meta name="ss-build" content="4a0170a504">
 <title>Lessons</title>
 <style>
   :root {
@@ -64,32 +64,24 @@
   .phrase.hidden-text { display: flex; align-items: center; justify-content: center; min-height: 1.35em; }
   .phrase.hidden-text svg { width: 1.6em; height: 1.6em; opacity: .18; }
 
-  /* Режим концентрации: интерфейс разъезжается в стороны, остаётся только текст.
-     Включается разведением двух пальцев на тексте, выключается сведением. */
+  /* Режим концентрации: интерфейс гаснет на месте, текст переезжает в центр экрана.
+     Элементы остаются в потоке и только теряют прозрачность — поэтому во время
+     перехода ничего не «подпрыгивает» и не оказывается над текстом. */
   header, .tracks, .controls, .status {
     transition: opacity .3s ease, transform .3s ease;
   }
   main { transition: padding .3s ease; }
   .phrase-block { transition: transform .3s ease; }
-  /* Уезжающие элементы не должны перекрывать текст во время перехода */
-  header, .tracks, .controls, .status { position: relative; z-index: 1; }
   body.focus header { opacity: 0; transform: translateY(-24px); pointer-events: none; }
   body.focus .tracks { opacity: 0; transform: translateY(24px); pointer-events: none; }
   body.focus .controls { opacity: 0; transform: translateY(24px); pointer-events: none; }
   body.focus .status { opacity: 0; transform: translateY(24px); pointer-events: none; }
-  /* В режиме концентрации текст стоит ровно по центру экрана:
-     main занимает всю высоту, блок центрируется по вертикали и горизонтали.
-     z-index выше кнопок — во время перехода текст не оказывается под ними. */
-  body.focus main {
-    position: fixed; inset: 0; z-index: 30;
-    justify-content: center; align-items: center;
-    overflow: hidden;
-    padding: 8vh 6vw;
-  }
-  body.focus .phrase-block { width: 100%; max-width: 100%; transform: none; }
+  /* Воздух по краям: текст не прилипает к границам экрана */
+  body.focus main { padding: 8vh 6vw; }
   /* Длинная фраза переносится и не вылезает за края экрана */
   body.focus .phrase { overflow-wrap: break-word; word-break: break-word; hyphens: auto; }
-  /* Увеличение — через размер шрифта, а не transform: текст переносится по ширине экрана */
+  /* Увеличение — через размер шрифта, а не transform: текст переносится по ширине экрана.
+     Сдвиг блока к центру экрана задаёт JS (translateY), см. setFocus(). */
   body.focus .phrase { font-size: calc(var(--size, 26px) * 1.18); }
   body.focus .sub { font-size: calc(var(--size, 26px) * 1.18 * 0.55); }
   body.focus .sub.ipa { font-size: calc(var(--size, 26px) * 1.18 * 0.5); }
@@ -731,6 +723,19 @@ function elapsedBefore(i) {
   return speech / speed + pauses;
 }
 
+// Показанная позиция урока. Во время прослушивания только растёт:
+// на стыке фраз и пауз расчёт может на миг дать меньше, и полоса дёргалась бы.
+let shownPos = 0;
+
+function resetProgress() {
+  shownPos = elapsedBefore(state.i);
+  const all = lessonPlan().total;
+  const pct = all > 0 ? Math.min(100, Math.max(0, shownPos / all * 100)) : 0;
+  barTarget = barShown = pct;
+  barFill.style.width = pct.toFixed(2) + '%';
+  barEl.setAttribute('aria-valuenow', String(Math.round(pct)));
+}
+
 function updateStatus() {
   const p = phrase();
   const plan = lessonPlan();
@@ -742,18 +747,20 @@ function updateStatus() {
   let pos = elapsedBefore(state.i);
   if (state.playing) {
     if (state.phase === 'pause') {
+      // Фраза уже сыграна целиком, идёт пауза после повтора rep
       const left = Math.max(0, (state.pauseUntil - performance.now()) / 1000);
-      pos += d * state.rep / speed + pauseLen * state.rep + (pauseLen - left);
+      pos += d * (state.rep + 1) / speed + pauseLen * state.rep + (pauseLen - left);
     } else {
       const inPhrase = Math.max(0, audio.currentTime - (p.t0 || 0));
       pos += (d * state.rep + inPhrase) / speed + pauseLen * state.rep;
     }
   }
   pos = Math.min(pos, all);
+  if (pos > shownPos) shownPos = pos;
   stPhrase.textContent = DATA.phrases.length ? (state.i + 1) + ' / ' + DATA.phrases.length : '—';
-  stTime.textContent = fmt(pos) + ' / ' + fmt(all);
+  stTime.textContent = fmt(shownPos) + ' / ' + fmt(all);
   // Полоса — только индикатор общего прогресса: доля пройденного времени урока
-  const pct = all > 0 ? Math.min(100, Math.max(0, pos / all * 100)) : 0;
+  const pct = all > 0 ? Math.min(100, Math.max(0, shownPos / all * 100)) : 0;
   barTarget = pct;
   barEl.setAttribute('aria-valuenow', String(Math.round(pct)));
   renderDots();
@@ -878,6 +885,7 @@ function playPhrase() {
 
 function playCurrent() {
   state.rep = 0;
+  resetProgress();
   playPhrase();
 }
 
@@ -927,9 +935,8 @@ function go(delta) {
   updateMediaPosition();
   render();
   // Переход к другой фразе — полоса сразу встаёт на новое место
+  resetProgress();
   updateStatus();
-  barShown = barTarget;
-  barFill.style.width = barShown.toFixed(2) + '%';
   if (wasPlaying) playCurrent();
 }
 
@@ -941,9 +948,8 @@ function toStart() {
   try { audio.currentTime = phrase().t0 || 0; } catch (e) {}
   render();
   // Начало урока — полоса тоже возвращается в начало
+  resetProgress();
   updateStatus();
-  barShown = barTarget;
-  barFill.style.width = barShown.toFixed(2) + '%';
 }
 
 // --- Свайп по фразе: следующая/предыдущая как соседние страницы ---
@@ -952,7 +958,7 @@ let suppressPhraseClick = false;
 
 function reboundPhrase() {
   phraseBlock.style.transition = 'transform .18s ease';
-  phraseBlock.style.transform = '';
+  phraseBlock.style.transform = blockTransform(0);
   setTimeout(() => { phraseBlock.style.transition = ''; }, 200);
 }
 
@@ -995,11 +1001,12 @@ function slidePhrase(dir, startOffset) {
   // Новая фраза ждёт за противоположным краем экрана
   const w = window.innerWidth;
   phraseBlock.style.transition = 'none';
-  phraseBlock.style.transform = 'translateX(' + (dir > 0 ? w : -w) + 'px)';
+  phraseBlock.style.transform = blockTransform(dir > 0 ? w : -w);
 
   state.i = target;
   state.rep = 0;
   savePos();
+  resetProgress();
   render();
 
   void phraseBlock.offsetWidth;
@@ -1008,13 +1015,13 @@ function slidePhrase(dir, startOffset) {
   ghost.style.transition = 'transform ' + dur + 'ms ' + ease;
   ghost.style.transform = 'translateX(' + (dir > 0 ? -w : w) + 'px)';
   phraseBlock.style.transition = 'transform ' + dur + 'ms ' + ease;
-  phraseBlock.style.transform = 'translateX(0)';
+  phraseBlock.style.transform = blockTransform(0);
   if (wasPlaying) playCurrent();
 
   setTimeout(() => {
     ghost.remove();
     phraseBlock.style.transition = '';
-    phraseBlock.style.transform = '';
+    phraseBlock.style.transform = blockTransform(0);
     phraseBusy = false;
   }, dur + 20);
 }
@@ -1052,7 +1059,7 @@ phraseEl.addEventListener('pointermove', e => {
   }
   if (phAxis !== 'x') return;
   phDX = dx;
-  phraseBlock.style.transform = 'translateX(' + phraseShift(dx) + 'px)';
+  phraseBlock.style.transform = blockTransform(phraseShift(dx));
   if (e.cancelable) e.preventDefault();
 }, { passive: false });
 
@@ -1559,9 +1566,37 @@ function pinchDistance(touches) {
   return Math.hypot(dx, dy);
 }
 
-function setFocus(on) {
-  document.body.classList.toggle('focus', on);
+// Сдвиг блока по вертикали в режиме концентрации. Учитывается во всех
+// transform блока (свайп, возврат), иначе текст «прыгал» бы при жестах.
+let focusShift = 0;
+function blockTransform(x) {
+  const parts = [];
+  if (x) parts.push('translateX(' + x + 'px)');
+  if (focusShift) parts.push('translateY(' + focusShift + 'px)');
+  return parts.join(' ');
 }
+
+function setFocus(on) {
+  const block = document.getElementById('phrase-block');
+  if (on) {
+    // Сдвигаем блок так, чтобы его центр совпал с центром экрана.
+    // Из прямоугольника вычитаем текущий сдвиг — иначе при повторном
+    // включении (например, после поворота экрана) он посчитался бы дважды.
+    const r = block.getBoundingClientRect();
+    const center = r.top + r.height / 2 - focusShift;
+    focusShift = Math.round(window.innerHeight / 2 - center);
+    document.body.classList.add('focus');
+  } else {
+    focusShift = 0;
+    document.body.classList.remove('focus');
+  }
+  block.style.transform = blockTransform(0);
+}
+
+// Поворот экрана или изменение размера окна — пересчитываем сдвиг
+window.addEventListener('resize', () => {
+  if (document.body.classList.contains('focus')) setFocus(true);
+});
 
 document.addEventListener('touchstart', e => {
   if (e.touches.length !== 2) { pinchStart = 0; return; }
@@ -1958,6 +1993,8 @@ async function openLesson(key) {
     });
   }
   updateMediaPosition();
+  // Новый урок — прогресс начинается с его сохранённой фразы
+  resetProgress();
   render();
 }
 
@@ -1972,6 +2009,7 @@ function clearCurrent() {
   state.phase = 'speech';
   titleBtn.textContent = 'Lessons';
   document.title = 'Lessons';
+  shownPos = 0;
   render();
 }
 
