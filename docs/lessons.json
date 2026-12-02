@@ -2,6 +2,12 @@
  "version": 1,
  "lessons": [
   {
+   "key": "Money",
+   "title": "Money",
+   "file": "Money.lesson",
+   "stamp": "57babef9200c030e"
+  },
+  {
    "key": "OK",
    "title": "OK",
    "file": "OK.lesson",
