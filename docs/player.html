@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="8149292ff3">
+<meta name="ss-build" content="91443b43ae">
 <title>Lessons</title>
 <style>
   :root {
@@ -72,12 +72,20 @@
   main { transition: padding .3s ease; }
   .phrase-block { transition: transform .3s ease; }
   body.focus header { opacity: 0; transform: translateY(-24px); pointer-events: none; }
-  body.focus .tracks { opacity: 0; transform: translateX(-40px); pointer-events: none; }
+  body.focus .tracks { opacity: 0; transform: translateY(24px); pointer-events: none; }
   body.focus .controls { opacity: 0; transform: translateY(24px); pointer-events: none; }
   body.focus .status { opacity: 0; transform: translateY(24px); pointer-events: none; }
   /* Текст крупнее и с воздухом по краям: не прилипает к границам экрана */
   body.focus main { padding: 8vh 6vw; }
   body.focus .phrase-block { transform: scale(1.18); }
+  /* В режиме концентрации текст стоит ровно по центру экрана:
+     main занимает всю высоту, блок центрируется по вертикали и горизонтали */
+  body.focus main {
+    position: fixed; inset: 0; z-index: 5;
+    justify-content: center; align-items: center;
+    overflow: hidden;
+  }
+  body.focus .phrase-block { width: 100%; }
   .sub { font-size: calc(var(--size, 26px) * 0.55); line-height: 1.4; color: var(--muted); text-align: center; }
   .sub:empty { display: none; }
   .sub.ipa { color: var(--accent); font-size: calc(var(--size, 26px) * 0.5); }
@@ -1531,8 +1539,9 @@ document.addEventListener('touchmove', e => {
 }, { passive: true });
 document.addEventListener('touchend', () => { pullStart = null; });
 
-// --- Режим концентрации: два пальца на тексте, разводим — интерфейс уходит ---
+// --- Режим концентрации: два пальца на экране, разводим — интерфейс уходит ---
 // Состояние не запоминается: при следующем открытии плеер снова развёрнут.
+// Слушаем весь документ: палец может лежать и на тексте, и рядом с ним.
 let pinchStart = 0;
 let pinchDone = false;
 
@@ -1546,25 +1555,26 @@ function setFocus(on) {
   document.body.classList.toggle('focus', on);
 }
 
-phraseBlock.addEventListener('touchstart', e => {
+document.addEventListener('touchstart', e => {
   if (e.touches.length !== 2) { pinchStart = 0; return; }
   pinchStart = pinchDistance(e.touches);
   pinchDone = false;
 }, { passive: true });
 
-phraseBlock.addEventListener('touchmove', e => {
+document.addEventListener('touchmove', e => {
   if (!pinchStart || e.touches.length !== 2 || pinchDone) return;
   const d = pinchDistance(e.touches);
   const focused = document.body.classList.contains('focus');
-  // Развели на 60 px — включаем, свели на 60 px — выключаем
-  if (!focused && d - pinchStart > 60) { pinchDone = true; setFocus(true); }
-  else if (focused && pinchStart - d > 60) { pinchDone = true; setFocus(false); }
+  // Развели на 50 px — включаем, свели на 50 px — выключаем
+  if (!focused && d - pinchStart > 50) { pinchDone = true; setFocus(true); }
+  else if (focused && pinchStart - d > 50) { pinchDone = true; setFocus(false); }
   if (e.cancelable) e.preventDefault();
 }, { passive: false });
 
-phraseBlock.addEventListener('touchend', e => {
+document.addEventListener('touchend', e => {
   if (e.touches.length < 2) pinchStart = 0;
 }, { passive: true });
+document.addEventListener('touchcancel', () => { pinchStart = 0; }, { passive: true });
 
 // Двойной тап по пустому месту — переключает режим концентрации.
 // По самому тексту двойной тап по-прежнему ставит закладку.
