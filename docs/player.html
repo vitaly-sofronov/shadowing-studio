@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="381654c8ed">
+<meta name="ss-build" content="c3890c9389">
 <title>Lessons</title>
 <style>
   :root {
@@ -867,7 +867,8 @@ function render() {
   document.getElementById('marks-all').disabled = !anyMarks();
   audio.playbackRate = state.speed;
   // Скорость сменили на ходу — пересчитываем таймер конца фразы
-  if (phraseTimer && Math.abs((audio.playbackRate || 1) - phraseTimerRate) > 1e-3) {
+  if ((phraseTimer !== null || phraseRaf !== null)
+      && Math.abs((audio.playbackRate || 1) - phraseTimerRate) > 1e-3) {
     schedulePhraseEnd();
   }
   updateStatus();
@@ -904,21 +905,31 @@ function phraseSpan(p, i) {
 }
 function phraseEndTimeFor(p, i) {
   const t0 = Number(p.t0) || 0;
-  if (isClean()) return Number(p.t1) || 0;
+  const t1 = Number(p.t1) || 0;
+  if (isClean()) return t1;
+  let end = t1;
   const t2 = Number(p.t2);
-  if (isFinite(t2) && t2 > (Number(p.t1) || 0)) return t2;
-  const nxt = DATA.phrases[i + 1];
-  if (nxt && Number(nxt.t0) > t0) return Number(nxt.t0);
-  return Number(p.t1) || 0;
+  if (isFinite(t2) && t2 > t1) {
+    end = t2;
+  } else {
+    const nxt = DATA.phrases[i + 1];
+    if (nxt && Number(nxt.t0) > t1) end = Number(nxt.t0);
+  }
+  // В старом уроке пауза уже вклеена в звук: останавливаемся чуть раньше
+  // её конца, чтобы неточный таймер не захватил начало следующей фразы.
+  if (end > t1) return Math.max(t0, end - 0.08);
+  return t1;
 }
 
 // Точный таймер конца фразы. timeupdate приходит раз в ~250 мс — на стыке
-// фраз этого хватало, чтобы услышать начало следующей. Таймер срабатывает
-// по расчётному времени, а timeupdate остаётся страховкой.
+// фраз этого хватало, чтобы услышать начало следующей. Работают два механизма:
+// таймер (страховка при скрытой вкладке) и покадровая проверка (точность в кадре).
 let phraseTimer = null;
+let phraseRaf = null;
 let phraseTimerRate = 1;
 function clearPhraseTimer() {
-  if (phraseTimer) { clearTimeout(phraseTimer); phraseTimer = null; }
+  if (phraseTimer !== null) { clearTimeout(phraseTimer); phraseTimer = null; }
+  if (phraseRaf !== null) { cancelAnimationFrame(phraseRaf); phraseRaf = null; }
 }
 function schedulePhraseEnd() {
   clearPhraseTimer();
@@ -926,14 +937,22 @@ function schedulePhraseEnd() {
   const end = phraseEndTime();
   const rate = audio.playbackRate || 1;
   phraseTimerRate = rate;
-  const left = Math.max(0, end - audio.currentTime);
+  const wait = Math.max(0, end - audio.currentTime) / rate;
+  // Страховка: если вкладка скрыта и кадры не рисуются, сработает таймер
   phraseTimer = setTimeout(() => {
     phraseTimer = null;
     if (!state.playing || state.phase !== 'speech') return;
     if (audio.currentTime >= end - 0.02) { onPhraseEnd(); return; }
-    // Скорость сменилась или браузер притормозил — досчитываем остаток
     schedulePhraseEnd();
-  }, left / rate * 1000 + 8);
+  }, wait * 1000 + 8);
+  // Основная проверка: каждый кадр сверяем позицию — без дрожания таймера
+  const tick = () => {
+    phraseRaf = null;
+    if (!state.playing || state.phase !== 'speech') return;
+    if (audio.currentTime >= end - 0.01) { onPhraseEnd(); return; }
+    phraseRaf = requestAnimationFrame(tick);
+  };
+  phraseRaf = requestAnimationFrame(tick);
 }
 
 // Пустая или битая фраза (нет звука) — её нужно пропустить
