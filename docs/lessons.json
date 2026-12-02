@@ -1,6 +1,14 @@
 {
  "version": 1,
- "lessons": [],
+ "lessons": [
+  {
+   "key": "They Chose Us A Short Reflection on Cats",
+   "title": "They Chose Us A Short Reflection on Cats",
+   "file": "They Chose Us A Short Reflection on Cats.lesson",
+   "stamp": "25a6b6c98bb6d888",
+   "uploaded": 1796234642.4699035
+  }
+ ],
  "repo": "vitaly-sofronov/shadowing-studio",
  "branch": "main",
  "dir": "docs"
