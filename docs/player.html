@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="b93fc8b0d2">
+<meta name="ss-build" content="bf4fa25b3f">
 <title>Lessons</title>
 <style>
   :root {
@@ -1628,10 +1628,10 @@ function refitFocus() {
   block.style.transform = '';
   fitFocusText();
   const r = block.getBoundingClientRect();
-  // Оптический центр: поднимаем текст примерно на одну строку — так композиция
+  // Оптический центр: поднимаем текст на полстроки — так композиция
   // кажется ровнее, хотя геометрически блок оказывается чуть выше центра.
   const fs = parseFloat(getComputedStyle(phraseEl).fontSize) || 26;
-  const line = fs * 1.35;
+  const line = fs * 1.35 * 0.5;
   focusShift = Math.round(window.innerHeight / 2 - (r.top + r.height / 2) - line);
   block.style.transform = blockTransform(0);
 }
