@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="3c03979fcc">
+<meta name="ss-build" content="6d213d5f28">
 <title>Lessons</title>
 <style>
   :root {
@@ -78,9 +78,10 @@
   /* Пока слово выделено долгим нажатием, текст становится выделяемым:
      иначе браузер не отдаёт выделение в буфер обмена и в переводчик. */
   .phrase.selecting { user-select: text; -webkit-user-select: text; }
-  /* Выделение — жёлтым из нашей палитры, текст остаётся тёмным и читаемым */
-  .phrase.selecting ::selection { background: #f5c542; color: #1a120a; }
-  .phrase.selecting::selection { background: #f5c542; color: #1a120a; }
+  /* Выделение — оранжевым из нашей палитры (как логотип и кнопка Play),
+     текст остаётся тёмным и читаемым */
+  .phrase.selecting ::selection { background: var(--accent); color: var(--accent-ink); }
+  .phrase.selecting::selection { background: var(--accent); color: var(--accent-ink); }
   /* Закладка фразы: подсвечивается только текст */
   .phrase.marked { color: var(--accent); }
   /* Текст скрыт глазиком: вместо слов — большая полупрозрачная иконка */
@@ -1164,7 +1165,12 @@ function extendSelectionTo(x, y) {
   probe.setEnd(start, phraseSel.a);
   const after = probe.comparePoint(end, c.offset);
   if (after < 0) {
+    // Тянем влево: конец — начало исходного слова, начало — палец
     range.setStart(end, c.offset);
+    range.setEnd(start, phraseSel.b);
+  } else if (after === 0) {
+    // Палец ровно на начале слова — оставляем слово выделенным целиком
+    range.setStart(start, phraseSel.a);
     range.setEnd(start, phraseSel.b);
   } else {
     range.setStart(start, phraseSel.a);
@@ -1173,6 +1179,17 @@ function extendSelectionTo(x, y) {
   const sel = window.getSelection();
   sel.removeAllRanges();
   sel.addRange(range);
+}
+
+// Выделение по координатам: от исходного слова до точки (x, y).
+// Работает и когда палец ушёл за пределы текста (выше/ниже/в сторону):
+// тогда берём ближайшую точку текста, чтобы выделение не обрывалось.
+function extendSelectionAt(x, y) {
+  if (!phraseSel) return;
+  const rect = phraseEl.getBoundingClientRect();
+  const cx = Math.min(Math.max(x, rect.left + 1), rect.right - 1);
+  const cy = Math.min(Math.max(y, rect.top + 1), rect.bottom - 1);
+  extendSelectionTo(cx, cy);
 }
 
 function selectWordAt(x, y) {
@@ -1317,7 +1334,7 @@ phraseEl.addEventListener('pointermove', e => {
   // Выделение уже началось: тянем его вправо или влево, захватывая соседние слова
   if (phraseHeld) {
     if (e.cancelable) e.preventDefault();
-    extendSelectionTo(e.clientX, e.clientY);
+    extendSelectionAt(e.clientX, e.clientY);
     return;
   }
   if (!phActive) return;
