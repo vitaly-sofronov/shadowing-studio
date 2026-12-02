@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="4a0170a504">
+<meta name="ss-build" content="aae2b5e5df">
 <title>Lessons</title>
 <style>
   :root {
@@ -76,16 +76,19 @@
   body.focus .tracks { opacity: 0; transform: translateY(24px); pointer-events: none; }
   body.focus .controls { opacity: 0; transform: translateY(24px); pointer-events: none; }
   body.focus .status { opacity: 0; transform: translateY(24px); pointer-events: none; }
-  /* Воздух по краям: текст не прилипает к границам экрана */
-  body.focus main { padding: 8vh 6vw; }
+  /* Воздух по краям: текст не прилипает к границам экрана.
+     overflow: visible — сдвинутый блок не создаёт прокрутку и не обрезается. */
+  body.focus { overflow: hidden; }
+  body.focus main { padding: 4vh 5vw; overflow: visible; }
   /* Длинная фраза переносится и не вылезает за края экрана */
   body.focus .phrase { overflow-wrap: break-word; word-break: break-word; hyphens: auto; }
   /* Увеличение — через размер шрифта, а не transform: текст переносится по ширине экрана.
-     Сдвиг блока к центру экрана задаёт JS (translateY), см. setFocus(). */
-  body.focus .phrase { font-size: calc(var(--size, 26px) * 1.18); }
-  body.focus .sub { font-size: calc(var(--size, 26px) * 1.18 * 0.55); }
-  body.focus .sub.ipa { font-size: calc(var(--size, 26px) * 1.18 * 0.5); }
-  body.focus .sub.notes { font-size: calc(var(--size, 26px) * 1.18 * 0.45); }
+     Коэффициент подгоняется под высоту экрана (см. fitFocusText), чтобы текст
+     помещался целиком и прокрутка не требовалась. */
+  body.focus .phrase { font-size: calc(var(--size, 26px) * var(--focus-k, 1.18)); }
+  body.focus .sub { font-size: calc(var(--size, 26px) * var(--focus-k, 1.18) * 0.55); }
+  body.focus .sub.ipa { font-size: calc(var(--size, 26px) * var(--focus-k, 1.18) * 0.5); }
+  body.focus .sub.notes { font-size: calc(var(--size, 26px) * var(--focus-k, 1.18) * 0.45); }
   .sub { font-size: calc(var(--size, 26px) * 0.55); line-height: 1.4; color: var(--muted); text-align: center; }
   .sub:empty { display: none; }
   .sub.ipa { color: var(--accent); font-size: calc(var(--size, 26px) * 0.5); }
@@ -855,6 +858,9 @@ function render() {
   audio.playbackRate = state.speed;
   updateStatus();
   save();
+  // В режиме концентрации длина фразы может отличаться — подгоняем увеличение.
+  // Проверка на focus идёт первой: до загрузки скрипта режим выключен.
+  if (document.body.classList.contains('focus') && !phraseBusy && !phSwiping) refitFocus();
 }
 
 function setPlaying(on) {
@@ -1022,6 +1028,8 @@ function slidePhrase(dir, startOffset) {
     ghost.remove();
     phraseBlock.style.transition = '';
     phraseBlock.style.transform = blockTransform(0);
+    // Новая фраза может быть длиннее — подгоняем увеличение под экран
+    refitFocus();
     phraseBusy = false;
   }, dur + 20);
 }
@@ -1578,18 +1586,39 @@ function blockTransform(x) {
 
 function setFocus(on) {
   const block = document.getElementById('phrase-block');
-  if (on) {
-    // Сдвигаем блок так, чтобы его центр совпал с центром экрана.
-    // Из прямоугольника вычитаем текущий сдвиг — иначе при повторном
-    // включении (например, после поворота экрана) он посчитался бы дважды.
-    const r = block.getBoundingClientRect();
-    const center = r.top + r.height / 2 - focusShift;
-    focusShift = Math.round(window.innerHeight / 2 - center);
-    document.body.classList.add('focus');
-  } else {
+  if (!on) {
     focusShift = 0;
     document.body.classList.remove('focus');
+    document.body.style.removeProperty('--focus-k');
+    block.style.transform = blockTransform(0);
+    return;
   }
+  document.body.classList.add('focus');
+  refitFocus();
+}
+
+// Подгоняет увеличенный текст под экран: если фраза не помещается по высоте,
+// коэффициент уменьшается, чтобы всё было видно без прокрутки.
+function fitFocusText() {
+  document.body.style.setProperty('--focus-k', '1.18');
+  const block = document.getElementById('phrase-block');
+  const avail = window.innerHeight * 0.86;
+  const h = block.offsetHeight;   // замер уже с увеличенным шрифтом
+  if (h > avail) {
+    const k = Math.max(0.6, 1.18 * avail / h);
+    document.body.style.setProperty('--focus-k', k.toFixed(3));
+  }
+}
+
+// Пересчитывает размер шрифта и сдвиг блока, чтобы его центр совпал с центром экрана
+function refitFocus() {
+  if (!document.body.classList.contains('focus')) return;
+  const block = document.getElementById('phrase-block');
+  focusShift = 0;
+  block.style.transform = '';
+  fitFocusText();
+  const r = block.getBoundingClientRect();
+  focusShift = Math.round(window.innerHeight / 2 - (r.top + r.height / 2));
   block.style.transform = blockTransform(0);
 }
 
