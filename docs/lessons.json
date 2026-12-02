@@ -1,13 +1,6 @@
 {
  "version": 1,
- "lessons": [
-  {
-   "key": "OK",
-   "title": "OK",
-   "file": "OK.lesson",
-   "stamp": "dded733fb06582fb"
-  }
- ],
+ "lessons": [],
  "repo": "vitaly-sofronov/shadowing-studio",
  "branch": "main",
  "dir": "docs"
