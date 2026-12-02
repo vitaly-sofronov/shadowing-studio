@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="b9ce0c0c53">
+<meta name="ss-build" content="4a5c8d3585">
 <title>Lessons</title>
 <style>
   :root {
@@ -69,9 +69,15 @@
     text-align: center; overflow-wrap: anywhere;
     transition: color .2s ease;
     touch-action: pan-y;          /* горизонтальный свайп обрабатываем сами */
+    /* Выделение — только долгим нажатием на слово (см. обработчик pointerdown).
+       Двойной тап остаётся закладкой фразы. */
     user-select: none; -webkit-user-select: none;
+    -webkit-touch-callout: none;
     cursor: pointer;
   }
+  /* Пока слово выделено долгим нажатием, текст становится выделяемым:
+     иначе браузер не отдаёт выделение в буфер обмена и в переводчик. */
+  .phrase.selecting { user-select: text; -webkit-user-select: text; }
   /* Закладка фразы: подсвечивается только текст */
   .phrase.marked { color: var(--accent); }
   /* Текст скрыт глазиком: вместо слов — большая полупрозрачная иконка */
@@ -1089,6 +1095,63 @@ function toStart() {
 // --- Свайп по фразе: следующая/предыдущая как соседние страницы ---
 let phraseBusy = false;
 let suppressPhraseClick = false;
+let phraseDownAt = 0;   // когда нажали на фразу: по нему отличаем тап от выделения
+let phraseHoldTimer = null;   // долгое нажатие: выделяем слово под пальцем
+let phraseHeld = false;       // выделение уже началось — тап не засчитываем
+
+// Выделен ли сейчас текст фразы (долгое нажатие, протяжка по тексту)
+function phraseHasSelection() {
+  const sel = window.getSelection && window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
+  return phraseEl.contains(sel.getRangeAt(0).commonAncestorContainer);
+}
+
+// Слово под точкой (x, y) — для выделения долгим нажатием
+function wordRangeAt(x, y) {
+  let node = null, offset = 0;
+  if (document.caretRangeFromPoint) {
+    const r = document.caretRangeFromPoint(x, y);
+    if (r) { node = r.startContainer; offset = r.startOffset; }
+  } else if (document.caretPositionFromPoint) {
+    const p = document.caretPositionFromPoint(x, y);
+    if (p) { node = p.offsetNode; offset = p.offset; }
+  }
+  if (!node || node.nodeType !== 3 || !phraseEl.contains(node)) return null;
+  const text = node.textContent || '';
+  const isWord = ch => /[\w'’-]/.test(ch);
+  if (!isWord(text[offset] || '') && !isWord(text[offset - 1] || '')) return null;
+  let a = offset, b = offset;
+  while (a > 0 && isWord(text[a - 1])) a--;
+  while (b < text.length && isWord(text[b])) b++;
+  if (b <= a) return null;
+  const range = document.createRange();
+  range.setStart(node, a);
+  range.setEnd(node, b);
+  return range;
+}
+
+function selectWordAt(x, y) {
+  const range = wordRangeAt(x, y);
+  if (!range) return false;
+  // На время выделения разрешаем выделение в CSS: при user-select: none
+  // браузер не отдаёт текст в буфер обмена и в переводчик.
+  phraseEl.classList.add('selecting');
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+  return true;
+}
+
+// Снимаем выделение и возвращаем запрет выделения (двойной тап — закладка)
+function clearPhraseSelection() {
+  const sel = window.getSelection && window.getSelection();
+  if (sel && !sel.isCollapsed && phraseHasSelection()) sel.removeAllRanges();
+  phraseEl.classList.remove('selecting');
+}
+
+function clearPhraseHold() {
+  if (phraseHoldTimer !== null) { clearTimeout(phraseHoldTimer); phraseHoldTimer = null; }
+}
 
 function reboundPhrase() {
   phraseBlock.style.transition = 'transform .18s ease';
@@ -1174,8 +1237,24 @@ function phraseShift(dx) {
 phraseEl.addEventListener('pointerdown', e => {
   if (!DATA.key || phraseBusy) return;
   if (e.pointerType === 'mouse' && e.button !== 0) return;
+  // Новое нажатие снимает прежнее выделение: двойной тап снова ставит закладку
+  clearPhraseSelection();
   phStartX = e.clientX; phStartY = e.clientY;
   phDX = 0; phActive = true; phAxis = null; phSwiping = false;
+  phraseDownAt = Date.now();
+  phraseHeld = false;
+  // Долгое нажатие на слово — выделяем его (для копирования в переводчик).
+  // Двойной тап при этом остаётся закладкой фразы.
+  clearPhraseHold();
+  const hx = e.clientX, hy = e.clientY;
+  phraseHoldTimer = setTimeout(() => {
+    phraseHoldTimer = null;
+    if (!phActive || phSwiping) return;
+    if (selectWordAt(hx, hy)) {
+      phraseHeld = true;
+      phActive = false;   // дальше жест не обрабатываем: идёт выделение
+    }
+  }, 450);
   // Мышь ведём и за пределами текста; для касаний захватим после определения оси
   if (e.pointerType === 'mouse') {
     try { phraseEl.setPointerCapture(e.pointerId); } catch (err) {}
@@ -1187,6 +1266,7 @@ phraseEl.addEventListener('pointermove', e => {
   const dx = e.clientX - phStartX, dy = e.clientY - phStartY;
   if (!phAxis) {
     if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+    clearPhraseHold();   // сдвиг пальца — это свайп, а не долгое нажатие
     phAxis = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : 'y';
     if (phAxis === 'y') { phActive = false; return; }
     phSwiping = true;
@@ -1200,6 +1280,7 @@ phraseEl.addEventListener('pointermove', e => {
 }, { passive: false });
 
 function endPhraseSwipe(e) {
+  clearPhraseHold();
   if (!phActive) return;
   phActive = false;
   try { phraseEl.releasePointerCapture(e.pointerId); } catch (err) {}
@@ -3005,10 +3086,13 @@ document.getElementById('gear').addEventListener('click', () => openSettings());
 
 // Двойной тап по английскому тексту — закладка фразы.
 // Одиночный тап ничего не делает: случайное касание не ставит закладку.
+// Выделение слова — долгим нажатием (см. pointerdown), оно тапом не считается.
 let markTapTimer = null;
 phraseEl.addEventListener('click', () => {
   if (suppressPhraseClick) { suppressPhraseClick = false; return; }
   if (!DATA.key) return;
+  if (phraseHeld) { phraseHeld = false; return; }
+  if (phraseHasSelection()) return;
   if (markTapTimer) {
     clearTimeout(markTapTimer);
     markTapTimer = null;
