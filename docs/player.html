@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="c3890c9389">
+<meta name="ss-build" content="05a3870443">
 <title>Lessons</title>
 <style>
   :root {
@@ -27,11 +27,25 @@
   }
   header { display: flex; align-items: center; gap: 10px; padding: 14px 0 10px; }
   .title {
-    flex: 1 1 auto; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis;
+    flex: 1 1 auto; font-size: 14px; font-weight: 600; overflow: hidden;
     white-space: nowrap; background: none; border: 0; padding: 4px 0; margin: 0; color: inherit;
     font-family: inherit; text-align: center; cursor: pointer; min-width: 0;
   }
   .title:active { color: var(--accent); }
+  /* Длинное название: стоит 3 с, плавно уезжает влево до конца текста,
+     стоит и возвращается (см. startTitleMarquee). Двигается только
+     внутренний слой — кнопка, логотип и шестерёнка остаются на месте. */
+  .mover {
+    display: block; width: max-content; white-space: nowrap;
+    will-change: transform;
+  }
+  .title .mover { margin: 0 auto; }
+  /* Мягкая подрезка правого края вместо жёсткого обрыва буквы */
+  .can-scroll {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+  }
+  .can-scroll.is-moving { -webkit-mask-image: none; mask-image: none; }
   .counter { margin-left: auto; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .logo {
     flex: 0 0 auto; width: 36px; height: 36px; display: grid; place-items: center;
@@ -269,12 +283,14 @@
   .lesson-name {
     flex: 1 1 auto; min-width: 0; text-align: left; font: inherit; font-size: 14px;
     background: none; border: 0; color: var(--text); padding: 12px 0; cursor: pointer;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    overflow: hidden; white-space: nowrap;
   }
   .lesson.current .lesson-name { color: var(--accent); font-weight: 600; }
+  /* Счётчик прослушиваний — отдельной колонкой сразу после названия (степенью):
+     так он виден всегда и не уезжает вместе с прокруткой названия. */
   .lesson-plays {
-    font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums;
-    vertical-align: super; line-height: 0; margin-left: 1px;
+    flex: 0 0 auto; align-self: flex-start; margin: 10px 0 0 -2px;
+    font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1;
   }
   /* Бирюзовый «new» — в тон теме, но заметно отличается от счётчика */
   .lesson-plays.is-new { color: #4ecdc4; font-weight: 700; letter-spacing: .02em; }
@@ -348,7 +364,7 @@
 <body>
 <header>
   <span class="logo" aria-hidden="true">SS</span>
-  <button class="title" id="title" title="Lessons: tap for the list, double tap to restart">Lessons</button>
+  <button class="title" id="title" title="Lessons: tap for the list, double tap to restart"><span class="mover">Lessons</span></button>
   <button class="gear" id="gear" aria-label="Settings" aria-expanded="false" aria-controls="settings">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
   </button>
@@ -1486,6 +1502,7 @@ function openSheet() {
 
 function closeSheet() {
   sheet.classList.remove('shown');
+  listSeq++;   // останавливаем очередь прокрутки названий
   setTimeout(() => {
     if (!sheet.classList.contains('shown')) {
       sheet.classList.remove('open');
@@ -2002,6 +2019,108 @@ function lessonMeta(item) {
   return parts.join(' · ');
 }
 
+// --- Прокрутка длинных названий ---------------------------------------------
+// Если название не влезает: 3 с стоит, плавно уезжает влево до конца текста,
+// стоит 1.5–2 с и плавно возвращается. Один проход — новый только при новом
+// открытии урока или листа Lessons. В списке строки идут по очереди сверху
+// вниз, чтобы одновременно не двигалось несколько названий.
+const MARQ = { hold: 3000, endHold: 1800, speed: 28, min: 900, max: 9000, between: 400, eps: 8 };
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+let titleSeq = 0;   // поколение цикла в шапке
+let listSeq = 0;    // поколение очереди в списке уроков
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function marqMover(el) { return el ? el.querySelector('.mover') : null; }
+
+function marqReset(el) {
+  const mover = marqMover(el);
+  if (!mover) return;
+  mover.style.transition = 'none';
+  mover.style.transform = 'translateX(0)';
+  el.classList.remove('is-moving');
+}
+
+// Сколько пикселей текст не влезает в свою рамку (с учётом отступов кнопки)
+function marqOverflow(el, mover) {
+  return Math.round(mover.getBoundingClientRect().width - el.clientWidth);
+}
+
+async function marqRun(el, alive) {
+  const mover = marqMover(el);
+  if (!mover) return;
+  marqReset(el);
+  const dist = marqOverflow(el, mover);
+  if (dist <= MARQ.eps) { el.classList.remove('can-scroll'); return; }
+  el.classList.add('can-scroll');
+  if (reduceMotion.matches) return;   // без движения — остаётся мягкая подрезка
+
+  await sleep(MARQ.hold);
+  if (!alive()) return;
+  // Ширина могла измениться, пока название стояло (поворот экрана, шрифт)
+  const dist2 = marqOverflow(el, mover);
+  if (dist2 <= MARQ.eps) { el.classList.remove('can-scroll'); return; }
+  const dur = Math.min(MARQ.max, Math.max(MARQ.min, Math.round(dist2 / MARQ.speed * 1000)));
+  el.classList.add('is-moving');
+  mover.style.transition = `transform ${dur}ms linear`;
+  mover.style.transform = `translateX(${-dist2}px)`;
+
+  await sleep(dur + 30);
+  if (!alive()) return;
+  await sleep(MARQ.endHold);
+  if (!alive()) return;
+  mover.style.transition = `transform ${dur}ms linear`;
+  mover.style.transform = 'translateX(0)';
+
+  await sleep(dur + 30);
+  if (!alive()) return;
+  el.classList.remove('is-moving');
+}
+
+// Шапка: свой цикл, не в очереди со списком
+function startTitleMarquee() {
+  const seq = ++titleSeq;
+  const alive = () => seq === titleSeq;
+  const el = titleBtn;
+  marqReset(el);
+  el.classList.remove('can-scroll');
+  // Меряем после того, как браузер применит новый текст
+  requestAnimationFrame(() => { if (alive()) marqRun(el, alive); });
+}
+
+function setTitle(text) {
+  const mover = marqMover(titleBtn);
+  if (mover) mover.textContent = text;
+  document.title = text;
+  startTitleMarquee();
+}
+
+// Список уроков: по одной строке сверху вниз, стоп при закрытии листа
+function startListMarquee() {
+  const seq = ++listSeq;
+  const alive = () => seq === listSeq;
+  if (!sheet.classList.contains('open')) return;
+  const rows = Array.from(lessonsEl.querySelectorAll('.lesson-name'));
+  (async () => {
+    for (const el of rows) {
+      if (!alive()) return;
+      await marqRun(el, alive);
+      if (!alive()) return;
+      if (el.classList.contains('can-scroll')) await sleep(MARQ.between);
+    }
+  })();
+}
+
+// Поворот экрана или другая ширина — обрезка другая, цикл начинаем заново
+let marqResizeTimer = null;
+window.addEventListener('resize', () => {
+  clearTimeout(marqResizeTimer);
+  marqResizeTimer = setTimeout(() => {
+    if (DATA.key) startTitleMarquee();
+    if (sheet.classList.contains('open')) startListMarquee();
+  }, 300);
+});
+
 function refreshLessons() {
   const titleEl = document.getElementById('sheet-title');
   const favBtn = document.getElementById('fav-filter');
@@ -2059,6 +2178,7 @@ function refreshLessons() {
     d.textContent = trashMode ? 'Trash is empty.'
       : favOnly ? 'No favorite lessons.' : 'No lessons yet. Tap "Add".';
     lessonsEl.appendChild(d);
+    startListMarquee();   // останавливает прежнюю очередь, если она шла
     return;
   }
   list.forEach(item => {
@@ -2067,7 +2187,10 @@ function refreshLessons() {
 
     const name = document.createElement('button');
     name.className = 'lesson-name';
-    name.textContent = item.title || item.key;
+    const nm = document.createElement('span');
+    nm.className = 'mover';
+    nm.textContent = item.title || item.key;
+    name.appendChild(nm);
 
     if (trashMode) {
       // Слева — вернуть в «Уроки», справа — череп (удалить насовсем)
@@ -2109,12 +2232,13 @@ function refreshLessons() {
       name.addEventListener('click', () => { closeSheet(); openLesson(item.key); });
       row.appendChild(star);
       row.appendChild(name);
-      // Счётчик прослушиваний — степенью сразу после названия: Money² или Moneyⁿᵉʷ
+      // Счётчик прослушиваний — отдельной колонкой сразу после названия
+      // (степенью), чтобы всегда был виден и не уезжал с прокруткой названия
       const n = playCount(item.key);
       const cnt = document.createElement('span');
       cnt.className = 'lesson-plays' + (n > 0 ? '' : ' is-new');
       cnt.textContent = n > 0 ? String(n) : 'new';
-      name.appendChild(cnt);
+      row.appendChild(cnt);
       // Длительность и число фраз — мелким серым перед корзиной
       const meta = document.createElement('span');
       meta.className = 'lesson-meta';
@@ -2124,6 +2248,7 @@ function refreshLessons() {
     }
     lessonsEl.appendChild(row);
   });
+  startListMarquee();
 }
 
 async function loadLessons() {
@@ -2148,8 +2273,7 @@ async function openLesson(key) {
   state.rep = 0;
   state.phase = 'speech';
   try { localStorage.setItem(LAST_KEY, key); } catch (e) {}
-  titleBtn.textContent = DATA.title || key;
-  document.title = DATA.title || key;
+  setTitle(DATA.title || key);
   try { audio.currentTime = phrase().t0 || 0; } catch (e) {}
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({
@@ -2172,8 +2296,9 @@ function clearCurrent() {
   marks = [];
   state.rep = 0;
   state.phase = 'speech';
-  titleBtn.textContent = 'Lessons';
+  titleBtn.querySelector('.mover').textContent = 'Lessons';
   document.title = 'Lessons';
+  startTitleMarquee();   // сбрасывает возможную прокрутку прошлого урока
   shownPos = 0;
   render();
 }
@@ -3082,7 +3207,7 @@ if ('serviceWorker' in navigator) {
   if (pick) {
     await openLesson(pick.key);
   } else {
-    titleBtn.textContent = 'Lessons';
+    setTitle('Lessons');
     openSheet();
   }
 })();
