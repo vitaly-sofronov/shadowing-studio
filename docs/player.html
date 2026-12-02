@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="6d213d5f28">
+<meta name="ss-build" content="a3ae010b61">
 <title>Lessons</title>
 <style>
   :root {
@@ -76,8 +76,13 @@
     cursor: pointer;
   }
   /* Пока слово выделено долгим нажатием, текст становится выделяемым:
-     иначе браузер не отдаёт выделение в буфер обмена и в переводчик. */
-  .phrase.selecting { user-select: text; -webkit-user-select: text; }
+     иначе браузер не отдаёт выделение в буфер обмена и в переводчик.
+     touch-action: none — чтобы браузер не увёл жест в прокрутку/нативное
+     выделение, пока тянем выделение пальцем. */
+  .phrase.selecting {
+    user-select: text; -webkit-user-select: text;
+    touch-action: none;
+  }
   /* Выделение — оранжевым из нашей палитры (как логотип и кнопка Play),
      текст остаётся тёмным и читаемым */
   .phrase.selecting ::selection { background: var(--accent); color: var(--accent-ink); }
@@ -1109,6 +1114,7 @@ let phraseDownAt = 0;   // когда нажали на фразу: по нем�
 let phraseHoldTimer = null;   // долгое нажатие: выделяем слово под пальцем
 let phraseHeld = false;       // выделение уже началось — тап не засчитываем
 let phraseSel = null;         // исходное слово выделения: { node, a, b }
+let phMoved = false;          // палец сдвинулся: тап по выделению не снимает его
 
 // Выделен ли сейчас текст фразы (долгое нажатие, протяжка по тексту)
 function phraseHasSelection() {
@@ -1304,15 +1310,22 @@ function phraseShift(dx) {
 phraseEl.addEventListener('pointerdown', e => {
   if (!DATA.key || phraseBusy) return;
   if (e.pointerType === 'mouse' && e.button !== 0) return;
-  // Новое нажатие снимает прежнее выделение: двойной тап снова ставит закладку
-  clearPhraseSelection();
   phStartX = e.clientX; phStartY = e.clientY;
   phDX = 0; phActive = true; phAxis = null; phSwiping = false;
   phraseDownAt = Date.now();
   phraseHeld = false;
+  phMoved = false;
+  clearPhraseHold();
+  // Выделение уже есть: новое касание продолжает его, а не свайпает фразу.
+  // Так можно отпустить палец после слова и потом дотащить выделение.
+  if (phraseSel) {
+    phraseHeld = true;
+    phActive = false;
+    try { phraseEl.setPointerCapture(e.pointerId); } catch (err) {}
+    return;
+  }
   // Долгое нажатие на слово — выделяем его (для копирования в переводчик).
   // Двойной тап при этом остаётся закладкой фразы.
-  clearPhraseHold();
   const hx = e.clientX, hy = e.clientY;
   phraseHoldTimer = setTimeout(() => {
     phraseHoldTimer = null;
@@ -1333,6 +1346,9 @@ phraseEl.addEventListener('pointerdown', e => {
 phraseEl.addEventListener('pointermove', e => {
   // Выделение уже началось: тянем его вправо или влево, захватывая соседние слова
   if (phraseHeld) {
+    // Мелкое дрожание пальца не должно обрезать слово — ждём заметного сдвига
+    if (!phMoved && Math.abs(e.clientX - phStartX) < 10 && Math.abs(e.clientY - phStartY) < 10) return;
+    phMoved = true;
     if (e.cancelable) e.preventDefault();
     extendSelectionAt(e.clientX, e.clientY);
     return;
@@ -1340,7 +1356,8 @@ phraseEl.addEventListener('pointermove', e => {
   if (!phActive) return;
   const dx = e.clientX - phStartX, dy = e.clientY - phStartY;
   if (!phAxis) {
-    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+    // Запас на дрожание пальца: иначе лёгкое смещение отменяет долгое нажатие
+    if (Math.abs(dx) < 14 && Math.abs(dy) < 14) return;
     clearPhraseHold();   // сдвиг пальца — это свайп, а не долгое нажатие
     phAxis = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : 'y';
     if (phAxis === 'y') { phActive = false; return; }
@@ -1354,11 +1371,23 @@ phraseEl.addEventListener('pointermove', e => {
   if (e.cancelable) e.preventDefault();
 }, { passive: false });
 
+// На телефоне долгое нажатие может вызвать системное меню — не даём
+phraseEl.addEventListener('contextmenu', e => {
+  if (phraseSel || phraseHeld) e.preventDefault();
+});
+
 function endPhraseSwipe(e) {
   clearPhraseHold();
-  if (phraseHeld) {
-    // Отпустили палец после выделения: выделение остаётся, тап не засчитываем
-    try { phraseEl.releasePointerCapture(e.pointerId); } catch (err) {}
+  try { phraseEl.releasePointerCapture(e.pointerId); } catch (err) {}
+  if (phraseSel) {
+    // Отпустили палец после выделения. Короткий тап снимает выделение,
+    // долгое нажатие и протяжка — оставляют. Закладку не ставим.
+    if (!phMoved && Date.now() - phraseDownAt < 350) clearPhraseSelection();
+    suppressPhraseClick = true;
+    setTimeout(() => { suppressPhraseClick = false; }, 400);
+    phraseHeld = false;
+    phActive = false;
+    phAxis = null; phDX = 0; phSwiping = false;
     return;
   }
   if (!phActive) return;
