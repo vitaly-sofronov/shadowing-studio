@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="fe49925650">
+<meta name="ss-build" content="a48266b419">
 <title>Lessons</title>
 <style>
   :root {
@@ -79,25 +79,21 @@
   body.focus .status { opacity: 0; transform: translateY(24px); pointer-events: none; }
   /* Текст крупнее и с воздухом по краям: не прилипает к границам экрана */
   body.focus main { padding: 8vh 6vw; }
-  body.focus .phrase-block { transform: scale(1.18); max-width: 100%; }
   /* В режиме концентрации текст стоит ровно по центру экрана:
      main занимает всю высоту, блок центрируется по вертикали и горизонтали */
   body.focus main {
-    position: fixed; inset: 0; z-index: 5;
+    position: fixed; inset: 0; z-index: 30;
     justify-content: center; align-items: center;
     overflow: hidden;
   }
-  body.focus .phrase-block { width: 100%; }
+  body.focus .phrase-block { width: 100%; max-width: 100%; transform: none; }
   /* Длинная фраза переносится и не вылезает за края экрана */
   body.focus .phrase { overflow-wrap: break-word; word-break: break-word; hyphens: auto; }
-  /* Увеличение не должно выталкивать текст за края: блок ужимается по ширине экрана */
-  body.focus .phrase-block { transform: none; }
+  /* Увеличение — через размер шрифта, а не transform: текст переносится по ширине экрана */
   body.focus .phrase { font-size: calc(var(--size, 26px) * 1.18); }
   body.focus .sub { font-size: calc(var(--size, 26px) * 1.18 * 0.55); }
   body.focus .sub.ipa { font-size: calc(var(--size, 26px) * 1.18 * 0.5); }
   body.focus .sub.notes { font-size: calc(var(--size, 26px) * 1.18 * 0.45); }
-  /* Пока идёт переход, текст не должен оказаться под уезжающими кнопками */
-  body.focus main { z-index: 30; }
   .sub { font-size: calc(var(--size, 26px) * 0.55); line-height: 1.4; color: var(--muted); text-align: center; }
   .sub:empty { display: none; }
   .sub.ipa { color: var(--accent); font-size: calc(var(--size, 26px) * 0.5); }
