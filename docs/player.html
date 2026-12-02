@@ -8,6 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
+<meta name="ss-build" content="0443eae675">
 <title>Lessons</title>
 <style>
   :root {
@@ -31,6 +32,16 @@
     font-family: inherit; text-align: center; cursor: pointer; min-width: 0;
   }
   .title:active { color: var(--accent); }
+  /* Глазик: показать/скрыть текст фразы. Стоит сразу после названия урока */
+  .eye {
+    flex: 0 0 auto; width: 32px; height: 32px; display: grid; place-items: center;
+    border: 1px solid transparent; border-radius: 8px; background: transparent;
+    color: var(--muted); cursor: pointer; padding: 0;
+  }
+  .eye svg { width: 18px; height: 18px; }
+  .eye svg[hidden] { display: none; }
+  .eye:active { background: var(--card); }
+  .eye[aria-pressed="true"] { color: var(--accent); }
   .counter { margin-left: auto; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .logo {
     flex: 0 0 auto; width: 36px; height: 36px; display: grid; place-items: center;
@@ -59,6 +70,8 @@
   }
   /* Закладка фразы: подсвечивается только текст */
   .phrase.marked { color: var(--accent); }
+  /* Текст скрыт глазиком: точки вместо слов, размер и место сохраняются */
+  .phrase.hidden-text { color: var(--muted); letter-spacing: .18em; }
   .sub { font-size: calc(var(--size, 26px) * 0.55); line-height: 1.4; color: var(--muted); text-align: center; }
   .sub:empty { display: none; }
   .sub.ipa { color: var(--accent); font-size: calc(var(--size, 26px) * 0.5); }
@@ -78,6 +91,10 @@
   .track.fav svg { width: 17px; height: 17px; }
   .track.fav[aria-pressed="true"] svg { fill: currentColor; }
   .track.fav:disabled { opacity: .35; cursor: default; }
+  /* Петля: зацикливает текущую фразу. Стоит справа в ряду Rus/IPA/Notes */
+  .track.loop { flex: 0 0 auto; width: 40px; max-width: 40px; display: grid; place-items: center; padding: 8px 6px; }
+  .track.loop svg { width: 17px; height: 17px; }
+  .track.loop[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 
   .controls { display: flex; align-items: center; justify-content: center; gap: 26px; padding: 34px 0 4px; }
   .ctrl {
@@ -91,6 +108,17 @@
 
   .settings { display: none; flex-direction: column; gap: 10px; padding-top: 6px; }
   .settings.open { display: flex; }
+  /* Шторка настроек: группы с подписями, как в приложении */
+  .set-group { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .set-group:last-of-type { border-bottom: 0; }
+  /* Настройки прокручиваются внутри шторки, если не влезают на экран */
+  #settings { overflow-y: auto; min-height: 0; padding-top: 0; }
+  .set-title { font-size: 11px; color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
+  .set-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .set-row .label { min-width: 62px; }
+  .set-row .spacer { flex: 1 1 auto; }
+  .set-hint { font-size: 11px; color: var(--muted); line-height: 1.4; }
+  .set-hint.warn { color: #e8a04c; }
   .row { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; }
   .chip {
     border: 1px solid var(--line); background: var(--card); color: var(--text);
@@ -113,8 +141,22 @@
     letter-spacing: 0.01em; margin-bottom: 6px;
   }
   .status-line span { white-space: nowrap; }
+  /* Точки повторов: по одной на каждый повтор, загораются по ходу */
+  .dots { display: flex; align-items: center; justify-content: center; gap: 6px; flex: 1 1 auto; }
+  .dots i {
+    width: 6px; height: 6px; border-radius: 50%;
+    background: var(--line); transition: background .15s ease;
+  }
+  .dots i.on { background: var(--muted); }
   .bar { height: 2px; border-radius: 1px; background: var(--line); overflow: hidden; }
   .bar-fill { width: 0; height: 100%; background: var(--accent); border-radius: 1px; }
+  /* Полоса — ещё и перемотка: тап переводит к нужной фразе */
+  .bar.hit { position: relative; height: 14px; background: none; overflow: visible; cursor: pointer; touch-action: none; }
+  .bar.hit::before {
+    content: ''; position: absolute; left: 0; right: 0; top: 6px; height: 2px;
+    border-radius: 1px; background: var(--line);
+  }
+  .bar.hit .bar-fill { position: absolute; left: 0; top: 6px; height: 2px; }
 
   /* Меню уроков */
   .sheet {
@@ -219,6 +261,13 @@
     font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums;
     vertical-align: super; line-height: 0; margin-left: 1px;
   }
+  /* Бирюзовый «new» — в тон теме, но заметно отличается от счётчика */
+  .lesson-plays.is-new { color: #4ecdc4; font-weight: 700; letter-spacing: .02em; }
+  /* Длительность и число фраз: мелким серым справа от названия, перед корзиной */
+  .lesson-meta {
+    flex: 0 0 auto; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums;
+    white-space: nowrap; margin-left: 6px; opacity: .8;
+  }
   .lesson-del, .lesson-star, .lesson-back, .lesson-kill {
     flex: 0 0 auto; width: 36px; height: 36px; display: grid; place-items: center;
     border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer;
@@ -285,6 +334,10 @@
 <header>
   <span class="logo" aria-hidden="true">SS</span>
   <button class="title" id="title" title="Lessons: tap for the list, double tap to restart">Lessons</button>
+  <button class="eye" id="eye" aria-pressed="true" aria-label="Hide text" title="Hide text">
+    <svg class="ico-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>
+    <svg class="ico-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" hidden><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+  </button>
   <button class="gear" id="gear" aria-label="Settings" aria-expanded="false" aria-controls="settings">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
   </button>
@@ -303,6 +356,9 @@
   <button class="track" data-track="ru" aria-pressed="false">Rus</button>
   <button class="track" data-track="ipa" aria-pressed="false">IPA</button>
   <button class="track" data-track="notes" aria-pressed="false">Notes</button>
+  <button class="track loop" id="loop" aria-pressed="false" aria-label="Loop this phrase" title="Loop this phrase">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+  </button>
 </div>
 
 <div class="controls">
@@ -317,55 +373,92 @@
   </button>
 </div>
 
-<div class="settings" id="settings">
-  <div class="row">
-    <button class="chip" id="auto" aria-pressed="true">Auto</button>
-    <span class="label">Speed</span>
-    <button class="chip" id="slower" aria-label="Slower">−</button>
-    <span class="speed" id="speed">100%</span>
-    <button class="chip" id="faster" aria-label="Faster">+</button>
-  </div>
+<div class="sheet" id="settings-sheet">
+  <div class="sheet-body">
+    <div class="grab" id="settings-grab"></div>
+    <div class="sheet-head">
+      <span class="sheet-title">Settings</span>
+    </div>
+    <div class="settings open" id="settings">
+      <div class="set-group">
+        <div class="set-title">Playback</div>
+        <div class="set-row">
+          <button class="chip" id="auto" aria-pressed="true">Auto</button>
+          <span class="set-hint">Next phrase after the last repeat</span>
+        </div>
+        <div class="set-row">
+          <span class="label">Speed</span>
+          <button class="chip" id="slower" aria-label="Slower">−</button>
+          <span class="speed" id="speed">100%</span>
+          <button class="chip" id="faster" aria-label="Faster">+</button>
+        </div>
+        <div class="set-row">
+          <span class="label">Repeats</span>
+          <button class="chip" id="rep-less" aria-label="Fewer repeats">−</button>
+          <span class="speed" id="repeats">3</span>
+          <button class="chip" id="rep-more" aria-label="More repeats">+</button>
+        </div>
+        <div class="set-row">
+          <span class="label">Pause</span>
+          <button class="chip" id="pause-less" aria-label="Shorter pause">−</button>
+          <span class="speed" id="pause">20%</span>
+          <button class="chip" id="pause-more" aria-label="Longer pause">+</button>
+        </div>
+        <div class="set-hint" id="clean-hint" hidden>Old lesson: repeats and pauses are already inside the audio. Rebuild it in the app to change them.</div>
+      </div>
 
-  <div class="row">
-    <span class="label">Repeats</span>
-    <button class="chip" id="rep-less" aria-label="Fewer repeats">−</button>
-    <span class="speed" id="repeats">3</span>
-    <button class="chip" id="rep-more" aria-label="More repeats">+</button>
-    <span class="label">Pause</span>
-    <button class="chip" id="pause-less" aria-label="Shorter pause">−</button>
-    <span class="speed" id="pause">20%</span>
-    <button class="chip" id="pause-more" aria-label="Longer pause">+</button>
-  </div>
+      <div class="set-group">
+        <div class="set-title">Text</div>
+        <div class="set-row">
+          <span class="label">Size</span>
+          <button class="chip" id="smaller" aria-label="Smaller">A−</button>
+          <button class="chip" id="bigger" aria-label="Bigger">A+</button>
+        </div>
+        <div class="set-row">
+          <span class="label">Listened</span>
+          <button class="chip" id="listened-less" aria-label="Fewer phrases">−</button>
+          <span class="speed" id="listened">10</span>
+          <button class="chip" id="listened-more" aria-label="More phrases">+</button>
+        </div>
+        <div class="set-hint">A lesson counts as listened when this many phrases are played.</div>
+      </div>
 
-  <div class="row">
-    <span class="label">Text</span>
-    <button class="chip" id="smaller" aria-label="Smaller">A−</button>
-    <button class="chip" id="bigger" aria-label="Bigger">A+</button>
-  </div>
+      <div class="set-group">
+        <div class="set-title">Bookmarks</div>
+        <div class="set-row">
+          <button class="chip" id="marks-lesson" aria-label="Download bookmarks of this lesson">Lesson marks</button>
+          <button class="chip" id="marks-all" aria-label="Download bookmarks of all lessons">All marks</button>
+        </div>
+      </div>
 
-  <div class="row">
-    <button class="chip" id="marks-lesson" aria-label="Download bookmarks of this lesson">Lesson marks</button>
-    <button class="chip" id="marks-all" aria-label="Download bookmarks of all lessons">All marks</button>
-  </div>
+      <div class="set-group">
+        <div class="set-title">GitHub</div>
+        <div class="set-row">
+          <input class="gh-input" id="gh-token" type="password" placeholder="fine-grained token: this repo, Contents RW" autocomplete="off" spellcheck="false">
+          <button class="chip" id="gh-save">Save</button>
+          <button class="chip" id="gh-check">Check</button>
+        </div>
+        <div class="set-hint" id="gh-status">A token is needed to delete lessons and save marks</div>
+      </div>
 
-  <div class="row">
-    <span class="label">GitHub</span>
-    <input class="gh-input" id="gh-token" type="password" placeholder="fine-grained token: this repo, Contents RW" autocomplete="off" spellcheck="false">
-    <button class="chip" id="gh-save">Save</button>
-    <button class="chip" id="gh-check">Check</button>
-  </div>
-  <div class="row">
-    <span class="label" id="gh-status">A token is needed to delete lessons and save marks</span>
+      <div class="set-group">
+        <div class="set-title">App</div>
+        <div class="set-row">
+          <button class="chip" id="app-update" aria-label="Check for a new player version">Check for updates</button>
+        </div>
+        <div class="set-hint" id="app-status">Player version: <span id="app-ver">—</span></div>
+      </div>
+    </div>
   </div>
 </div>
 
 <div class="status">
   <div class="status-line">
     <span id="st-phrase" aria-live="polite">1 / 1</span>
+    <span class="dots" id="st-dots" aria-hidden="true"></span>
     <span id="st-time">0:00 / 0:00</span>
-    <span id="st-left">−0:00</span>
   </div>
-  <div class="bar"><div class="bar-fill" id="bar-fill"></div></div>
+  <div class="bar hit" id="bar" role="slider" aria-label="Lesson progress: tap to jump to a phrase" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="bar-fill" id="bar-fill"></div></div>
 </div>
 
 <audio id="audio" preload="auto"></audio>
@@ -432,9 +525,12 @@ const autoBtn = document.getElementById('auto');
 const speedEl = document.getElementById('speed');
 const stPhrase = document.getElementById('st-phrase');
 const stTime = document.getElementById('st-time');
-const stLeft = document.getElementById('st-left');
+const stDots = document.getElementById('st-dots');
 const barFill = document.getElementById('bar-fill');
+const barEl = document.getElementById('bar');
 const titleBtn = document.getElementById('title');
+const eyeBtn = document.getElementById('eye');
+const loopBtn = document.getElementById('loop');
 const sheet = document.getElementById('sheet');
 const lessonsEl = document.getElementById('lessons');
 const fileInput = document.getElementById('file');
@@ -457,6 +553,9 @@ const state = {
   speed: 1,
   repeats: 3,      // сколько раз звучит каждая фраза
   pause: 20,       // пауза после фразы, % от её длины
+  listened: 10,    // сколько фраз нужно прослушать, чтобы урок считался пройденным
+  hidden: false,   // текст фразы скрыт (глазик в шапке)
+  loop: false,     // зациклить текущую фразу
   playing: false,
   settings: false,
   rep: 0,          // текущий повтор фразы (с 0)
@@ -549,6 +648,9 @@ function load() {
     if (typeof saved.speed === 'number' && SPEEDS.includes(saved.speed)) state.speed = saved.speed;
     if (Number.isInteger(saved.repeats) && saved.repeats >= 1 && saved.repeats <= 10) state.repeats = saved.repeats;
     if (Number.isInteger(saved.pause) && saved.pause >= 0 && saved.pause <= 300) state.pause = saved.pause;
+    if (Number.isInteger(saved.listened) && saved.listened >= 1 && saved.listened <= 200) state.listened = saved.listened;
+    if (typeof saved.hidden === 'boolean') state.hidden = saved.hidden;
+    if (typeof saved.loop === 'boolean') state.loop = saved.loop;
   } catch (e) {}
 }
 
@@ -556,7 +658,8 @@ function save() {
   try {
     localStorage.setItem('ss-player:settings', JSON.stringify({
       tracks: state.tracks, auto: state.auto, size: state.size, speed: state.speed,
-      repeats: state.repeats, pause: state.pause,
+      repeats: state.repeats, pause: state.pause, listened: state.listened,
+      hidden: state.hidden, loop: state.loop,
     }));
   } catch (e) {}
 }
@@ -576,34 +679,101 @@ function total() {
   return DATA.duration || 0;
 }
 
+// Реальная длина урока: повторы, паузы и скорость воспроизведения.
+// Скорость ускоряет только речь; пауза — реальное время и от скорости не зависит.
+// Для уроков формата 1 повторы и паузы уже вклеены в звук — считаем как есть.
+function lessonPlan() {
+  const speed = state.speed || 1;
+  const reps = isClean() ? state.repeats : 1;
+  const pause = isClean() ? state.pause : 0;
+  let speech = 0, pauses = 0;
+  DATA.phrases.forEach(p => {
+    const d = Math.max(0, (p.t1 || 0) - (p.t0 || 0));
+    speech += d * reps;
+    pauses += d * pause / 100 * reps;
+  });
+  return { speech, pauses, total: speech / speed + pauses };
+}
+
+// Сколько секунд урока прошло до текущей фразы (с учётом повторов и пауз)
+function elapsedBefore(i) {
+  const speed = state.speed || 1;
+  const reps = isClean() ? state.repeats : 1;
+  const pause = isClean() ? state.pause : 0;
+  let speech = 0, pauses = 0;
+  for (let k = 0; k < i && k < DATA.phrases.length; k++) {
+    const p = DATA.phrases[k];
+    const d = Math.max(0, (p.t1 || 0) - (p.t0 || 0));
+    speech += d * reps;
+    pauses += d * pause / 100 * reps;
+  }
+  return speech / speed + pauses;
+}
+
 function updateStatus() {
   const p = phrase();
-  const all = total();
-  // Пока не играем — показываем начало текущей фразы, чтобы индикатор не прыгал
-  const pos = state.playing ? audio.currentTime : p.t0;
+  const plan = lessonPlan();
+  const all = plan.total;
+  const speed = state.speed || 1;
+  const d = Math.max(0, (p.t1 || 0) - (p.t0 || 0));
+  const pauseLen = d * (isClean() ? state.pause : 0) / 100;
+  // Позиция внутри текущей фразы: звук или пауза
+  let pos = elapsedBefore(state.i);
+  if (state.playing) {
+    if (state.phase === 'pause') {
+      const left = Math.max(0, (state.pauseUntil - performance.now()) / 1000);
+      pos += d * state.rep / speed + pauseLen * state.rep + (pauseLen - left);
+    } else {
+      const inPhrase = Math.max(0, audio.currentTime - (p.t0 || 0));
+      pos += (d * state.rep + inPhrase) / speed + pauseLen * state.rep;
+    }
+  }
+  pos = Math.min(pos, all);
   stPhrase.textContent = DATA.phrases.length ? (state.i + 1) + ' / ' + DATA.phrases.length : '—';
   stTime.textContent = fmt(pos) + ' / ' + fmt(all);
-  stLeft.textContent = '−' + fmt(all - pos);
-  barFill.style.width = (all > 0 ? Math.min(100, Math.max(0, pos / all * 100)) : 0) + '%';
-  // Повтор фразы: «2 / 3» рядом с номером фразы
-  if (isClean() && state.playing && state.repeats > 1) {
-    stPhrase.textContent += ' · ' + (state.rep + 1) + '/' + state.repeats;
+  const pct = all > 0 ? Math.min(100, Math.max(0, pos / all * 100)) : 0;
+  barFill.style.width = pct + '%';
+  barEl.setAttribute('aria-valuenow', String(Math.round(pct)));
+  renderDots();
+}
+
+// Точки повторов: столько, сколько повторов; пройденные — светлее.
+// При одном повторе точки не нужны — они ничего не показывают.
+let dotsCount = -1;
+function renderDots() {
+  const n = isClean() ? state.repeats : 1;
+  if (n < 2) {
+    if (dotsCount !== 0) { dotsCount = 0; stDots.innerHTML = ''; }
+    return;
   }
-  // Пауза между фразами: показываем, сколько ещё ждать
-  if (state.playing && state.phase === 'pause') {
-    stPhrase.textContent += ' · pause ' + Math.max(0, (state.pauseUntil - performance.now()) / 1000).toFixed(1) + 's';
+  if (n !== dotsCount) {
+    dotsCount = n;
+    stDots.innerHTML = '';
+    for (let k = 0; k < n; k++) stDots.appendChild(document.createElement('i'));
   }
+  const done = state.playing ? state.rep : -1;
+  Array.from(stDots.children).forEach((el, k) => el.classList.toggle('on', k <= done));
 }
 
 function render() {
   const p = phrase();
-  phraseEl.textContent = p.en || '';
+  phraseEl.textContent = state.hidden ? '•••' : (p.en || '');
+  phraseEl.classList.toggle('hidden-text', state.hidden);
   phraseEl.classList.toggle('marked', isMarked(state.i));
   phraseEl.setAttribute('aria-pressed', isMarked(state.i) ? 'true' : 'false');
   TRACKS.forEach(k => {
     const el = subEls[k];
-    el.textContent = state.tracks[k] ? (p[k] || '') : '';
+    el.textContent = state.hidden ? '' : (state.tracks[k] ? (p[k] || '') : '');
   });
+  // Глазик: открытый — текст виден, зачёркнутый — скрыт
+  eyeBtn.setAttribute('aria-pressed', state.hidden ? 'false' : 'true');
+  eyeBtn.setAttribute('aria-label', state.hidden ? 'Show text' : 'Hide text');
+  eyeBtn.title = state.hidden ? 'Show text' : 'Hide text';
+  eyeBtn.querySelector('.ico-eye').hidden = state.hidden;
+  eyeBtn.querySelector('.ico-eye-off').hidden = !state.hidden;
+  // Петля: зацикливает текущую фразу
+  loopBtn.setAttribute('aria-pressed', state.loop ? 'true' : 'false');
+  loopBtn.title = state.loop ? 'Loop is on: tap to turn off' : 'Loop this phrase';
   document.documentElement.style.setProperty('--size', SIZES[state.size] + 'px');
   speedEl.textContent = Math.round(state.speed * 100) + '%';
   autoBtn.setAttribute('aria-pressed', state.auto ? 'true' : 'false');
@@ -625,8 +795,11 @@ function render() {
   document.getElementById('rep-more').disabled = !clean || state.repeats >= 10;
   document.getElementById('pause-less').disabled = !clean || state.pause <= 0;
   document.getElementById('pause-more').disabled = !clean || state.pause >= 300;
-  document.getElementById('settings').classList.toggle('open', state.settings);
-  document.getElementById('gear').setAttribute('aria-expanded', state.settings ? 'true' : 'false');
+  // Старый урок (формат 1): повторы и паузы уже вклеены в звук
+  document.getElementById('clean-hint').hidden = clean;
+  document.getElementById('listened').textContent = String(state.listened);
+  document.getElementById('listened-less').disabled = state.listened <= 1;
+  document.getElementById('listened-more').disabled = state.listened >= 200;
   document.getElementById('marks-lesson').disabled = !DATA.key || !markCount();
   document.getElementById('marks-all').disabled = !anyMarks();
   audio.playbackRate = state.speed;
@@ -655,7 +828,7 @@ function playPhrase() {
   audio.playbackRate = state.speed;
   audio.play().then(() => {
     setPlaying(true);
-    countPlay(DATA.key);
+    markHeard(state.i);
   })
     .catch(() => { setPlaying(false); });
 }
@@ -665,13 +838,23 @@ function playCurrent() {
   playPhrase();
 }
 
-// Пауза после фразы: звук стоит, а через pauseUntil продолжаем.
+// Пауза после фразы. Звук НЕ ставим на паузу: при заблокированном экране
+// браузер замораживает страницу, и урок замирал бы. Вместо этого перематываем
+// на тихий участок в конце урока и держим воспроизведение живым.
 function startPause() {
   const p = phrase();
   const ms = Math.max(0, (p.t1 - p.t0) * 1000 * state.pause / 100);
   state.phase = 'pause';
   state.pauseUntil = performance.now() + ms;
-  audio.pause();
+  try { audio.currentTime = silenceAt(); } catch (e) {}
+  audio.play().catch(() => {});
+}
+
+// Тихий участок в конце урока: там звук почти нулевой, но воспроизведение идёт
+function silenceAt() {
+  const d = audio.duration;
+  if (isFinite(d) && d > 0.5) return Math.max(0, d - 0.35);
+  return 0;
 }
 
 function stop() {
@@ -698,6 +881,7 @@ function go(delta) {
   state.i = Math.min(DATA.phrases.length - 1, Math.max(0, state.i + delta));
   state.rep = 0;
   savePos();
+  updateMediaPosition();
   render();
   if (wasPlaying) playCurrent();
 }
@@ -1067,6 +1251,12 @@ function savePlays() {
 
 function playCount(key) { return Number(plays[key]) || 0; }
 
+// Урок считается прослушанным, когда сыграно не меньше state.listened разных
+// фраз. Счётчик растёт один раз за сессию — как и раньше.
+let heardPhrases = new Set();
+
+function resetHeard() { heardPhrases = new Set(); }
+
 function countPlay(key) {
   if (!key || playedThisSession[key]) return;
   playedThisSession[key] = true;
@@ -1074,6 +1264,13 @@ function countPlay(key) {
   playsPending[key] = (Number(playsPending[key]) || 0) + 1;
   savePlays();
   refreshLessons();
+}
+
+// Отмечает фразу как прослушанную и засчитывает урок при достижении порога
+function markHeard(i) {
+  if (!DATA.key) return;
+  heardPhrases.add(i);
+  if (heardPhrases.size >= Math.max(1, state.listened)) countPlay(DATA.key);
 }
 
 // Подсказка под кнопками: показывается и плавно гаснет через 5 секунд
@@ -1256,13 +1453,37 @@ sheetDrag(document.getElementById('marks-sheet'),
   document.querySelector('#marks-sheet .sheet-body'),
   document.getElementById('marks-grab'), closeMarks);
 
+// --- Шторка настроек: выезжает снизу, свайпом вниз убирается ---
+const settingsSheet = document.getElementById('settings-sheet');
+
+function openSettings() {
+  state.settings = true;
+  document.getElementById('gear').setAttribute('aria-expanded', 'true');
+  settingsSheet.classList.add('open');
+  requestAnimationFrame(() => settingsSheet.classList.add('shown'));
+}
+
+function closeSettings() {
+  state.settings = false;
+  document.getElementById('gear').setAttribute('aria-expanded', 'false');
+  settingsSheet.classList.remove('shown');
+  setTimeout(() => {
+    if (!settingsSheet.classList.contains('shown')) settingsSheet.classList.remove('open');
+  }, 260);
+}
+
+sheetDrag(settingsSheet, document.querySelector('#settings-sheet .sheet-body'),
+  document.getElementById('settings-grab'), closeSettings);
+settingsSheet.addEventListener('click', e => { if (e.target === settingsSheet) closeSettings(); });
+
 // Свайп снизу вверх по нижней части экрана открывает меню уроков
 let pullStart = null;
 document.addEventListener('touchstart', e => {
   if (e.touches.length !== 1) { pullStart = null; return; }
   const y = e.touches[0].clientY;
   const nearBottom = y > window.innerHeight * 0.85;
-  const anyOpen = sheet.classList.contains('shown') || marksSheet.classList.contains('shown');
+  const anyOpen = sheet.classList.contains('shown') || marksSheet.classList.contains('shown')
+    || settingsSheet.classList.contains('shown');
   pullStart = (nearBottom && !anyOpen) ? y : null;
 }, { passive: true });
 document.addEventListener('touchmove', e => {
@@ -1463,6 +1684,21 @@ function downloadMarks() {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
+// Длительность и число фраз урока для списка: «2:14 · 12»
+function lessonMeta(item) {
+  const data = (item && item.data) || {};
+  const n = Array.isArray(data.phrases) ? data.phrases.length : 0;
+  let d = Number(data.duration) || 0;
+  if (!d && n) {
+    const last = data.phrases[n - 1];
+    d = Number(last && last.t1) || 0;
+  }
+  const parts = [];
+  if (d > 0) parts.push(fmt(d));
+  if (n) parts.push(String(n));
+  return parts.join(' · ');
+}
+
 function refreshLessons() {
   const titleEl = document.getElementById('sheet-title');
   const favBtn = document.getElementById('fav-filter');
@@ -1573,9 +1809,14 @@ function refreshLessons() {
       // Счётчик прослушиваний — степенью сразу после названия: Money² или Moneyⁿᵉʷ
       const n = playCount(item.key);
       const cnt = document.createElement('span');
-      cnt.className = 'lesson-plays';
+      cnt.className = 'lesson-plays' + (n > 0 ? '' : ' is-new');
       cnt.textContent = n > 0 ? String(n) : 'new';
       name.appendChild(cnt);
+      // Длительность и число фраз — мелким серым перед корзиной
+      const meta = document.createElement('span');
+      meta.className = 'lesson-meta';
+      meta.textContent = lessonMeta(item);
+      row.appendChild(meta);
       row.appendChild(del);
     }
     lessonsEl.appendChild(row);
@@ -1599,6 +1840,7 @@ async function openLesson(key) {
   audioUrl = URL.createObjectURL(item.blob);
   audio.src = audioUrl;
   loadMarks();
+  resetHeard();
   state.i = loadPos(key);   // возвращаемся на фразу, где остановились
   state.rep = 0;
   state.phase = 'speech';
@@ -1607,8 +1849,12 @@ async function openLesson(key) {
   document.title = DATA.title || key;
   try { audio.currentTime = phrase().t0 || 0; } catch (e) {}
   if ('mediaSession' in navigator) {
-    navigator.mediaSession.metadata = new MediaMetadata({ title: DATA.title, artist: 'Shadowing Studio' });
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: DATA.title, artist: 'Shadowing Studio', album: 'Shadowing Studio',
+      artwork: ARTWORK,
+    });
   }
+  updateMediaPosition();
   render();
 }
 
@@ -1824,7 +2070,9 @@ async function syncFromManifest(manual) {
     }
     // По 3 урока одновременно: быстрее, но телефон не захлёбывается
     const LANES = 3;
-    let next = 0;
+    let next = 0, finished = 0;
+    const total = todo.length;
+    if (total) note('Downloading lessons: 0 of ' + total);
     const lane = async () => {
       while (next < todo.length) {
         const { item, key, have } = todo[next++];
@@ -1836,12 +2084,17 @@ async function syncFromManifest(manual) {
           const fav = have && typeof have.favorite === 'boolean' ? have.favorite : !!data.favorite;
           const trashed = have ? !!have.trashed : false;
           const addedAt = have && have.added ? have.added : Date.now();
+          // Закладки, поставленные на телефоне, могли ещё не уйти в файл
+          if (have && have.data && Array.isArray(have.data.marks)) data.marks = have.data.marks;
           await dbPut({ key, title: data.title || key, data, blob, stamp: item.stamp || '',
                         file: item.file, favorite: fav, trashed, added: addedAt });
           if (have) updated += 1; else addedCount += 1;
         } catch (e) {
           failed += 1;
         }
+        finished += 1;
+        // Прогресс: «12 из 40» — видно, что синхронизация идёт, а не зависла
+        if (total > 1) note('Downloading lessons: ' + finished + ' of ' + total);
       }
     };
     await Promise.all(Array.from({ length: Math.min(LANES, todo.length) }, lane));
@@ -2164,10 +2417,17 @@ function afterPause() {
     playPhrase();
     return;
   }
+  // Петля: фраза повторяется бесконечно, пока её не выключат
+  if (state.loop) {
+    state.rep = 0;
+    playPhrase();
+    return;
+  }
   if (state.auto && state.i < DATA.phrases.length - 1) {
     state.i += 1;
     state.rep = 0;
     savePos();
+    updateMediaPosition();
     render();
     playCurrent();
   } else {
@@ -2183,7 +2443,21 @@ audio.addEventListener('timeupdate', () => {
   if (audio.currentTime >= p.t1 - 0.02) onPhraseEnd();
 });
 
+// Во время паузы звук играет тихий участок в конце урока. Если он закончился
+// раньше паузы — возвращаемся в его начало, чтобы воспроизведение не встало.
+audio.addEventListener('ended', () => {
+  if (state.playing && state.phase === 'pause') {
+    try { audio.currentTime = silenceAt(); } catch (e) {}
+    audio.play().catch(() => {});
+    return;
+  }
+  setPlaying(false);
+  updateStatus();
+});
+
 // Пауза между фразами: ждём её окончания и продолжаем со следующей фразы.
+// setTimeout, а не requestAnimationFrame: при заблокированном экране кадры
+// не рисуются, и на rAF урок замирал бы на паузе.
 function pauseTick() {
   if (state.playing && state.phase === 'pause') {
     updateStatus();
@@ -2192,12 +2466,23 @@ function pauseTick() {
       afterPause();
     }
   }
-  requestAnimationFrame(pauseTick);
+  setTimeout(pauseTick, 50);
 }
-requestAnimationFrame(pauseTick);
+setTimeout(pauseTick, 50);
+
+// Полоса и время двигаются плавно, но не чаще ~16 раз в секунду:
+// каждый кадр перерисовывать незачем, а на телефоне это экономит батарею.
+let lastDraw = 0;
+function smoothTick(ts) {
+  if (state.playing && state.phase === 'speech' && ts - lastDraw > 60) {
+    lastDraw = ts;
+    updateStatus();
+  }
+  requestAnimationFrame(smoothTick);
+}
+requestAnimationFrame(smoothTick);
 
 audio.addEventListener('loadedmetadata', updateStatus);
-audio.addEventListener('ended', () => { setPlaying(false); updateStatus(); });
 
 document.getElementById('play').addEventListener('click', () => {
   if (state.playing) stop(); else playCurrent();
@@ -2236,14 +2521,54 @@ document.getElementById('pause-more').addEventListener('click', () => {
 document.querySelectorAll('.track').forEach(b => {
   b.addEventListener('click', () => {
     const k = b.dataset.track;
-    if (!k) return;  // звёздочка избранного обрабатывается отдельно
+    if (!k) return;  // петля и звёздочка избранного обрабатываются отдельно
     state.tracks[k] = !state.tracks[k];
     render();
   });
 });
-document.getElementById('gear').addEventListener('click', () => {
-  state.settings = !state.settings;
+// Глазик: скрыть или показать текст фразы
+eyeBtn.addEventListener('click', () => {
+  state.hidden = !state.hidden;
   render();
+});
+// Петля: зациклить текущую фразу
+loopBtn.addEventListener('click', () => {
+  state.loop = !state.loop;
+  render();
+});
+// Порог прослушивания: сколько фраз нужно сыграть
+document.getElementById('listened-less').addEventListener('click', () => {
+  if (state.listened > 1) { state.listened -= 1; render(); }
+});
+document.getElementById('listened-more').addEventListener('click', () => {
+  if (state.listened < 200) { state.listened += 1; render(); }
+});
+// Шестерёнка открывает шторку настроек
+document.getElementById('gear').addEventListener('click', () => openSettings());
+
+// Тап по полосе: перейти к фразе, которая идёт в этом месте урока
+function seekToFraction(frac) {
+  if (!DATA.phrases.length) return;
+  const all = lessonPlan().total;
+  if (!(all > 0)) return;
+  const target = Math.min(all, Math.max(0, frac * all));
+  let idx = 0;
+  for (let k = 0; k < DATA.phrases.length; k++) {
+    if (elapsedBefore(k) <= target) idx = k; else break;
+  }
+  const wasPlaying = state.playing;
+  stop();
+  state.i = idx;
+  state.rep = 0;
+  savePos();
+  updateMediaPosition();
+  render();
+  if (wasPlaying) playCurrent();
+}
+barEl.addEventListener('click', e => {
+  const r = barEl.getBoundingClientRect();
+  if (!r.width) return;
+  seekToFraction((e.clientX - r.left) / r.width);
 });
 
 // Двойной тап по английскому тексту — закладка фразы.
@@ -2326,6 +2651,52 @@ document.getElementById('gh-save').addEventListener('click', () => {
 });
 document.getElementById('gh-check').addEventListener('click', ghCheck);
 
+// Версия плеера: отпечаток сборки из <meta name="ss-build">.
+// Сравниваем со свежим player.html с сервера — так видно, что вышла новая сборка.
+const BUILD = (document.querySelector('meta[name="ss-build"]') || {}).content || '';
+const APP_VER = document.getElementById('app-ver');
+const APP_STATUS = document.getElementById('app-status');
+const APP_BTN = document.getElementById('app-update');
+if (APP_VER) APP_VER.textContent = BUILD || 'dev';
+
+function appStatus(text) {
+  if (APP_STATUS) APP_STATUS.textContent = text;
+}
+
+async function appCheck() {
+  if (!BUILD) { appStatus('This copy is not from GitHub Pages — nothing to compare'); return; }
+  appStatus('Checking…');
+  APP_BTN.disabled = true;
+  try {
+    const res = await fetch('player.html?check=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const text = await res.text();
+    const m = text.match(/<meta name="ss-build" content="([^"]+)"/);
+    const remote = m ? m[1] : '';
+    if (!remote) { appStatus('Could not read the version on the server'); return; }
+    if (remote === BUILD) { appStatus('Up to date: ' + BUILD); return; }
+    appStatus('New version ' + remote + ' — updating…');
+    // Сносим кэш Service Worker и перезагружаем страницу с обходом кэша
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map(k => caches.delete(k)));
+    }
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map(r => r.update().catch(() => {})));
+    }
+    const url = new URL(location.href);
+    url.searchParams.set('v', remote);
+    location.replace(url.toString());
+  } catch (e) {
+    appStatus('Update failed: ' + (e.message || e));
+  } finally {
+    APP_BTN.disabled = false;
+  }
+}
+
+APP_BTN.addEventListener('click', appCheck);
+
 fileInput.addEventListener('change', () => {
   const files = Array.from(fileInput.files || []);
   fileInput.value = '';
@@ -2346,12 +2717,48 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && state.playing) keepAwake();
 });
 
-// Кнопки на заблокированном экране
+// Кнопки на заблокированном экране: перемотка — по фразам, а не по секундам
 if ('mediaSession' in navigator) {
   navigator.mediaSession.setActionHandler('play', () => playCurrent());
   navigator.mediaSession.setActionHandler('pause', () => stop());
   navigator.mediaSession.setActionHandler('previoustrack', () => go(-1));
   navigator.mediaSession.setActionHandler('nexttrack', () => go(1));
+  try {
+    navigator.mediaSession.setActionHandler('seekbackward', () => go(-1));
+    navigator.mediaSession.setActionHandler('seekforward', () => go(1));
+  } catch (e) {}
+}
+
+// Обложка на экране блокировки: логотип SS, нарисованный на месте
+const ARTWORK = (() => {
+  try {
+    const c = document.createElement('canvas');
+    c.width = c.height = 512;
+    const g = c.getContext('2d');
+    g.fillStyle = '#171512'; g.fillRect(0, 0, 512, 512);
+    g.fillStyle = '#f08a3c';
+    g.beginPath();
+    if (g.roundRect) g.roundRect(96, 96, 320, 320, 72); else g.rect(96, 96, 320, 320);
+    g.fill();
+    g.fillStyle = '#1a120a';
+    g.font = 'bold 150px "Segoe UI", system-ui, sans-serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('SS', 256, 262);
+    return [{ src: c.toDataURL('image/png'), sizes: '512x512', type: 'image/png' }];
+  } catch (e) { return []; }
+})();
+
+// Позиция урока на экране блокировки: фраза и доля пройденного
+function updateMediaPosition() {
+  if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
+  const all = lessonPlan().total;
+  if (!(all > 0)) return;
+  const pos = Math.min(all, elapsedBefore(state.i));
+  try {
+    navigator.mediaSession.setPositionState({
+      duration: all, position: Math.max(0, pos), playbackRate: 1,
+    });
+  } catch (e) {}
 }
 
 // Старт: настройки, список уроков, последний открытый урок
