@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="91443b43ae">
+<meta name="ss-build" content="d282ea9468">
 <title>Lessons</title>
 <style>
   :root {
@@ -71,13 +71,15 @@
   }
   main { transition: padding .3s ease; }
   .phrase-block { transition: transform .3s ease; }
+  /* Уезжающие элементы не должны перекрывать текст во время перехода */
+  header, .tracks, .controls, .status { position: relative; z-index: 1; }
   body.focus header { opacity: 0; transform: translateY(-24px); pointer-events: none; }
   body.focus .tracks { opacity: 0; transform: translateY(24px); pointer-events: none; }
   body.focus .controls { opacity: 0; transform: translateY(24px); pointer-events: none; }
   body.focus .status { opacity: 0; transform: translateY(24px); pointer-events: none; }
   /* Текст крупнее и с воздухом по краям: не прилипает к границам экрана */
   body.focus main { padding: 8vh 6vw; }
-  body.focus .phrase-block { transform: scale(1.18); }
+  body.focus .phrase-block { transform: scale(1.18); max-width: 100%; }
   /* В режиме концентрации текст стоит ровно по центру экрана:
      main занимает всю высоту, блок центрируется по вертикали и горизонтали */
   body.focus main {
@@ -86,6 +88,8 @@
     overflow: hidden;
   }
   body.focus .phrase-block { width: 100%; }
+  /* Длинная фраза переносится и не вылезает за края экрана */
+  body.focus .phrase { overflow-wrap: break-word; word-break: break-word; hyphens: auto; }
   .sub { font-size: calc(var(--size, 26px) * 0.55); line-height: 1.4; color: var(--muted); text-align: center; }
   .sub:empty { display: none; }
   .sub.ipa { color: var(--accent); font-size: calc(var(--size, 26px) * 0.5); }
