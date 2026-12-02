@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="05a3870443">
+<meta name="ss-build" content="b9ce0c0c53">
 <title>Lessons</title>
 <style>
   :root {
@@ -280,16 +280,21 @@
     border-bottom: 1px solid var(--line); padding: 2px 4px;
   }
   .lesson:last-child { border-bottom: 0; }
+  /* Название и счётчик — одна строка: счётчик прилеплен к названию справа.
+     Строка тянется на всю ширину, поэтому метаданные и корзина остаются справа. */
+  .lesson-line {
+    flex: 1 1 auto; min-width: 0; display: flex; align-items: center; cursor: pointer;
+  }
   .lesson-name {
-    flex: 1 1 auto; min-width: 0; text-align: left; font: inherit; font-size: 14px;
+    flex: 0 1 auto; min-width: 0; text-align: left; font: inherit; font-size: 14px;
     background: none; border: 0; color: var(--text); padding: 12px 0; cursor: pointer;
     overflow: hidden; white-space: nowrap;
   }
   .lesson.current .lesson-name { color: var(--accent); font-weight: 600; }
-  /* Счётчик прослушиваний — отдельной колонкой сразу после названия (степенью):
-     так он виден всегда и не уезжает вместе с прокруткой названия. */
+  /* Счётчик прослушиваний — степенью сразу после названия, как раньше:
+     у длинного названия он остаётся справа и не уезжает с прокруткой. */
   .lesson-plays {
-    flex: 0 0 auto; align-self: flex-start; margin: 10px 0 0 -2px;
+    flex: 0 0 auto; align-self: flex-start; margin: 10px 0 0 1px;
     font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1;
   }
   /* Бирюзовый «new» — в тон теме, но заметно отличается от счётчика */
@@ -2209,9 +2214,13 @@ function refreshLessons() {
       kill.disabled = !hasToken();
       kill.addEventListener('click', () => killLesson(item.key));
 
-      name.addEventListener('click', () => { closeSheet(); openLesson(item.key); });
+      // Название и счётчик — в одной строке, чтобы счётчик прилегал к названию
+      const line = document.createElement('div');
+      line.className = 'lesson-line';
+      line.appendChild(name);
+      line.addEventListener('click', () => { closeSheet(); openLesson(item.key); });
       row.appendChild(back);
-      row.appendChild(name);
+      row.appendChild(line);
       row.appendChild(kill);
     } else {
       const star = document.createElement('button');
@@ -2229,16 +2238,21 @@ function refreshLessons() {
       del.setAttribute('aria-label', 'Move to trash');
       del.addEventListener('click', () => trashLesson(item.key));
 
-      name.addEventListener('click', () => { closeSheet(); openLesson(item.key); });
-      row.appendChild(star);
-      row.appendChild(name);
-      // Счётчик прослушиваний — отдельной колонкой сразу после названия
-      // (степенью), чтобы всегда был виден и не уезжал с прокруткой названия
+      // Счётчик прослушиваний — степенью сразу после названия (Money² или new).
+      // Внутри одной строки с названием: у короткого названия цифра прилегает
+      // к тексту, у длинного остаётся справа и не уезжает с прокруткой.
       const n = playCount(item.key);
       const cnt = document.createElement('span');
       cnt.className = 'lesson-plays' + (n > 0 ? '' : ' is-new');
       cnt.textContent = n > 0 ? String(n) : 'new';
-      row.appendChild(cnt);
+
+      const line = document.createElement('div');
+      line.className = 'lesson-line';
+      line.appendChild(name);
+      line.appendChild(cnt);
+      line.addEventListener('click', () => { closeSheet(); openLesson(item.key); });
+      row.appendChild(star);
+      row.appendChild(line);
       // Длительность и число фраз — мелким серым перед корзиной
       const meta = document.createElement('span');
       meta.className = 'lesson-meta';
