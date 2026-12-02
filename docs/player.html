@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="a48266b419">
+<meta name="ss-build" content="3505207345">
 <title>Lessons</title>
 <style>
   :root {
@@ -77,14 +77,14 @@
   body.focus .tracks { opacity: 0; transform: translateY(24px); pointer-events: none; }
   body.focus .controls { opacity: 0; transform: translateY(24px); pointer-events: none; }
   body.focus .status { opacity: 0; transform: translateY(24px); pointer-events: none; }
-  /* Текст крупнее и с воздухом по краям: не прилипает к границам экрана */
-  body.focus main { padding: 8vh 6vw; }
   /* В режиме концентрации текст стоит ровно по центру экрана:
-     main занимает всю высоту, блок центрируется по вертикали и горизонтали */
+     main занимает всю высоту, блок центрируется по вертикали и горизонтали.
+     z-index выше кнопок — во время перехода текст не оказывается под ними. */
   body.focus main {
     position: fixed; inset: 0; z-index: 30;
     justify-content: center; align-items: center;
     overflow: hidden;
+    padding: 8vh 6vw;
   }
   body.focus .phrase-block { width: 100%; max-width: 100%; transform: none; }
   /* Длинная фраза переносится и не вылезает за края экрана */
