@@ -133,8 +133,9 @@
    "key": "Wisdom in Thirty Words",
    "title": "Wisdom in Thirty Words",
    "file": "Wisdom in Thirty Words.lesson",
-   "stamp": "781cc96af73ea8be",
-   "uploaded": 1796309528.455957
+   "stamp": "07c6064a32f3a951",
+   "uploaded": 1796309528.455957,
+   "favorite": true
   }
  ],
  "repo": "vitaly-sofronov/shadowing-studio",
