@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="a3ae010b61">
+<meta name="ss-build" content="368efab83d">
 <title>Lessons</title>
 <style>
   :root {
@@ -149,6 +149,14 @@
   }
   .ctrl:active { background: var(--line); }
   .ctrl.play { width: 88px; height: 88px; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  /* Режим ознакомления: бирюзовая обводка, появляется плавно */
+  .ctrl.play {
+    transition: box-shadow .3s ease;
+    box-shadow: 0 0 0 0 rgba(78, 205, 196, 0);
+  }
+  .ctrl.play.preview {
+    box-shadow: 0 0 0 3px rgba(78, 205, 196, .95), 0 0 16px rgba(78, 205, 196, .35);
+  }
   .ctrl svg { width: 30px; height: 30px; }
   .ctrl.play svg { width: 38px; height: 38px; }
 
@@ -440,10 +448,6 @@
       <div class="set-group">
         <div class="set-title">Playback</div>
         <div class="set-row">
-          <button class="chip" id="auto" aria-pressed="true">Auto</button>
-          <span class="set-hint">Next phrase after the last repeat</span>
-        </div>
-        <div class="set-row">
           <span class="label">Speed</span>
           <button class="chip" id="slower" aria-label="Slower">−</button>
           <span class="speed" id="speed">100%</span>
@@ -471,13 +475,6 @@
           <button class="chip" id="smaller" aria-label="Smaller">A−</button>
           <button class="chip" id="bigger" aria-label="Bigger">A+</button>
         </div>
-        <div class="set-row">
-          <span class="label">Listened</span>
-          <button class="chip" id="listened-less" aria-label="Fewer phrases">−</button>
-          <span class="speed" id="listened">10</span>
-          <button class="chip" id="listened-more" aria-label="More phrases">+</button>
-        </div>
-        <div class="set-hint">A lesson counts as listened when this many phrases are played.</div>
       </div>
 
       <div class="set-group">
@@ -583,7 +580,7 @@ const subEls = {
   notes: document.getElementById('sub-notes'),
 };
 const playIcon = document.getElementById('playIcon');
-const autoBtn = document.getElementById('auto');
+const playBtn = document.getElementById('play');
 const speedEl = document.getElementById('speed');
 const stPhrase = document.getElementById('st-phrase');
 const stTime = document.getElementById('st-time');
@@ -615,7 +612,7 @@ const state = {
   speed: 1,
   repeats: 3,      // сколько раз звучит каждая фраза
   pause: 20,       // пауза после фразы, % от её длины
-  listened: 10,    // сколько фраз нужно прослушать, чтобы урок считался пройденным
+  preview: false,  // режим ознакомления: подряд, без повторов и пауз
   hidden: false,   // текст фразы скрыт (глазик в шапке)
   loop: false,     // зациклить текущую фразу
   autoFocus: false, // включать режим концентрации в горизонтальной ориентации
@@ -711,7 +708,6 @@ function load() {
     if (typeof saved.speed === 'number' && SPEEDS.includes(saved.speed)) state.speed = saved.speed;
     if (Number.isInteger(saved.repeats) && saved.repeats >= 1 && saved.repeats <= 10) state.repeats = saved.repeats;
     if (Number.isInteger(saved.pause) && saved.pause >= 0 && saved.pause <= 300) state.pause = saved.pause;
-    if (Number.isInteger(saved.listened) && saved.listened >= 1 && saved.listened <= 200) state.listened = saved.listened;
     if (typeof saved.hidden === 'boolean') state.hidden = saved.hidden;
     if (typeof saved.loop === 'boolean') state.loop = saved.loop;
     if (typeof saved.autoFocus === 'boolean') state.autoFocus = saved.autoFocus;
@@ -722,7 +718,7 @@ function save() {
   try {
     localStorage.setItem('ss-player:settings', JSON.stringify({
       tracks: state.tracks, auto: state.auto, size: state.size, speed: state.speed,
-      repeats: state.repeats, pause: state.pause, listened: state.listened,
+      repeats: state.repeats, pause: state.pause,
       hidden: state.hidden, loop: state.loop, autoFocus: state.autoFocus,
     }));
   } catch (e) {}
@@ -836,7 +832,8 @@ requestAnimationFrame(barTick);
 // При одном повторе точки не нужны — они ничего не показывают.
 let dotsCount = -1;
 function renderDots() {
-  const n = isClean() ? state.repeats : 1;
+  // В режиме ознакомления повторов нет — точки не нужны
+  const n = (isClean() && !state.preview) ? state.repeats : 1;
   if (n < 2) {
     if (dotsCount !== 0) { dotsCount = 0; stDots.innerHTML = ''; }
     return;
@@ -877,8 +874,8 @@ function render() {
   loopBtn.title = state.loop ? 'Loop is on: tap to turn off' : 'Loop this phrase';
   document.documentElement.style.setProperty('--size', SIZES[state.size] + 'px');
   speedEl.textContent = Math.round(state.speed * 100) + '%';
-  autoBtn.setAttribute('aria-pressed', state.auto ? 'true' : 'false');
-  autoBtn.classList.toggle('on', state.auto);
+  // Режим ознакомления: у Play появляется бирюзовая обводка
+  playBtn.classList.toggle('preview', state.preview);
   // Авто-концентрация при повороте в горизонталь
   const afBtn = document.getElementById('auto-focus');
   afBtn.setAttribute('aria-pressed', state.autoFocus ? 'true' : 'false');
@@ -902,9 +899,6 @@ function render() {
   document.getElementById('pause-more').disabled = !clean || state.pause >= 300;
   // Старый урок (формат 1): повторы и паузы уже вклеены в звук
   document.getElementById('clean-hint').hidden = clean;
-  document.getElementById('listened').textContent = String(state.listened);
-  document.getElementById('listened-less').disabled = state.listened <= 1;
-  document.getElementById('listened-more').disabled = state.listened >= 200;
   document.getElementById('marks-lesson').disabled = !DATA.key || !markCount();
   document.getElementById('marks-all').disabled = !anyMarks();
   audio.playbackRate = state.speed;
@@ -1016,7 +1010,6 @@ function playPhrase() {
   audio.playbackRate = state.speed;
   audio.play().then(() => {
     setPlaying(true);
-    markHeard(state.i);
     schedulePhraseEnd();
   })
     .catch(() => { setPlaying(false); clearPhraseTimer(); });
@@ -1624,7 +1617,6 @@ const PLAYS_KEY = 'ss-player:plays';
 const PLAYS_PENDING = 'ss-player:plays-pending';
 let plays = {};        // {ключ урока: всего прослушиваний}
 let playsPending = {}; // {ключ урока: сколько ещё не записано в GitHub}
-let playedThisSession = {}; // уроки, уже засчитанные в этой сессии
 
 function loadPlays() {
   try {
@@ -1644,26 +1636,65 @@ function savePlays() {
 
 function playCount(key) { return Number(plays[key]) || 0; }
 
-// Урок считается прослушанным, когда сыграно не меньше state.listened разных
-// фраз. Счётчик растёт один раз за сессию — как и раньше.
+// --- Зачёт прослушиваний -----------------------------------------------------
+// Урок засчитан, когда прослушаны ВСЕ его фразы (хотя бы по разу, в любом
+// порядке, с перескоками). Прогресс хранится по уроку и переживает закрытие
+// плеера: дослушанное начало не придётся слушать заново.
+const HEARD_KEY = 'ss-player:heard:';   // + ключ урока → { n, h: [индексы] }
 let heardPhrases = new Set();
 
-function resetHeard() { heardPhrases = new Set(); }
+function playableCount() {
+  let n = 0;
+  for (let i = 0; i < DATA.phrases.length; i++) if (playable(i)) n++;
+  return n;
+}
+
+function loadHeard() {
+  heardPhrases = new Set();
+  if (!DATA.key) return;
+  try {
+    const o = JSON.parse(localStorage.getItem(HEARD_KEY + DATA.key) || 'null');
+    if (!o || !Array.isArray(o.h)) return;
+    // Урок пересобрали (другое число фраз) — старый прогресс не подходит
+    if (o.n !== DATA.phrases.length) return;
+    o.h.forEach(i => {
+      if (Number.isInteger(i) && i >= 0 && i < o.n && playable(i)) heardPhrases.add(i);
+    });
+  } catch (e) { heardPhrases = new Set(); }
+}
+
+function saveHeard() {
+  if (!DATA.key) return;
+  try {
+    localStorage.setItem(HEARD_KEY + DATA.key,
+      JSON.stringify({ n: DATA.phrases.length, h: Array.from(heardPhrases) }));
+  } catch (e) {}
+}
+
+function resetHeard() {
+  heardPhrases = new Set();
+  if (DATA.key) { try { localStorage.removeItem(HEARD_KEY + DATA.key); } catch (e) {} }
+}
 
 function countPlay(key) {
-  if (!key || playedThisSession[key]) return;
-  playedThisSession[key] = true;
+  if (!key) return;
   plays[key] = playCount(key) + 1;
   playsPending[key] = (Number(playsPending[key]) || 0) + 1;
   savePlays();
   refreshLessons();
 }
 
-// Отмечает фразу как прослушанную и засчитывает урок при достижении порога
+// Фраза прослушана до конца: отмечаем и, если это была последняя недостающая,
+// засчитываем урок. После зачёта прогресс начинается заново.
 function markHeard(i) {
-  if (!DATA.key) return;
+  if (!DATA.key || heardPhrases.has(i)) return;
   heardPhrases.add(i);
-  if (heardPhrases.size >= Math.max(1, state.listened)) countPlay(DATA.key);
+  saveHeard();
+  const total = playableCount();
+  if (total > 0 && heardPhrases.size >= total) {
+    countPlay(DATA.key);
+    resetHeard();
+  }
 }
 
 // Подсказка под кнопками: показывается и плавно гаснет через 5 секунд
@@ -2472,7 +2503,8 @@ async function openLesson(key) {
   audioUrl = URL.createObjectURL(item.blob);
   audio.src = audioUrl;
   loadMarks();
-  resetHeard();
+  loadHeard();              // прогресс прослушивания переживает закрытие плеера
+  state.preview = false;    // режим ознакомления не запоминаем
   state.i = loadPos(key);   // возвращаемся на фразу, где остановились
   state.rep = 0;
   state.phase = 'speech';
@@ -2499,6 +2531,7 @@ function clearCurrent() {
   DATA = { title: '', key: '', duration: 0, phrases: [] };
   marks = [];
   state.rep = 0;
+  state.preview = false;
   state.phase = 'speech';
   titleBtn.querySelector('.mover').textContent = 'Lessons';
   document.title = 'Lessons';
@@ -3041,21 +3074,42 @@ async function ghDeleteLesson(item) {
 // Фраза закончилась: пауза после каждого повтора, затем следующий повтор
 // или следующая фраза. Схема: (фраза → пауза) × повторы → следующая фраза.
 function onPhraseEnd() {
-  if (isClean() && state.pause > 0) { startPause(); return; }
+  // Фраза прослушана до конца — отмечаем её для зачёта урока
+  markHeard(state.i);
+  // В режиме ознакомления пауз нет: сразу следующая фраза
+  if (!state.preview && isClean() && state.pause > 0) { startPause(); return; }
   afterPause();
 }
 
 // Пауза закончилась (или её нет): повторяем фразу или идём дальше.
 function afterPause() {
-  if (isClean() && state.rep + 1 < state.repeats) {
+  // Повторы — только в обычном режиме (в ознакомлении их нет)
+  if (!state.preview && isClean() && state.rep + 1 < state.repeats) {
     state.rep += 1;
     playPhrase();
     return;
   }
-  // Петля: фраза повторяется бесконечно, пока её не выключат
+  // Петля: фраза повторяется бесконечно, пока её не выключат (и в ознакомлении)
   if (state.loop) {
     state.rep = 0;
     playPhrase();
+    return;
+  }
+  // Режим ознакомления: без пауз, сразу следующая фраза
+  if (state.preview) {
+    if (state.i < DATA.phrases.length - 1) {
+      const n = firstPlayable(state.i + 1);
+      if (n >= 0) {
+        state.i = n;
+        state.rep = 0;
+        savePos();
+        updateMediaPosition();
+        render();
+        playCurrent();
+        return;
+      }
+    }
+    stop();
     return;
   }
   if (state.auto && state.i < DATA.phrases.length - 1) {
@@ -3131,12 +3185,35 @@ requestAnimationFrame(smoothTick);
 
 audio.addEventListener('loadedmetadata', updateStatus);
 
-document.getElementById('play').addEventListener('click', () => {
+// Play: тап — пауза/продолжить, долгое нажатие — режим ознакомления.
+// Долгое нажатие не должно превращаться в обычный клик, поэтому после него
+// следующий click игнорируется.
+let playHoldTimer = null;
+let playHeld = false;
+function clearPlayHold() {
+  if (playHoldTimer !== null) { clearTimeout(playHoldTimer); playHoldTimer = null; }
+}
+playBtn.addEventListener('pointerdown', () => {
+  playHeld = false;
+  clearPlayHold();
+  playHoldTimer = setTimeout(() => {
+    playHoldTimer = null;
+    playHeld = true;
+    state.preview = !state.preview;
+    render();
+    // Включили ознакомление из остановленного состояния — начинаем играть
+    if (state.preview && !state.playing) playCurrent();
+  }, 500);
+});
+playBtn.addEventListener('pointerup', clearPlayHold);
+playBtn.addEventListener('pointercancel', clearPlayHold);
+playBtn.addEventListener('contextmenu', e => e.preventDefault());
+playBtn.addEventListener('click', () => {
+  if (playHeld) { playHeld = false; return; }
   if (state.playing) stop(); else playCurrent();
 });
 document.getElementById('prev').addEventListener('click', () => go(-1));
 document.getElementById('next').addEventListener('click', () => go(1));
-autoBtn.addEventListener('click', () => { state.auto = !state.auto; render(); });
 document.getElementById('slower').addEventListener('click', () => {
   const k = SPEEDS.indexOf(state.speed);
   if (k > 0) { state.speed = SPEEDS[k - 1]; render(); }
@@ -3182,13 +3259,6 @@ eyeBtn.addEventListener('click', () => {
 loopBtn.addEventListener('click', () => {
   state.loop = !state.loop;
   render();
-});
-// Порог прослушивания: сколько фраз нужно сыграть
-document.getElementById('listened-less').addEventListener('click', () => {
-  if (state.listened > 1) { state.listened -= 1; render(); }
-});
-document.getElementById('listened-more').addEventListener('click', () => {
-  if (state.listened < 200) { state.listened += 1; render(); }
 });
 // Шестерёнка открывает шторку настроек
 document.getElementById('gear').addEventListener('click', () => openSettings());
