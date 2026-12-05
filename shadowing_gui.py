@@ -980,12 +980,22 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
     overscroll-behavior-y: contain;   /* без перезагрузки страницы свайпом сверху вниз */
   }
   header { display: flex; align-items: center; gap: 10px; padding: 14px 0 10px; }
+  .title-line {
+    flex: 1 1 auto; min-width: 0; display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+  }
   .title {
-    flex: 1 1 auto; font-size: 14px; font-weight: 600; overflow: hidden;
+    flex: 0 1 auto; font-size: 14px; font-weight: 600; overflow: hidden;
     white-space: nowrap; background: none; border: 0; padding: 4px 0; margin: 0; color: inherit;
     font-family: inherit; text-align: center; cursor: pointer; min-width: 0;
   }
   .title:active { color: var(--accent); }
+  /* Счётчик прослушиваний рядом с названием — как в списке уроков */
+  .title-plays {
+    flex: 0 0 auto; align-self: flex-start; margin: 2px 0 0 2px;
+    font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1;
+  }
+  .title-plays.is-new { color: #4ecdc4; font-weight: 700; letter-spacing: .02em; }
   /* Длинное название: стоит 3 с, плавно уезжает влево до конца текста,
      стоит и возвращается (см. startTitleMarquee). Двигается только
      внутренний слой — кнопка, логотип и шестерёнка остаются на месте. */
@@ -1116,6 +1126,25 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
 
   .settings { display: none; flex-direction: column; gap: 10px; padding-top: 6px; }
   .settings.open { display: flex; }
+  /* Попап «урок выполнен»: по центру, не блокирует остальной интерфейс */
+  .done-pop {
+    position: fixed; inset: 0; z-index: 40;
+    display: flex; align-items: center; justify-content: center;
+    pointer-events: none;
+    opacity: 0; transition: opacity .2s ease;
+  }
+  .done-pop.show { opacity: 1; }
+  .done-card {
+    pointer-events: auto; cursor: pointer;
+    background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+    padding: 18px 24px; text-align: center; max-width: 80vw;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, .45);
+    transform: translateY(8px) scale(.96);
+    transition: transform .2s ease;
+  }
+  .done-pop.show .done-card { transform: translateY(0) scale(1); }
+  .done-title { font-size: 17px; font-weight: 700; }
+  .done-sub { margin-top: 4px; font-size: 12px; color: var(--muted); }
   /* Настройки длиннее шторки: прокручиваем их, а не тянем шторку вниз */
   #settings-sheet .settings {
     flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
@@ -1352,7 +1381,10 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
 <body>
 <header>
   <span class="logo" aria-hidden="true">SS</span>
-  <button class="title" id="title" title="Lessons: tap for the list, double tap to restart"><span class="mover">__TITLE__</span></button>
+  <span class="title-line" id="title-line">
+    <button class="title" id="title" title="Lessons: tap for the list, double tap to restart"><span class="mover">__TITLE__</span></button>
+    <span class="title-plays" id="title-plays" hidden></span>
+  </span>
   <button class="gear" id="gear" aria-label="Settings" aria-expanded="false" aria-controls="settings">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
   </button>
@@ -1476,6 +1508,14 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
 
 <audio id="audio" preload="auto"></audio>
 
+<!-- Попап «урок выполнен»: всплывает по центру, закрывается тапом или сам -->
+<div class="done-pop" id="done-pop" hidden>
+  <div class="done-card" id="done-card" role="status">
+    <div class="done-title">Lesson completed</div>
+    <div class="done-sub" id="done-count"></div>
+  </div>
+</div>
+
 <div class="sheet" id="sheet">
   <div class="sheet-body">
     <div class="grab" id="sheet-grab"></div>
@@ -1542,6 +1582,8 @@ const stDots = document.getElementById('st-dots');
 const barFill = document.getElementById('bar-fill');
 const barEl = document.getElementById('bar');
 const titleBtn = document.getElementById('title');
+const titleLine = document.getElementById('title-line');
+const titlePlays = document.getElementById('title-plays');
 const eyeBtn = document.getElementById('eye');
 const loopBtn = document.getElementById('loop');
 const sheet = document.getElementById('sheet');
@@ -1801,6 +1843,18 @@ function renderDots() {
   Array.from(stDots.children).forEach((el, k) => el.classList.toggle('on', k <= done));
 }
 
+// Счётчик прослушиваний у названия урока в шапке: число или new —
+// та же логика и вид, что в списке уроков.
+function updateTitlePlays() {
+  if (!titlePlays) return;
+  const key = DATA.key;
+  if (!key) { titlePlays.hidden = true; titlePlays.textContent = ''; return; }
+  const n = playCount(key);
+  titlePlays.hidden = false;
+  titlePlays.className = 'title-plays' + (n > 0 ? '' : ' is-new');
+  titlePlays.textContent = n > 0 ? String(n) : 'new';
+}
+
 function render() {
   const p = phrase();
   // Текст скрыт глазиком: вместо слов — большая полупрозрачная иконка
@@ -1830,6 +1884,7 @@ function render() {
   speedEl.textContent = Math.round(state.speed * 100) + '%';
   // Режим ознакомления: у Play появляется бирюзовая обводка
   playBtn.classList.toggle('preview', state.preview);
+  updateTitlePlays();
   // Авто-концентрация при повороте в горизонталь
   const afBtn = document.getElementById('auto-focus');
   afBtn.setAttribute('aria-pressed', state.autoFocus ? 'true' : 'false');
@@ -1991,10 +2046,12 @@ function playCurrent() {
 // Пауза после фразы. Звук НЕ ставим на паузу: при заблокированном экране
 // браузер замораживает страницу, и урок замирал бы. Вместо этого перематываем
 // на тихий участок в конце урока и держим воспроизведение живым.
-function startPause() {
+// percent — доля длины фразы; по умолчанию из настроек, в ознакомлении 50%.
+function startPause(percent) {
   clearPhraseTimer();
   const p = phrase();
-  const ms = Math.max(0, phraseSpan(p, state.i) * 1000 * state.pause / 100);
+  const pct = (percent == null) ? state.pause : percent;
+  const ms = Math.max(0, phraseSpan(p, state.i) * 1000 * pct / 100);
   state.phase = 'pause';
   state.pauseUntil = performance.now() + ms;
   try { audio.currentTime = silenceAt(); } catch (e) {}
@@ -2636,6 +2693,36 @@ function countPlay(key) {
   playsPending[key] = (Number(playsPending[key]) || 0) + 1;
   savePlays();
   refreshLessons();
+  updateTitlePlays();
+  showDonePopup(playCount(key));
+  // Если есть доступ в GitHub — отправляем счётчик в облако почти сразу,
+  // чтобы число обновилось и на других устройствах
+  if (hasToken()) {
+    if (statsPushTimer) clearTimeout(statsPushTimer);
+    statsPushTimer = setTimeout(() => { statsPushTimer = null; pushStats().catch(() => {}); }, 1500);
+  }
+}
+let statsPushTimer = null;
+
+// Попап «урок выполнен»: показываем на 3.5 с, закрывается тапом
+let doneTimer = null;
+function showDonePopup(count) {
+  const pop = document.getElementById('done-pop');
+  if (!pop) return;
+  const sub = document.getElementById('done-count');
+  if (sub) sub.textContent = 'Times listened: ' + count;
+  pop.hidden = false;
+  requestAnimationFrame(() => pop.classList.add('show'));
+  if (doneTimer) clearTimeout(doneTimer);
+  doneTimer = setTimeout(hideDonePopup, 3500);
+}
+
+function hideDonePopup() {
+  if (doneTimer) { clearTimeout(doneTimer); doneTimer = null; }
+  const pop = document.getElementById('done-pop');
+  if (!pop || pop.hidden) return;
+  pop.classList.remove('show');
+  setTimeout(() => { if (!pop.classList.contains('show')) pop.hidden = true; }, 220);
 }
 
 // Фраза прослушана до конца: отмечаем и, если это была последняя недостающая,
@@ -3200,14 +3287,22 @@ function lessonMeta(item) {
 }
 
 // --- Прокрутка длинных названий ---------------------------------------------
-// Если название не влезает: 3 с стоит, плавно уезжает влево до конца текста,
-// стоит 1.5–2 с и плавно возвращается. Один проход — новый только при новом
-// открытии урока или листа Lessons. В списке строки идут по очереди сверху
-// вниз, чтобы одновременно не двигалось несколько названий.
-const MARQ = { hold: 3000, endHold: 1800, speed: 28, min: 900, max: 9000, between: 400, eps: 8 };
+// Если название не влезает: стоит → плавно уезжает влево до конца текста →
+// стоит → плавно гаснет → невидимым возвращается к началу → проявляется →
+// пауза и снова по кругу. В списке все длинные названия двигаются одновременно.
+const MARQ = {
+  hold: 3000,     // пауза на начале текста
+  speed: 28,      // px/с
+  min: 900,
+  max: 9000,
+  endHold: 1500,  // пауза на конце текста
+  fade: 400,      // плавное исчезновение и появление
+  gap: 1000,      // пауза перед новым циклом
+  eps: 8,
+};
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 let titleSeq = 0;   // поколение цикла в шапке
-let listSeq = 0;    // поколение очереди в списке уроков
+let listSeq = 0;    // поколение циклов в списке уроков
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -3218,6 +3313,7 @@ function marqReset(el) {
   if (!mover) return;
   mover.style.transition = 'none';
   mover.style.transform = 'translateX(0)';
+  mover.style.opacity = '1';
   el.classList.remove('is-moving');
 }
 
@@ -3226,46 +3322,61 @@ function marqOverflow(el, mover) {
   return Math.round(mover.getBoundingClientRect().width - el.clientWidth);
 }
 
-async function marqRun(el, alive) {
+// Бесконечный цикл: пока элемент нужен (alive), название ходит по кругу
+async function marqLoop(el, alive) {
   const mover = marqMover(el);
   if (!mover) return;
   marqReset(el);
-  const dist = marqOverflow(el, mover);
-  if (dist <= MARQ.eps) { el.classList.remove('can-scroll'); return; }
-  el.classList.add('can-scroll');
-  if (reduceMotion.matches) return;   // без движения — остаётся мягкая подрезка
-
-  await sleep(MARQ.hold);
-  if (!alive()) return;
-  // Ширина могла измениться, пока название стояло (поворот экрана, шрифт)
-  const dist2 = marqOverflow(el, mover);
-  if (dist2 <= MARQ.eps) { el.classList.remove('can-scroll'); return; }
-  const dur = Math.min(MARQ.max, Math.max(MARQ.min, Math.round(dist2 / MARQ.speed * 1000)));
-  el.classList.add('is-moving');
-  mover.style.transition = `transform ${dur}ms linear`;
-  mover.style.transform = `translateX(${-dist2}px)`;
-
-  await sleep(dur + 30);
-  if (!alive()) return;
-  await sleep(MARQ.endHold);
-  if (!alive()) return;
-  mover.style.transition = `transform ${dur}ms linear`;
-  mover.style.transform = 'translateX(0)';
-
-  await sleep(dur + 30);
-  if (!alive()) return;
-  el.classList.remove('is-moving');
+  el.classList.remove('can-scroll');
+  if (reduceMotion.matches) {
+    // Без анимации — только мягкая подрезка правого края
+    if (marqOverflow(el, mover) > MARQ.eps) el.classList.add('can-scroll');
+    return;
+  }
+  while (alive()) {
+    const dist = marqOverflow(el, mover);
+    if (dist <= MARQ.eps) { el.classList.remove('can-scroll'); return; }
+    el.classList.add('can-scroll');
+    await sleep(MARQ.hold);
+    if (!alive()) return;
+    // Ширина могла измениться, пока название стояло
+    const d = marqOverflow(el, mover);
+    if (d <= MARQ.eps) continue;
+    const dur = Math.min(MARQ.max, Math.max(MARQ.min, Math.round(d / MARQ.speed * 1000)));
+    el.classList.add('is-moving');
+    mover.style.transition = `transform ${dur}ms linear`;
+    mover.style.transform = `translateX(${-d}px)`;
+    await sleep(dur + 30);
+    if (!alive()) return;
+    await sleep(MARQ.endHold);
+    if (!alive()) return;
+    // Плавно гаснет на конце текста
+    mover.style.transition = `opacity ${MARQ.fade}ms ease`;
+    mover.style.opacity = '0';
+    await sleep(MARQ.fade + 20);
+    if (!alive()) return;
+    // Невидимым возвращается к началу
+    mover.style.transition = 'none';
+    mover.style.transform = 'translateX(0)';
+    el.classList.remove('is-moving');
+    void mover.offsetWidth;
+    // Проявляется на начале
+    mover.style.transition = `opacity ${MARQ.fade}ms ease`;
+    mover.style.opacity = '1';
+    await sleep(MARQ.fade + 20);
+    if (!alive()) return;
+    await sleep(MARQ.gap);
+  }
 }
 
-// Шапка: свой цикл, не в очереди со списком
+// Шапка: свой цикл, не зависит от списка
 function startTitleMarquee() {
   const seq = ++titleSeq;
   const alive = () => seq === titleSeq;
-  const el = titleBtn;
-  marqReset(el);
-  el.classList.remove('can-scroll');
+  marqReset(titleBtn);
+  titleBtn.classList.remove('can-scroll');
   // Меряем после того, как браузер применит новый текст
-  requestAnimationFrame(() => { if (alive()) marqRun(el, alive); });
+  requestAnimationFrame(() => { if (alive()) marqLoop(titleBtn, alive); });
 }
 
 function setTitle(text) {
@@ -3275,20 +3386,12 @@ function setTitle(text) {
   startTitleMarquee();
 }
 
-// Список уроков: по одной строке сверху вниз, стоп при закрытии листа
+// Список уроков: все длинные названия двигаются одновременно, пока лист открыт
 function startListMarquee() {
   const seq = ++listSeq;
   const alive = () => seq === listSeq;
   if (!sheet.classList.contains('open')) return;
-  const rows = Array.from(lessonsEl.querySelectorAll('.lesson-name'));
-  (async () => {
-    for (const el of rows) {
-      if (!alive()) return;
-      await marqRun(el, alive);
-      if (!alive()) return;
-      if (el.classList.contains('can-scroll')) await sleep(MARQ.between);
-    }
-  })();
+  Array.from(lessonsEl.querySelectorAll('.lesson-name')).forEach(el => marqLoop(el, alive));
 }
 
 // Поворот экрана или другая ширина — обрезка другая, цикл начинаем заново
@@ -3771,18 +3874,28 @@ async function syncPlays() {
   try {
     const remote = await readStats();
     if (!remote) return;
-    const merged = {};
-    const keys = new Set([...Object.keys(remote), ...Object.keys(plays)]);
-    keys.forEach(k => {
-      merged[k] = Math.max(Number(remote[k]) || 0, playCount(k));
-    });
-    plays = merged;
+    plays = mergeStats(remote);
     savePlays();
     if (pendingTotal() > 0) await pushStats();
     refreshLessons();
+    updateTitlePlays();
   } catch (e) {
     // Без сети счётчики останутся на телефоне до следующей синхронизации
   }
+}
+
+// Слияние облачных счётчиков с местными. Число, которое это устройство уже
+// отправило, не прибавляется повторно: к облачному значению добавляются
+// только ещё не отправленные прослушивания (playsPending).
+function mergeStats(remote) {
+  const merged = {};
+  const keys = new Set([...Object.keys(remote), ...Object.keys(plays)]);
+  keys.forEach(k => {
+    const pend = Number(playsPending[k]) || 0;
+    const base = Math.max(0, playCount(k) - pend);
+    merged[k] = Math.max(Number(remote[k]) || 0, base) + pend;
+  });
+  return merged;
 }
 
 async function pushStats() {
@@ -3790,9 +3903,7 @@ async function pushStats() {
   if (pendingTotal() <= 0) return true;
   const remote = await readStats();
   if (!remote) return false;
-  const merged = {};
-  const keys = new Set([...Object.keys(remote), ...Object.keys(plays)]);
-  keys.forEach(k => { merged[k] = Math.max(Number(remote[k]) || 0, playCount(k)); });
+  const merged = mergeStats(remote);
   await ghPutFile(STATS, new TextEncoder().encode(JSON.stringify({ version: 1, plays: merged }, null, 1)),
     'Plays: updated', true);
   plays = merged;
@@ -4030,9 +4141,20 @@ async function ghDeleteLesson(item) {
 function onPhraseEnd() {
   // Фраза прослушана до конца — отмечаем её для зачёта урока
   markHeard(state.i);
-  // В режиме ознакомления пауз нет: сразу следующая фраза
-  if (!state.preview && isClean() && state.pause > 0) { startPause(); return; }
+  // Режим ознакомления: пауза 50% длины фрагмента, если есть что играть дальше
+  if (state.preview) {
+    if (!previewHasNext()) { stop(); return; }
+    startPause(50);
+    return;
+  }
+  if (isClean() && state.pause > 0) { startPause(); return; }
   afterPause();
+}
+
+// Есть ли в ознакомлении следующий шаг: повтор по петле или следующая фраза
+function previewHasNext() {
+  if (state.loop) return true;
+  return firstPlayable(state.i + 1) >= 0;
 }
 
 // Пауза закончилась (или её нет): повторяем фразу или идём дальше.
@@ -4166,6 +4288,7 @@ playBtn.addEventListener('click', () => {
   if (playHeld) { playHeld = false; return; }
   if (state.playing) stop(); else playCurrent();
 });
+document.getElementById('done-card').addEventListener('click', hideDonePopup);
 document.getElementById('prev').addEventListener('click', () => go(-1));
 document.getElementById('next').addEventListener('click', () => go(1));
 document.getElementById('slower').addEventListener('click', () => {
@@ -4247,7 +4370,8 @@ marksSheet.addEventListener('click', e => { if (e.target === marksSheet) closeMa
 
 // Название: одинарный тап — список уроков, двойной — в начало урока
 let tapTimer = null;
-titleBtn.addEventListener('click', () => {
+// Слушаем всю строку шапки: тап по счётчику тоже открывает список уроков
+titleLine.addEventListener('click', () => {
   if (tapTimer) {
     clearTimeout(tapTimer);
     tapTimer = null;
@@ -4351,6 +4475,39 @@ async function appCheck() {
 
 APP_BTN.addEventListener('click', appCheck);
 
+// Тихое автообновление при открытии: если на сервере новая сборка — снимаем
+// кэш и перезагружаемся сами, без кнопки в десктопе. Защита от цикла:
+// одну и ту же версию в рамках сессии пробуем поставить только один раз.
+async function autoUpdateCheck() {
+  if (!BUILD) return;   // локальный файл или копия без отпечатка сборки
+  let remote = '';
+  try {
+    const res = await fetch('player.html?check=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) return;
+    const text = await res.text();
+    const m = text.match(/<meta name="ss-build" content="([^"]+)"/);
+    remote = m ? m[1] : '';
+  } catch (e) { return; }
+  if (!remote || remote === BUILD) return;
+  try {
+    if (sessionStorage.getItem('ss-player:auto-update') === remote) return;
+    sessionStorage.setItem('ss-player:auto-update', remote);
+  } catch (e) {}
+  try {
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map(k => caches.delete(k)));
+    }
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map(r => r.update().catch(() => {})));
+    }
+  } catch (e) {}
+  const url = new URL(location.href);
+  url.searchParams.set('v', remote);
+  location.replace(url.toString());
+}
+
 fileInput.addEventListener('change', () => {
   const files = Array.from(fileInput.files || []);
   fileInput.value = '';
@@ -4442,6 +4599,9 @@ if ('serviceWorker' in navigator) {
     openSheet();
   }
 })();
+
+// Проверяем обновление тихо и с задержкой, чтобы не мешать старту урока
+setTimeout(() => { autoUpdateCheck().catch(() => {}); }, 1500);
 
 // Прослушивания записываем в GitHub при уходе со страницы (закрыли вкладку,
 // свернули браузер) — так история репозитория не засоряется.
