@@ -19,6 +19,14 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== location.origin) return;
+  // Проверка версии и перезагрузка с ?v= — всегда из сети, мимо кэша
+  if (url.searchParams.has('check') || url.searchParams.has('v')) {
+    e.respondWith(
+      fetch(req, { cache: 'no-store' }).catch(() =>
+        caches.match('./player.html').then(hit => hit || Response.error()))
+    );
+    return;
+  }
   e.respondWith(
     fetch(req).then(r => {
       const copy = r.clone();
