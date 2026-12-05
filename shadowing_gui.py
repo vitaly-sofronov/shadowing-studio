@@ -3386,12 +3386,24 @@ function setTitle(text) {
   startTitleMarquee();
 }
 
-// Список уроков: все длинные названия двигаются одновременно, пока лист открыт
+// Список уроков: двигается только строка текущего урока, чтобы не было
+// мельтешения. Остальные длинные названия просто подрезаны справа.
 function startListMarquee() {
   const seq = ++listSeq;
   const alive = () => seq === listSeq;
   if (!sheet.classList.contains('open')) return;
-  Array.from(lessonsEl.querySelectorAll('.lesson-name')).forEach(el => marqLoop(el, alive));
+  Array.from(lessonsEl.querySelectorAll('.lesson-name')).forEach(el => {
+    const row = el.closest('.lesson');
+    if (!row || !row.classList.contains('current')) {
+      // Не текущий урок: без движения, только мягкая подрезка
+      marqReset(el);
+      const mover = marqMover(el);
+      const over = mover ? marqOverflow(el, mover) > MARQ.eps : false;
+      el.classList.toggle('can-scroll', over);
+      return;
+    }
+    marqLoop(el, alive);
+  });
 }
 
 // Поворот экрана или другая ширина — обрезка другая, цикл начинаем заново
