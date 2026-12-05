@@ -981,11 +981,25 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   }
   header { display: flex; align-items: center; gap: 10px; padding: 14px 0 10px; }
   .title {
-    flex: 1 1 auto; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis;
+    flex: 1 1 auto; font-size: 14px; font-weight: 600; overflow: hidden;
     white-space: nowrap; background: none; border: 0; padding: 4px 0; margin: 0; color: inherit;
     font-family: inherit; text-align: center; cursor: pointer; min-width: 0;
   }
   .title:active { color: var(--accent); }
+  /* Длинное название: стоит 3 с, плавно уезжает влево до конца текста,
+     стоит и возвращается (см. startTitleMarquee). Двигается только
+     внутренний слой — кнопка, логотип и шестерёнка остаются на месте. */
+  .mover {
+    display: block; width: max-content; white-space: nowrap;
+    will-change: transform;
+  }
+  .title .mover { margin: 0 auto; }
+  /* Мягкая подрезка правого края вместо жёсткого обрыва буквы */
+  .can-scroll {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+  }
+  .can-scroll.is-moving { -webkit-mask-image: none; mask-image: none; }
   .counter { margin-left: auto; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .logo {
     flex: 0 0 auto; width: 36px; height: 36px; display: grid; place-items: center;
@@ -1009,9 +1023,24 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
     text-align: center; overflow-wrap: anywhere;
     transition: color .2s ease;
     touch-action: pan-y;          /* горизонтальный свайп обрабатываем сами */
+    /* Выделение — только долгим нажатием на слово (см. обработчик pointerdown).
+       Двойной тап остаётся закладкой фразы. */
     user-select: none; -webkit-user-select: none;
+    -webkit-touch-callout: none;
     cursor: pointer;
   }
+  /* Пока слово выделено долгим нажатием, текст становится выделяемым:
+     иначе браузер не отдаёт выделение в буфер обмена и в переводчик.
+     touch-action: none — чтобы браузер не увёл жест в прокрутку/нативное
+     выделение, пока тянем выделение пальцем. */
+  .phrase.selecting {
+    user-select: text; -webkit-user-select: text;
+    touch-action: none;
+  }
+  /* Выделение — оранжевым из нашей палитры (как логотип и кнопка Play),
+     текст остаётся тёмным и читаемым */
+  .phrase.selecting ::selection { background: var(--accent); color: var(--accent-ink); }
+  .phrase.selecting::selection { background: var(--accent); color: var(--accent-ink); }
   /* Закладка фразы: подсвечивается только текст */
   .phrase.marked { color: var(--accent); }
   /* Текст скрыт глазиком: вместо слов — большая полупрозрачная иконка */
@@ -1074,11 +1103,25 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   }
   .ctrl:active { background: var(--line); }
   .ctrl.play { width: 88px; height: 88px; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  /* Режим ознакомления: бирюзовая обводка, появляется плавно */
+  .ctrl.play {
+    transition: box-shadow .3s ease;
+    box-shadow: 0 0 0 0 rgba(78, 205, 196, 0);
+  }
+  .ctrl.play.preview {
+    box-shadow: 0 0 0 3px rgba(78, 205, 196, .95), 0 0 16px rgba(78, 205, 196, .35);
+  }
   .ctrl svg { width: 30px; height: 30px; }
   .ctrl.play svg { width: 38px; height: 38px; }
 
   .settings { display: none; flex-direction: column; gap: 10px; padding-top: 6px; }
   .settings.open { display: flex; }
+  /* Настройки длиннее шторки: прокручиваем их, а не тянем шторку вниз */
+  #settings-sheet .settings {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    scrollbar-width: none; -ms-overflow-style: none;
+  }
+  #settings-sheet .settings::-webkit-scrollbar { width: 0; height: 0; }
   /* Шторка настроек: группы с подписями, как в приложении */
   .set-group { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }
   .set-group:last-of-type { border-bottom: 0; }
@@ -1220,15 +1263,22 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
     border-bottom: 1px solid var(--line); padding: 2px 4px;
   }
   .lesson:last-child { border-bottom: 0; }
+  /* Название и счётчик — одна строка: счётчик прилеплен к названию справа.
+     Строка тянется на всю ширину, поэтому метаданные и корзина остаются справа. */
+  .lesson-line {
+    flex: 1 1 auto; min-width: 0; display: flex; align-items: center; cursor: pointer;
+  }
   .lesson-name {
-    flex: 1 1 auto; min-width: 0; text-align: left; font: inherit; font-size: 14px;
+    flex: 0 1 auto; min-width: 0; text-align: left; font: inherit; font-size: 14px;
     background: none; border: 0; color: var(--text); padding: 12px 0; cursor: pointer;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    overflow: hidden; white-space: nowrap;
   }
   .lesson.current .lesson-name { color: var(--accent); font-weight: 600; }
+  /* Счётчик прослушиваний — степенью сразу после названия, как раньше:
+     у длинного названия он остаётся справа и не уезжает с прокруткой. */
   .lesson-plays {
-    font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums;
-    vertical-align: super; line-height: 0; margin-left: 1px;
+    flex: 0 0 auto; align-self: flex-start; margin: 10px 0 0 1px;
+    font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1;
   }
   /* Бирюзовый «new» — в тон теме, но заметно отличается от счётчика */
   .lesson-plays.is-new { color: #4ecdc4; font-weight: 700; letter-spacing: .02em; }
@@ -1302,7 +1352,7 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
 <body>
 <header>
   <span class="logo" aria-hidden="true">SS</span>
-  <button class="title" id="title" title="Lessons: tap for the list, double tap to restart">__TITLE__</button>
+  <button class="title" id="title" title="Lessons: tap for the list, double tap to restart"><span class="mover">__TITLE__</span></button>
   <button class="gear" id="gear" aria-label="Settings" aria-expanded="false" aria-controls="settings">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
   </button>
@@ -1352,10 +1402,6 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
       <div class="set-group">
         <div class="set-title">Playback</div>
         <div class="set-row">
-          <button class="chip" id="auto" aria-pressed="true">Auto</button>
-          <span class="set-hint">Next phrase after the last repeat</span>
-        </div>
-        <div class="set-row">
           <span class="label">Speed</span>
           <button class="chip" id="slower" aria-label="Slower">−</button>
           <span class="speed" id="speed">100%</span>
@@ -1383,13 +1429,6 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
           <button class="chip" id="smaller" aria-label="Smaller">A−</button>
           <button class="chip" id="bigger" aria-label="Bigger">A+</button>
         </div>
-        <div class="set-row">
-          <span class="label">Listened</span>
-          <button class="chip" id="listened-less" aria-label="Fewer phrases">−</button>
-          <span class="speed" id="listened">10</span>
-          <button class="chip" id="listened-more" aria-label="More phrases">+</button>
-        </div>
-        <div class="set-hint">A lesson counts as listened when this many phrases are played.</div>
       </div>
 
       <div class="set-group">
@@ -1495,7 +1534,7 @@ const subEls = {
   notes: document.getElementById('sub-notes'),
 };
 const playIcon = document.getElementById('playIcon');
-const autoBtn = document.getElementById('auto');
+const playBtn = document.getElementById('play');
 const speedEl = document.getElementById('speed');
 const stPhrase = document.getElementById('st-phrase');
 const stTime = document.getElementById('st-time');
@@ -1527,7 +1566,7 @@ const state = {
   speed: 1,
   repeats: 3,      // сколько раз звучит каждая фраза
   pause: 20,       // пауза после фразы, % от её длины
-  listened: 10,    // сколько фраз нужно прослушать, чтобы урок считался пройденным
+  preview: false,  // режим ознакомления: подряд, без повторов и пауз
   hidden: false,   // текст фразы скрыт (глазик в шапке)
   loop: false,     // зациклить текущую фразу
   autoFocus: false, // включать режим концентрации в горизонтальной ориентации
@@ -1623,7 +1662,6 @@ function load() {
     if (typeof saved.speed === 'number' && SPEEDS.includes(saved.speed)) state.speed = saved.speed;
     if (Number.isInteger(saved.repeats) && saved.repeats >= 1 && saved.repeats <= 10) state.repeats = saved.repeats;
     if (Number.isInteger(saved.pause) && saved.pause >= 0 && saved.pause <= 300) state.pause = saved.pause;
-    if (Number.isInteger(saved.listened) && saved.listened >= 1 && saved.listened <= 200) state.listened = saved.listened;
     if (typeof saved.hidden === 'boolean') state.hidden = saved.hidden;
     if (typeof saved.loop === 'boolean') state.loop = saved.loop;
     if (typeof saved.autoFocus === 'boolean') state.autoFocus = saved.autoFocus;
@@ -1634,7 +1672,7 @@ function save() {
   try {
     localStorage.setItem('ss-player:settings', JSON.stringify({
       tracks: state.tracks, auto: state.auto, size: state.size, speed: state.speed,
-      repeats: state.repeats, pause: state.pause, listened: state.listened,
+      repeats: state.repeats, pause: state.pause,
       hidden: state.hidden, loop: state.loop, autoFocus: state.autoFocus,
     }));
   } catch (e) {}
@@ -1663,8 +1701,8 @@ function lessonPlan() {
   const reps = isClean() ? state.repeats : 1;
   const pause = isClean() ? state.pause : 0;
   let speech = 0, pauses = 0;
-  DATA.phrases.forEach(p => {
-    const d = Math.max(0, (p.t1 || 0) - (p.t0 || 0));
+  DATA.phrases.forEach((p, idx) => {
+    const d = phraseSpan(p, idx);
     speech += d * reps;
     pauses += d * pause / 100 * reps;
   });
@@ -1679,7 +1717,7 @@ function elapsedBefore(i) {
   let speech = 0, pauses = 0;
   for (let k = 0; k < i && k < DATA.phrases.length; k++) {
     const p = DATA.phrases[k];
-    const d = Math.max(0, (p.t1 || 0) - (p.t0 || 0));
+    const d = phraseSpan(p, k);
     speech += d * reps;
     pauses += d * pause / 100 * reps;
   }
@@ -1704,7 +1742,7 @@ function updateStatus() {
   const plan = lessonPlan();
   const all = plan.total;
   const speed = state.speed || 1;
-  const d = Math.max(0, (p.t1 || 0) - (p.t0 || 0));
+  const d = phraseSpan(p, state.i);
   const pauseLen = d * (isClean() ? state.pause : 0) / 100;
   // Позиция внутри текущей фразы: звук или пауза
   let pos = elapsedBefore(state.i);
@@ -1748,7 +1786,8 @@ requestAnimationFrame(barTick);
 // При одном повторе точки не нужны — они ничего не показывают.
 let dotsCount = -1;
 function renderDots() {
-  const n = isClean() ? state.repeats : 1;
+  // В режиме ознакомления повторов нет — точки не нужны
+  const n = (isClean() && !state.preview) ? state.repeats : 1;
   if (n < 2) {
     if (dotsCount !== 0) { dotsCount = 0; stDots.innerHTML = ''; }
     return;
@@ -1789,8 +1828,8 @@ function render() {
   loopBtn.title = state.loop ? 'Loop is on: tap to turn off' : 'Loop this phrase';
   document.documentElement.style.setProperty('--size', SIZES[state.size] + 'px');
   speedEl.textContent = Math.round(state.speed * 100) + '%';
-  autoBtn.setAttribute('aria-pressed', state.auto ? 'true' : 'false');
-  autoBtn.classList.toggle('on', state.auto);
+  // Режим ознакомления: у Play появляется бирюзовая обводка
+  playBtn.classList.toggle('preview', state.preview);
   // Авто-концентрация при повороте в горизонталь
   const afBtn = document.getElementById('auto-focus');
   afBtn.setAttribute('aria-pressed', state.autoFocus ? 'true' : 'false');
@@ -1814,12 +1853,14 @@ function render() {
   document.getElementById('pause-more').disabled = !clean || state.pause >= 300;
   // Старый урок (формат 1): повторы и паузы уже вклеены в звук
   document.getElementById('clean-hint').hidden = clean;
-  document.getElementById('listened').textContent = String(state.listened);
-  document.getElementById('listened-less').disabled = state.listened <= 1;
-  document.getElementById('listened-more').disabled = state.listened >= 200;
   document.getElementById('marks-lesson').disabled = !DATA.key || !markCount();
   document.getElementById('marks-all').disabled = !anyMarks();
   audio.playbackRate = state.speed;
+  // Скорость сменили на ходу — пересчитываем таймер конца фразы
+  if ((phraseTimer !== null || phraseRaf !== null)
+      && Math.abs((audio.playbackRate || 1) - phraseTimerRate) > 1e-3) {
+    schedulePhraseEnd();
+  }
   updateStatus();
   save();
   // В режиме концентрации длина фразы может отличаться — подгоняем увеличение.
@@ -1839,22 +1880,110 @@ function setPlaying(on) {
 // Старые уроки (формат 1) уже содержат повторы в звуке — играем как раньше.
 function isClean() { return Number(DATA.version) >= 2; }
 
+// Конец фразы: у формата 2 — конец речи (t1). У формата 1 повторы и паузы
+// уже вклеены в звук: ждём t2 (если он есть) или начало следующей фразы,
+// иначе последняя пауза старого урока не проигрывалась бы.
+function phraseEndTime() {
+  const p = phrase();
+  if (!p) return 0;
+  return phraseEndTimeFor(p, state.i);
+}
+
+// Длина фразы для расчёта прогресса и паузы
+function phraseSpan(p, i) {
+  return Math.max(0, phraseEndTimeFor(p, i) - (p.t0 || 0));
+}
+function phraseEndTimeFor(p, i) {
+  const t0 = Number(p.t0) || 0;
+  const t1 = Number(p.t1) || 0;
+  if (isClean()) return t1;
+  let end = t1;
+  const t2 = Number(p.t2);
+  if (isFinite(t2) && t2 > t1) {
+    end = t2;
+  } else {
+    const nxt = DATA.phrases[i + 1];
+    if (nxt && Number(nxt.t0) > t1) end = Number(nxt.t0);
+  }
+  // В старом уроке пауза уже вклеена в звук: останавливаемся чуть раньше
+  // её конца, чтобы неточный таймер не захватил начало следующей фразы.
+  if (end > t1) return Math.max(t0, end - 0.08);
+  return t1;
+}
+
+// Точный таймер конца фразы. timeupdate приходит раз в ~250 мс — на стыке
+// фраз этого хватало, чтобы услышать начало следующей. Работают два механизма:
+// таймер (страховка при скрытой вкладке) и покадровая проверка (точность в кадре).
+let phraseTimer = null;
+let phraseRaf = null;
+let phraseTimerRate = 1;
+function clearPhraseTimer() {
+  if (phraseTimer !== null) { clearTimeout(phraseTimer); phraseTimer = null; }
+  if (phraseRaf !== null) { cancelAnimationFrame(phraseRaf); phraseRaf = null; }
+}
+function schedulePhraseEnd() {
+  clearPhraseTimer();
+  if (!state.playing || state.phase !== 'speech') return;
+  const end = phraseEndTime();
+  const rate = audio.playbackRate || 1;
+  phraseTimerRate = rate;
+  const wait = Math.max(0, end - audio.currentTime) / rate;
+  // Страховка: если вкладка скрыта и кадры не рисуются, сработает таймер
+  phraseTimer = setTimeout(() => {
+    phraseTimer = null;
+    if (!state.playing || state.phase !== 'speech') return;
+    if (audio.currentTime >= end - 0.02) { onPhraseEnd(); return; }
+    schedulePhraseEnd();
+  }, wait * 1000 + 8);
+  // Основная проверка: каждый кадр сверяем позицию — без дрожания таймера
+  const tick = () => {
+    phraseRaf = null;
+    if (!state.playing || state.phase !== 'speech') return;
+    if (audio.currentTime >= end - 0.01) { onPhraseEnd(); return; }
+    phraseRaf = requestAnimationFrame(tick);
+  };
+  phraseRaf = requestAnimationFrame(tick);
+}
+
+// Пустая или битая фраза (нет звука) — её нужно пропустить
+function playable(i) {
+  const p = DATA.phrases[i];
+  return !!p && Number(p.t1) > Number(p.t0);
+}
+function firstPlayable(from) {
+  for (let k = Math.max(0, from); k < DATA.phrases.length; k++) if (playable(k)) return k;
+  return -1;
+}
+
 // Играем фразу с начала. Повтор — это тот же запуск, но без сброса счётчика.
 function playPhrase() {
   const p = phrase();
-  if (!p || p.t1 <= p.t0) return;
+  if (!p || !playable(state.i)) return false;
   state.phase = 'speech';
   try { audio.currentTime = p.t0; } catch (e) {}
   audio.playbackRate = state.speed;
   audio.play().then(() => {
     setPlaying(true);
-    markHeard(state.i);
+    schedulePhraseEnd();
   })
-    .catch(() => { setPlaying(false); });
+    .catch(() => { setPlaying(false); clearPhraseTimer(); });
+  return true;
 }
 
 function playCurrent() {
   state.rep = 0;
+  const k = firstPlayable(state.i);
+  if (k < 0) {
+    stop();
+    stPhrase.textContent = 'No playable phrases';
+    return;
+  }
+  if (k !== state.i) {
+    state.i = k;
+    savePos();
+    updateMediaPosition();
+    render();
+  }
   resetProgress();
   playPhrase();
 }
@@ -1863,15 +1992,17 @@ function playCurrent() {
 // браузер замораживает страницу, и урок замирал бы. Вместо этого перематываем
 // на тихий участок в конце урока и держим воспроизведение живым.
 function startPause() {
+  clearPhraseTimer();
   const p = phrase();
-  const ms = Math.max(0, (p.t1 - p.t0) * 1000 * state.pause / 100);
+  const ms = Math.max(0, phraseSpan(p, state.i) * 1000 * state.pause / 100);
   state.phase = 'pause';
   state.pauseUntil = performance.now() + ms;
   try { audio.currentTime = silenceAt(); } catch (e) {}
   audio.play().catch(() => {});
 }
 
-// Тихий участок в конце урока: там звук почти нулевой, но воспроизведение идёт
+// Тихий участок в конце урока. В формате 2 в конце файла лежит хвост
+// тишины (CLEAN_TAIL), поэтому перемотка всегда попадает в тишину.
 function silenceAt() {
   const d = audio.duration;
   if (isFinite(d) && d > 0.5) return Math.max(0, d - 0.35);
@@ -1879,6 +2010,7 @@ function silenceAt() {
 }
 
 function stop() {
+  clearPhraseTimer();
   audio.pause();
   state.phase = 'speech';
   setPlaying(false);
@@ -1925,6 +2057,121 @@ function toStart() {
 // --- Свайп по фразе: следующая/предыдущая как соседние страницы ---
 let phraseBusy = false;
 let suppressPhraseClick = false;
+let phraseDownAt = 0;   // когда нажали на фразу: по нему отличаем тап от выделения
+let phraseHoldTimer = null;   // долгое нажатие: выделяем слово под пальцем
+let phraseHeld = false;       // выделение уже началось — тап не засчитываем
+let phraseSel = null;         // исходное слово выделения: { node, a, b }
+let phMoved = false;          // палец сдвинулся: тап по выделению не снимает его
+
+// Выделен ли сейчас текст фразы (долгое нажатие, протяжка по тексту)
+function phraseHasSelection() {
+  const sel = window.getSelection && window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
+  return phraseEl.contains(sel.getRangeAt(0).commonAncestorContainer);
+}
+
+// Слово под точкой (x, y) — для выделения долгим нажатием.
+// Возвращает границы слова в тексте фразы: { node, a, b }.
+function wordAt(x, y) {
+  let node = null, offset = 0;
+  if (document.caretRangeFromPoint) {
+    const r = document.caretRangeFromPoint(x, y);
+    if (r) { node = r.startContainer; offset = r.startOffset; }
+  } else if (document.caretPositionFromPoint) {
+    const p = document.caretPositionFromPoint(x, y);
+    if (p) { node = p.offsetNode; offset = p.offset; }
+  }
+  if (!node || node.nodeType !== 3 || !phraseEl.contains(node)) return null;
+  const text = node.textContent || '';
+  const isWord = ch => /[\\w'’-]/.test(ch);
+  if (!isWord(text[offset] || '') && !isWord(text[offset - 1] || '')) return null;
+  let a = offset, b = offset;
+  while (a > 0 && isWord(text[a - 1])) a--;
+  while (b < text.length && isWord(text[b])) b++;
+  if (b <= a) return null;
+  return { node, a, b };
+}
+
+// Точка вставки под пальцем: { node, offset } — для протяжки выделения
+function caretAt(x, y) {
+  if (document.caretRangeFromPoint) {
+    const r = document.caretRangeFromPoint(x, y);
+    if (r) return { node: r.startContainer, offset: r.startOffset };
+  } else if (document.caretPositionFromPoint) {
+    const p = document.caretPositionFromPoint(x, y);
+    if (p) return { node: p.offsetNode, offset: p.offset };
+  }
+  return null;
+}
+
+// Выделение от слова под пальцем до точки (x, y): тянем вправо или влево —
+// захватываем соседние слова. Начало выделения — граница исходного слова.
+function extendSelectionTo(x, y) {
+  if (!phraseSel) return;
+  const c = caretAt(x, y);
+  if (!c || !phraseEl.contains(c.node)) return;
+  const range = document.createRange();
+  const start = phraseSel.node, end = c.node;
+  // Сравниваем позиции: если палец левее начала слова — выделяем назад
+  const probe = document.createRange();
+  probe.setStart(start, phraseSel.a);
+  probe.setEnd(start, phraseSel.a);
+  const after = probe.comparePoint(end, c.offset);
+  if (after < 0) {
+    // Тянем влево: конец — начало исходного слова, начало — палец
+    range.setStart(end, c.offset);
+    range.setEnd(start, phraseSel.b);
+  } else if (after === 0) {
+    // Палец ровно на начале слова — оставляем слово выделенным целиком
+    range.setStart(start, phraseSel.a);
+    range.setEnd(start, phraseSel.b);
+  } else {
+    range.setStart(start, phraseSel.a);
+    range.setEnd(end, c.offset);
+  }
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+// Выделение по координатам: от исходного слова до точки (x, y).
+// Работает и когда палец ушёл за пределы текста (выше/ниже/в сторону):
+// тогда берём ближайшую точку текста, чтобы выделение не обрывалось.
+function extendSelectionAt(x, y) {
+  if (!phraseSel) return;
+  const rect = phraseEl.getBoundingClientRect();
+  const cx = Math.min(Math.max(x, rect.left + 1), rect.right - 1);
+  const cy = Math.min(Math.max(y, rect.top + 1), rect.bottom - 1);
+  extendSelectionTo(cx, cy);
+}
+
+function selectWordAt(x, y) {
+  const w = wordAt(x, y);
+  if (!w) return false;
+  // На время выделения разрешаем выделение в CSS: при user-select: none
+  // браузер не отдаёт текст в буфер обмена и в переводчик.
+  phraseEl.classList.add('selecting');
+  phraseSel = w;
+  const range = document.createRange();
+  range.setStart(w.node, w.a);
+  range.setEnd(w.node, w.b);
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+  return true;
+}
+
+// Снимаем выделение и возвращаем запрет выделения (двойной тап — закладка)
+function clearPhraseSelection() {
+  const sel = window.getSelection && window.getSelection();
+  if (sel && !sel.isCollapsed && phraseHasSelection()) sel.removeAllRanges();
+  phraseEl.classList.remove('selecting');
+  phraseSel = null;
+}
+
+function clearPhraseHold() {
+  if (phraseHoldTimer !== null) { clearTimeout(phraseHoldTimer); phraseHoldTimer = null; }
+}
 
 function reboundPhrase() {
   phraseBlock.style.transition = 'transform .18s ease';
@@ -2012,6 +2259,31 @@ phraseEl.addEventListener('pointerdown', e => {
   if (e.pointerType === 'mouse' && e.button !== 0) return;
   phStartX = e.clientX; phStartY = e.clientY;
   phDX = 0; phActive = true; phAxis = null; phSwiping = false;
+  phraseDownAt = Date.now();
+  phraseHeld = false;
+  phMoved = false;
+  clearPhraseHold();
+  // Выделение уже есть: новое касание продолжает его, а не свайпает фразу.
+  // Так можно отпустить палец после слова и потом дотащить выделение.
+  if (phraseSel) {
+    phraseHeld = true;
+    phActive = false;
+    try { phraseEl.setPointerCapture(e.pointerId); } catch (err) {}
+    return;
+  }
+  // Долгое нажатие на слово — выделяем его (для копирования в переводчик).
+  // Двойной тап при этом остаётся закладкой фразы.
+  const hx = e.clientX, hy = e.clientY;
+  phraseHoldTimer = setTimeout(() => {
+    phraseHoldTimer = null;
+    if (!phActive || phSwiping) return;
+    if (selectWordAt(hx, hy)) {
+      phraseHeld = true;
+      phActive = false;   // свайп фразы отменён: идёт выделение
+      // Захватываем палец: дальше тянем выделение, а не фразу
+      try { phraseEl.setPointerCapture(e.pointerId); } catch (err) {}
+    }
+  }, 450);
   // Мышь ведём и за пределами текста; для касаний захватим после определения оси
   if (e.pointerType === 'mouse') {
     try { phraseEl.setPointerCapture(e.pointerId); } catch (err) {}
@@ -2019,10 +2291,21 @@ phraseEl.addEventListener('pointerdown', e => {
 });
 
 phraseEl.addEventListener('pointermove', e => {
+  // Выделение уже началось: тянем его вправо или влево, захватывая соседние слова
+  if (phraseHeld) {
+    // Мелкое дрожание пальца не должно обрезать слово — ждём заметного сдвига
+    if (!phMoved && Math.abs(e.clientX - phStartX) < 10 && Math.abs(e.clientY - phStartY) < 10) return;
+    phMoved = true;
+    if (e.cancelable) e.preventDefault();
+    extendSelectionAt(e.clientX, e.clientY);
+    return;
+  }
   if (!phActive) return;
   const dx = e.clientX - phStartX, dy = e.clientY - phStartY;
   if (!phAxis) {
-    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+    // Запас на дрожание пальца: иначе лёгкое смещение отменяет долгое нажатие
+    if (Math.abs(dx) < 14 && Math.abs(dy) < 14) return;
+    clearPhraseHold();   // сдвиг пальца — это свайп, а не долгое нажатие
     phAxis = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : 'y';
     if (phAxis === 'y') { phActive = false; return; }
     phSwiping = true;
@@ -2035,7 +2318,25 @@ phraseEl.addEventListener('pointermove', e => {
   if (e.cancelable) e.preventDefault();
 }, { passive: false });
 
+// На телефоне долгое нажатие может вызвать системное меню — не даём
+phraseEl.addEventListener('contextmenu', e => {
+  if (phraseSel || phraseHeld) e.preventDefault();
+});
+
 function endPhraseSwipe(e) {
+  clearPhraseHold();
+  try { phraseEl.releasePointerCapture(e.pointerId); } catch (err) {}
+  if (phraseSel) {
+    // Отпустили палец после выделения. Короткий тап снимает выделение,
+    // долгое нажатие и протяжка — оставляют. Закладку не ставим.
+    if (!phMoved && Date.now() - phraseDownAt < 350) clearPhraseSelection();
+    suppressPhraseClick = true;
+    setTimeout(() => { suppressPhraseClick = false; }, 400);
+    phraseHeld = false;
+    phActive = false;
+    phAxis = null; phDX = 0; phSwiping = false;
+    return;
+  }
   if (!phActive) return;
   phActive = false;
   try { phraseEl.releasePointerCapture(e.pointerId); } catch (err) {}
@@ -2178,6 +2479,15 @@ function lessonFromZip(files) {
   const sound = files[audioName];
   if (!sound) throw new Error('no audio in the file');
   if (!Array.isArray(data.phrases) || !data.phrases.length) throw new Error('no phrases in the lesson');
+  // Тайминги — только числа; битую фразу помечаем пустой (t1 = t0),
+  // чтобы плеер её пропустил, а не завис на ней.
+  data.phrases.forEach(p => {
+    const t0 = Number(p.t0), t1 = Number(p.t1);
+    p.t0 = isFinite(t0) && t0 >= 0 ? t0 : 0;
+    p.t1 = isFinite(t1) && t1 > p.t0 ? t1 : p.t0;
+    const t2 = Number(p.t2);
+    if (isFinite(t2) && t2 > p.t1) p.t2 = t2; else delete p.t2;
+  });
   return { data, blob: new Blob([sound], { type: 'audio/mpeg' }) };
 }
 
@@ -2261,7 +2571,6 @@ const PLAYS_KEY = 'ss-player:plays';
 const PLAYS_PENDING = 'ss-player:plays-pending';
 let plays = {};        // {ключ урока: всего прослушиваний}
 let playsPending = {}; // {ключ урока: сколько ещё не записано в GitHub}
-let playedThisSession = {}; // уроки, уже засчитанные в этой сессии
 
 function loadPlays() {
   try {
@@ -2281,26 +2590,65 @@ function savePlays() {
 
 function playCount(key) { return Number(plays[key]) || 0; }
 
-// Урок считается прослушанным, когда сыграно не меньше state.listened разных
-// фраз. Счётчик растёт один раз за сессию — как и раньше.
+// --- Зачёт прослушиваний -----------------------------------------------------
+// Урок засчитан, когда прослушаны ВСЕ его фразы (хотя бы по разу, в любом
+// порядке, с перескоками). Прогресс хранится по уроку и переживает закрытие
+// плеера: дослушанное начало не придётся слушать заново.
+const HEARD_KEY = 'ss-player:heard:';   // + ключ урока → { n, h: [индексы] }
 let heardPhrases = new Set();
 
-function resetHeard() { heardPhrases = new Set(); }
+function playableCount() {
+  let n = 0;
+  for (let i = 0; i < DATA.phrases.length; i++) if (playable(i)) n++;
+  return n;
+}
+
+function loadHeard() {
+  heardPhrases = new Set();
+  if (!DATA.key) return;
+  try {
+    const o = JSON.parse(localStorage.getItem(HEARD_KEY + DATA.key) || 'null');
+    if (!o || !Array.isArray(o.h)) return;
+    // Урок пересобрали (другое число фраз) — старый прогресс не подходит
+    if (o.n !== DATA.phrases.length) return;
+    o.h.forEach(i => {
+      if (Number.isInteger(i) && i >= 0 && i < o.n && playable(i)) heardPhrases.add(i);
+    });
+  } catch (e) { heardPhrases = new Set(); }
+}
+
+function saveHeard() {
+  if (!DATA.key) return;
+  try {
+    localStorage.setItem(HEARD_KEY + DATA.key,
+      JSON.stringify({ n: DATA.phrases.length, h: Array.from(heardPhrases) }));
+  } catch (e) {}
+}
+
+function resetHeard() {
+  heardPhrases = new Set();
+  if (DATA.key) { try { localStorage.removeItem(HEARD_KEY + DATA.key); } catch (e) {} }
+}
 
 function countPlay(key) {
-  if (!key || playedThisSession[key]) return;
-  playedThisSession[key] = true;
+  if (!key) return;
   plays[key] = playCount(key) + 1;
   playsPending[key] = (Number(playsPending[key]) || 0) + 1;
   savePlays();
   refreshLessons();
 }
 
-// Отмечает фразу как прослушанную и засчитывает урок при достижении порога
+// Фраза прослушана до конца: отмечаем и, если это была последняя недостающая,
+// засчитываем урок. После зачёта прогресс начинается заново.
 function markHeard(i) {
-  if (!DATA.key) return;
+  if (!DATA.key || heardPhrases.has(i)) return;
   heardPhrases.add(i);
-  if (heardPhrases.size >= Math.max(1, state.listened)) countPlay(DATA.key);
+  saveHeard();
+  const total = playableCount();
+  if (total > 0 && heardPhrases.size >= total) {
+    countPlay(DATA.key);
+    resetHeard();
+  }
 }
 
 // Подсказка под кнопками: показывается и плавно гаснет через 5 секунд
@@ -2334,6 +2682,7 @@ function openSheet() {
 
 function closeSheet() {
   sheet.classList.remove('shown');
+  listSeq++;   // останавливаем очередь прокрутки названий
   setTimeout(() => {
     if (!sheet.classList.contains('shown')) {
       sheet.classList.remove('open');
@@ -2413,7 +2762,7 @@ function sheetDrag(overlay, body, grab, onClose, onSwipeRight, onSwipeLeft) {
 
   // Тянем за содержимое; вниз — только когда список прокручен в самый верх
   body.addEventListener('touchstart', e => {
-    const list = e.target.closest('.lessons, .marks-list');
+    const list = e.target.closest('.lessons, .marks-list, .settings');
     begin(e.touches[0].clientX, e.touches[0].clientY, !(list && list.scrollTop > 0));
   }, { passive: true });
   body.addEventListener('touchmove', e => {
@@ -2850,6 +3199,108 @@ function lessonMeta(item) {
   return parts.join(' · ');
 }
 
+// --- Прокрутка длинных названий ---------------------------------------------
+// Если название не влезает: 3 с стоит, плавно уезжает влево до конца текста,
+// стоит 1.5–2 с и плавно возвращается. Один проход — новый только при новом
+// открытии урока или листа Lessons. В списке строки идут по очереди сверху
+// вниз, чтобы одновременно не двигалось несколько названий.
+const MARQ = { hold: 3000, endHold: 1800, speed: 28, min: 900, max: 9000, between: 400, eps: 8 };
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+let titleSeq = 0;   // поколение цикла в шапке
+let listSeq = 0;    // поколение очереди в списке уроков
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function marqMover(el) { return el ? el.querySelector('.mover') : null; }
+
+function marqReset(el) {
+  const mover = marqMover(el);
+  if (!mover) return;
+  mover.style.transition = 'none';
+  mover.style.transform = 'translateX(0)';
+  el.classList.remove('is-moving');
+}
+
+// Сколько пикселей текст не влезает в свою рамку (с учётом отступов кнопки)
+function marqOverflow(el, mover) {
+  return Math.round(mover.getBoundingClientRect().width - el.clientWidth);
+}
+
+async function marqRun(el, alive) {
+  const mover = marqMover(el);
+  if (!mover) return;
+  marqReset(el);
+  const dist = marqOverflow(el, mover);
+  if (dist <= MARQ.eps) { el.classList.remove('can-scroll'); return; }
+  el.classList.add('can-scroll');
+  if (reduceMotion.matches) return;   // без движения — остаётся мягкая подрезка
+
+  await sleep(MARQ.hold);
+  if (!alive()) return;
+  // Ширина могла измениться, пока название стояло (поворот экрана, шрифт)
+  const dist2 = marqOverflow(el, mover);
+  if (dist2 <= MARQ.eps) { el.classList.remove('can-scroll'); return; }
+  const dur = Math.min(MARQ.max, Math.max(MARQ.min, Math.round(dist2 / MARQ.speed * 1000)));
+  el.classList.add('is-moving');
+  mover.style.transition = `transform ${dur}ms linear`;
+  mover.style.transform = `translateX(${-dist2}px)`;
+
+  await sleep(dur + 30);
+  if (!alive()) return;
+  await sleep(MARQ.endHold);
+  if (!alive()) return;
+  mover.style.transition = `transform ${dur}ms linear`;
+  mover.style.transform = 'translateX(0)';
+
+  await sleep(dur + 30);
+  if (!alive()) return;
+  el.classList.remove('is-moving');
+}
+
+// Шапка: свой цикл, не в очереди со списком
+function startTitleMarquee() {
+  const seq = ++titleSeq;
+  const alive = () => seq === titleSeq;
+  const el = titleBtn;
+  marqReset(el);
+  el.classList.remove('can-scroll');
+  // Меряем после того, как браузер применит новый текст
+  requestAnimationFrame(() => { if (alive()) marqRun(el, alive); });
+}
+
+function setTitle(text) {
+  const mover = marqMover(titleBtn);
+  if (mover) mover.textContent = text;
+  document.title = text;
+  startTitleMarquee();
+}
+
+// Список уроков: по одной строке сверху вниз, стоп при закрытии листа
+function startListMarquee() {
+  const seq = ++listSeq;
+  const alive = () => seq === listSeq;
+  if (!sheet.classList.contains('open')) return;
+  const rows = Array.from(lessonsEl.querySelectorAll('.lesson-name'));
+  (async () => {
+    for (const el of rows) {
+      if (!alive()) return;
+      await marqRun(el, alive);
+      if (!alive()) return;
+      if (el.classList.contains('can-scroll')) await sleep(MARQ.between);
+    }
+  })();
+}
+
+// Поворот экрана или другая ширина — обрезка другая, цикл начинаем заново
+let marqResizeTimer = null;
+window.addEventListener('resize', () => {
+  clearTimeout(marqResizeTimer);
+  marqResizeTimer = setTimeout(() => {
+    if (DATA.key) startTitleMarquee();
+    if (sheet.classList.contains('open')) startListMarquee();
+  }, 300);
+});
+
 function refreshLessons() {
   const titleEl = document.getElementById('sheet-title');
   const favBtn = document.getElementById('fav-filter');
@@ -2907,6 +3358,7 @@ function refreshLessons() {
     d.textContent = trashMode ? 'Trash is empty.'
       : favOnly ? 'No favorite lessons.' : 'No lessons yet. Tap "Add".';
     lessonsEl.appendChild(d);
+    startListMarquee();   // останавливает прежнюю очередь, если она шла
     return;
   }
   list.forEach(item => {
@@ -2915,7 +3367,10 @@ function refreshLessons() {
 
     const name = document.createElement('button');
     name.className = 'lesson-name';
-    name.textContent = item.title || item.key;
+    const nm = document.createElement('span');
+    nm.className = 'mover';
+    nm.textContent = item.title || item.key;
+    name.appendChild(nm);
 
     if (trashMode) {
       // Слева — вернуть в «Уроки», справа — череп (удалить насовсем)
@@ -2934,9 +3389,13 @@ function refreshLessons() {
       kill.disabled = !hasToken();
       kill.addEventListener('click', () => killLesson(item.key));
 
-      name.addEventListener('click', () => { closeSheet(); openLesson(item.key); });
+      // Название и счётчик — в одной строке, чтобы счётчик прилегал к названию
+      const line = document.createElement('div');
+      line.className = 'lesson-line';
+      line.appendChild(name);
+      line.addEventListener('click', () => { closeSheet(); openLesson(item.key); });
       row.appendChild(back);
-      row.appendChild(name);
+      row.appendChild(line);
       row.appendChild(kill);
     } else {
       const star = document.createElement('button');
@@ -2954,15 +3413,21 @@ function refreshLessons() {
       del.setAttribute('aria-label', 'Move to trash');
       del.addEventListener('click', () => trashLesson(item.key));
 
-      name.addEventListener('click', () => { closeSheet(); openLesson(item.key); });
-      row.appendChild(star);
-      row.appendChild(name);
-      // Счётчик прослушиваний — степенью сразу после названия: Money² или Moneyⁿᵉʷ
+      // Счётчик прослушиваний — степенью сразу после названия (Money² или new).
+      // Внутри одной строки с названием: у короткого названия цифра прилегает
+      // к тексту, у длинного остаётся справа и не уезжает с прокруткой.
       const n = playCount(item.key);
       const cnt = document.createElement('span');
       cnt.className = 'lesson-plays' + (n > 0 ? '' : ' is-new');
       cnt.textContent = n > 0 ? String(n) : 'new';
-      name.appendChild(cnt);
+
+      const line = document.createElement('div');
+      line.className = 'lesson-line';
+      line.appendChild(name);
+      line.appendChild(cnt);
+      line.addEventListener('click', () => { closeSheet(); openLesson(item.key); });
+      row.appendChild(star);
+      row.appendChild(line);
       // Длительность и число фраз — мелким серым перед корзиной
       const meta = document.createElement('span');
       meta.className = 'lesson-meta';
@@ -2972,6 +3437,7 @@ function refreshLessons() {
     }
     lessonsEl.appendChild(row);
   });
+  startListMarquee();
 }
 
 async function loadLessons() {
@@ -2991,13 +3457,13 @@ async function openLesson(key) {
   audioUrl = URL.createObjectURL(item.blob);
   audio.src = audioUrl;
   loadMarks();
-  resetHeard();
+  loadHeard();              // прогресс прослушивания переживает закрытие плеера
+  state.preview = false;    // режим ознакомления не запоминаем
   state.i = loadPos(key);   // возвращаемся на фразу, где остановились
   state.rep = 0;
   state.phase = 'speech';
   try { localStorage.setItem(LAST_KEY, key); } catch (e) {}
-  titleBtn.textContent = DATA.title || key;
-  document.title = DATA.title || key;
+  setTitle(DATA.title || key);
   try { audio.currentTime = phrase().t0 || 0; } catch (e) {}
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({
@@ -3019,9 +3485,11 @@ function clearCurrent() {
   DATA = { title: '', key: '', duration: 0, phrases: [] };
   marks = [];
   state.rep = 0;
+  state.preview = false;
   state.phase = 'speech';
-  titleBtn.textContent = 'Lessons';
+  titleBtn.querySelector('.mover').textContent = 'Lessons';
   document.title = 'Lessons';
+  startTitleMarquee();   // сбрасывает возможную прокрутку прошлого урока
   shownPos = 0;
   render();
 }
@@ -3560,41 +4028,74 @@ async function ghDeleteLesson(item) {
 // Фраза закончилась: пауза после каждого повтора, затем следующий повтор
 // или следующая фраза. Схема: (фраза → пауза) × повторы → следующая фраза.
 function onPhraseEnd() {
-  if (isClean() && state.pause > 0) { startPause(); return; }
+  // Фраза прослушана до конца — отмечаем её для зачёта урока
+  markHeard(state.i);
+  // В режиме ознакомления пауз нет: сразу следующая фраза
+  if (!state.preview && isClean() && state.pause > 0) { startPause(); return; }
   afterPause();
 }
 
 // Пауза закончилась (или её нет): повторяем фразу или идём дальше.
 function afterPause() {
-  if (isClean() && state.rep + 1 < state.repeats) {
+  // Повторы — только в обычном режиме (в ознакомлении их нет)
+  if (!state.preview && isClean() && state.rep + 1 < state.repeats) {
     state.rep += 1;
     playPhrase();
     return;
   }
-  // Петля: фраза повторяется бесконечно, пока её не выключат
+  // Петля: фраза повторяется бесконечно, пока её не выключат (и в ознакомлении)
   if (state.loop) {
     state.rep = 0;
     playPhrase();
     return;
   }
-  if (state.auto && state.i < DATA.phrases.length - 1) {
-    state.i += 1;
-    state.rep = 0;
-    savePos();
-    updateMediaPosition();
-    render();
-    playCurrent();
-  } else {
+  // Режим ознакомления: без пауз, сразу следующая фраза
+  if (state.preview) {
+    if (state.i < DATA.phrases.length - 1) {
+      const n = firstPlayable(state.i + 1);
+      if (n >= 0) {
+        state.i = n;
+        state.rep = 0;
+        savePos();
+        updateMediaPosition();
+        render();
+        playCurrent();
+        return;
+      }
+    }
     stop();
+    return;
   }
+  if (state.auto && state.i < DATA.phrases.length - 1) {
+    const n = firstPlayable(state.i + 1);
+    if (n >= 0) {
+      state.i = n;
+      state.rep = 0;
+      savePos();
+      updateMediaPosition();
+      render();
+      playCurrent();
+      return;
+    }
+  }
+  stop();
 }
 
 audio.addEventListener('timeupdate', () => {
   updateStatus();
   if (!state.playing || state.phase !== 'speech') return;
-  const p = phrase();
+  // Таймер — основной переход, это страховка притормозившего браузера.
   // Запас 0.02 с — чтобы не проскочить конец фразы между событиями timeupdate
-  if (audio.currentTime >= p.t1 - 0.02) onPhraseEnd();
+  if (audio.currentTime >= phraseEndTime() - 0.02) onPhraseEnd();
+});
+
+// Аудио не загрузилось или не декодировалось — говорим об этом, а не молчим
+audio.addEventListener('error', () => {
+  if (!audio.currentSrc) return;  // src уже убрали при закрытии урока
+  clearPhraseTimer();
+  setPlaying(false);
+  updateStatus();
+  stPhrase.textContent = 'Audio error';
 });
 
 // Во время паузы звук играет тихий участок в конце урока. Если он закончился
@@ -3638,12 +4139,35 @@ requestAnimationFrame(smoothTick);
 
 audio.addEventListener('loadedmetadata', updateStatus);
 
-document.getElementById('play').addEventListener('click', () => {
+// Play: тап — пауза/продолжить, долгое нажатие — режим ознакомления.
+// Долгое нажатие не должно превращаться в обычный клик, поэтому после него
+// следующий click игнорируется.
+let playHoldTimer = null;
+let playHeld = false;
+function clearPlayHold() {
+  if (playHoldTimer !== null) { clearTimeout(playHoldTimer); playHoldTimer = null; }
+}
+playBtn.addEventListener('pointerdown', () => {
+  playHeld = false;
+  clearPlayHold();
+  playHoldTimer = setTimeout(() => {
+    playHoldTimer = null;
+    playHeld = true;
+    state.preview = !state.preview;
+    render();
+    // Включили ознакомление из остановленного состояния — начинаем играть
+    if (state.preview && !state.playing) playCurrent();
+  }, 500);
+});
+playBtn.addEventListener('pointerup', clearPlayHold);
+playBtn.addEventListener('pointercancel', clearPlayHold);
+playBtn.addEventListener('contextmenu', e => e.preventDefault());
+playBtn.addEventListener('click', () => {
+  if (playHeld) { playHeld = false; return; }
   if (state.playing) stop(); else playCurrent();
 });
 document.getElementById('prev').addEventListener('click', () => go(-1));
 document.getElementById('next').addEventListener('click', () => go(1));
-autoBtn.addEventListener('click', () => { state.auto = !state.auto; render(); });
 document.getElementById('slower').addEventListener('click', () => {
   const k = SPEEDS.indexOf(state.speed);
   if (k > 0) { state.speed = SPEEDS[k - 1]; render(); }
@@ -3690,22 +4214,18 @@ loopBtn.addEventListener('click', () => {
   state.loop = !state.loop;
   render();
 });
-// Порог прослушивания: сколько фраз нужно сыграть
-document.getElementById('listened-less').addEventListener('click', () => {
-  if (state.listened > 1) { state.listened -= 1; render(); }
-});
-document.getElementById('listened-more').addEventListener('click', () => {
-  if (state.listened < 200) { state.listened += 1; render(); }
-});
 // Шестерёнка открывает шторку настроек
 document.getElementById('gear').addEventListener('click', () => openSettings());
 
 // Двойной тап по английскому тексту — закладка фразы.
 // Одиночный тап ничего не делает: случайное касание не ставит закладку.
+// Выделение слова — долгим нажатием (см. pointerdown), оно тапом не считается.
 let markTapTimer = null;
 phraseEl.addEventListener('click', () => {
   if (suppressPhraseClick) { suppressPhraseClick = false; return; }
   if (!DATA.key) return;
+  if (phraseHeld) { phraseHeld = false; return; }
+  if (phraseHasSelection()) return;
   if (markTapTimer) {
     clearTimeout(markTapTimer);
     markTapTimer = null;
@@ -3918,7 +4438,7 @@ if ('serviceWorker' in navigator) {
   if (pick) {
     await openLesson(pick.key);
   } else {
-    titleBtn.textContent = 'Lessons';
+    setTitle('Lessons');
     openSheet();
   }
 })();
@@ -3959,15 +4479,17 @@ def lesson_data(title, timeline):
         try:
             i = int(e["i"])
             t0, t1 = float(e["t0"]), float(e["t1"])
+            t2 = float(e.get("t2", t1))
         except (KeyError, TypeError, ValueError):
             continue
         if i not in spans:
-            spans[i] = [t0, t1]
+            spans[i] = [t0, t1, t2]
         else:
             spans[i][1] = max(spans[i][1], t1)
+            spans[i][2] = max(spans[i][2], t2)
     phrases = []
     for i, text in enumerate(texts):
-        t0, t1 = spans.get(i, (0.0, 0.0))
+        t0, t1, t2 = spans.get(i, (0.0, 0.0, 0.0))
         key = str(i + 1).zfill(2)
         # Транскрипция: Wiktionary, если есть; иначе обычная IPA
         trans = str(wipa.get(key, "") or "").strip() or str(ipa.get(key, "") or "").strip()
@@ -3978,6 +4500,9 @@ def lesson_data(title, timeline):
             "ipa": re.sub(r"\s+", " ", trans).strip(),
             "t0": round(t0, 3),
             "t1": round(t1, 3),
+            # t2 — конец паузы после последнего повтора. Нужен старым урокам
+            # (формат 1), где повторы и паузы уже вклеены в звук.
+            "t2": round(t2, 3),
         })
     data = {"title": title, "key": title, "duration": round(float(timeline.get("duration") or 0), 3),
             "phrases": phrases}
@@ -3985,11 +4510,11 @@ def lesson_data(title, timeline):
 
 
 def lesson_audio(timeline):
-    """Границы фраз в «чистом» звуке: [(t0, t1), ...] по порядку фраз.
+    """Границы первого повтора каждой фразы в исходном mp3.
 
-    В таймингах каждая фраза записана столько раз, сколько было повторов.
-    Для урока берём первый повтор каждой фразы и пересчитываем время так,
-    будто повторов и пауз нет: фразы идут встык, в том же порядке.
+    Для урока (формат 2) из готового mp3 вырезается первый повтор каждой
+    фразы. Возвращает список по индексам фраз: (t0, t1) или None, если
+    у фразы нет звука. Пустая фраза не сдвигает границы остальных.
     """
     texts = timeline.get("texts") or []
     first = {}
@@ -4001,19 +4526,18 @@ def lesson_audio(timeline):
             continue
         if i not in first:
             first[i] = (t0, t1)
-    spans, at = [], 0.0
+    spans = []
     for i in range(len(texts)):
         t0, t1 = first.get(i, (0.0, 0.0))
-        d = max(0.0, t1 - t0)
-        spans.append((round(at, 3), round(at + d, 3)))
-        at += d
+        spans.append((t0, t1) if t1 > t0 else None)
     return spans
 
 
-def _silence_edges(wav, noise_db=-45, min_d=0.03):
-    """Находит тишину в начале и в конце файла: (начало, конец) в секундах.
+def _silence_edges(wav, noise_db=-50, min_d=0.03):
+    """Ищет границы «звучащей» части файла.
 
-    Возвращает границы «звучащей» части. Если тишины нет — 0 и полная длина.
+    Возвращает (начало, конец, тишина_в_начале, тишина_в_конце, полная_длина).
+    Порог -50 дБ: тихие согласные (h, th, f, s) не принимаются за тишину.
     """
     total = core.duration(wav)
     r = subprocess.run(
@@ -4023,26 +4547,97 @@ def _silence_edges(wav, noise_db=-45, min_d=0.03):
         stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
     log = r.stderr or ""
     start, end = 0.0, total
+    has_start = has_end = False
     # Тишина в начале: silence_start: 0 … silence_end: X
-    m = re.search(r"silence_start:\s*([0-9.]+).*?silence_end:\s*([0-9.]+)", log, re.S)
+    m = re.search(r"silence_start:\s*(-?[\d.]+).*?silence_end:\s*(-?[\d.]+)", log, re.S)
     if m and float(m.group(1)) <= 0.01:
-        start = float(m.group(2))
+        start, has_start = max(0.0, float(m.group(2))), True
     # Тишина в конце: последний silence_start без silence_end
-    starts = re.findall(r"silence_start:\s*([0-9.]+)", log)
-    ends = re.findall(r"silence_end:\s*([0-9.]+)", log)
+    starts = re.findall(r"silence_start:\s*(-?[\d.]+)", log)
+    ends = re.findall(r"silence_end:\s*(-?[\d.]+)", log)
     if len(starts) > len(ends):
-        end = float(starts[-1])
-    return max(0.0, start), min(total, end)
+        end, has_end = float(starts[-1]), True
+    return max(0.0, start), min(total, end), has_start, has_end, total
+
+
+# Поля вокруг фраз в «чистом» звуке (30 мс + 20 мс запаса подрезки = до 50 мс):
+# перемотка и задержка mp3 попадают в тишину, а не в соседнюю фразу.
+# Зазор между фразами — страховка от неточного таймера на телефоне:
+# даже если пауза начнётся на 100 мс позже, следующая фраза ещё не звучит.
+# Хвост в конце — «тихий участок» для паузы в плеере.
+CLEAN_PAD = 0.03
+CLEAN_GAP = 0.12
+CLEAN_TAIL = 0.8
+CLEAN_CACHE_VERSION = 2
+
+
+def _trim_phrase(raw, local_t0, local_t1, tmp, name):
+    """Оставляет от куска только звучащую часть фразы.
+
+    local_t0/local_t1 — номинальные границы фразы внутри raw (запас уже включён).
+    Если тишины на краю нет, режем по номинальной границе, чтобы не захватить
+    соседнюю фразу. К найденной речи оставляем 20 мс — тихие атаки целы.
+    """
+    a, b, has_a, has_b, total = _silence_edges(raw)
+    if has_a:
+        a = max(0.0, a - 0.02)
+    else:
+        a = max(0.0, min(local_t0, total))
+    if has_b:
+        b = min(total, b + 0.02)
+    else:
+        b = min(total, max(local_t1, 0.0))
+    # Границы не должны схлопнуться или перевернуться
+    if b - a < 0.05:
+        a = max(0.0, min(local_t0, total))
+        b = min(total, max(local_t1, 0.0))
+    if b - a < 0.05:
+        a, b = 0.0, total
+    part = tmp / name
+    # Микрофейды 8 мс на краях: убирают щелчки, если граница попала в звук
+    core.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{a:.3f}", "-t", f"{b - a:.3f}",
+              "-i", str(raw), "-ac", "1", "-ar", "44100",
+              "-af", "afade=t=in:st=0:d=0.008,areverse,afade=t=in:st=0:d=0.008,areverse",
+              str(part)])
+    return part, core.duration(part)
+
+
+def _assemble_clean(parts, tmp, target):
+    """Склеивает фразы в чистый звук: поля тишины, зазор и хвост в конце.
+
+    Возвращает границы фраз [(t0, t1), ...] — по внешним границам полей:
+    t0 попадает в тишину перед фразой, t1 — в тишину после неё.
+    """
+    pad = tmp / "pad.wav"
+    gap = tmp / "gap.wav"
+    tail = tmp / "tail.wav"
+    core.silence_wav(pad, CLEAN_PAD)
+    core.silence_wav(gap, CLEAN_GAP)
+    core.silence_wav(tail, CLEAN_TAIL)
+    pad_d = core.duration(pad)  # фактическая длина поля (а не округлённая константа)
+    gap_d = core.duration(gap)
+    lines, bounds, at = [], [], 0.0
+    for part in parts:
+        d = core.duration(part)
+        lines += [f"file '{pad.as_posix()}'\n", f"file '{part.as_posix()}'\n",
+                  f"file '{pad.as_posix()}'\n", f"file '{gap.as_posix()}'\n"]
+        bounds.append((round(at, 3), round(at + pad_d * 2 + d, 3)))
+        at += pad_d * 2 + d + gap_d
+    lines.append(f"file '{tail.as_posix()}'\n")
+    lst = tmp / "clean.txt"
+    lst.write_text("".join(lines), encoding="utf-8")
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    core.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst),
+              "-c:a", "libmp3lame", "-b:a", "96k", "-ar", "44100", str(target)])
+    return bounds
 
 
 def build_clean_audio(mp3, timeline, target):
-    """Собирает «чистый» mp3: каждая фраза один раз, без пауз между ними.
+    """Собирает «чистый» mp3 из готового урока (запасной путь для старых mp3).
 
-    Вырезает из готового mp3 первый повтор каждой фразы и склеивает их встык.
-    Края подрезаются по тишине, на краях — микрофейды 8 мс.
-
-    Возвращает границы фраз в готовом звуке [(t0, t1), ...] — по фактическим
-    длительностям частей, чтобы lesson.json совпадал со звуком до миллисекунды.
+    Возвращает список границ по фразам: (t0, t1) или None для пустой фразы.
+    Список выровнен по индексам фраз — позиционного сдвига быть не может.
     """
     mp3 = Path(mp3)
     target = Path(target)
@@ -4051,10 +4646,12 @@ def build_clean_audio(mp3, timeline, target):
         raise ValueError("в таймингах нет фраз")
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
-        parts, bounds, at = [], [], 0.0
-        for n, (t0, t1) in enumerate(spans, 1):
-            if t1 <= t0:
+        parts, slots = [], []
+        for n, span in enumerate(spans, 1):
+            if not span:
+                slots.append(None)
                 continue
+            t0, t1 = span
             raw = tmp / f"r{n:03d}.wav"
             # Запас по 0.15 с с каждой стороны, чтобы тишина на краях была видна
             pad = 0.15
@@ -4062,28 +4659,63 @@ def build_clean_audio(mp3, timeline, target):
             dur = (t1 - t0) + pad * 2
             core.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}",
                       "-i", str(mp3), "-ac", "1", "-ar", "44100", str(raw)])
-            a, b = _silence_edges(raw)
-            # Не даём подрезке съесть больше 0.2 с с каждой стороны
-            a = min(a, 0.2)
-            b = max(b, core.duration(raw) - 0.2)
-            part = tmp / f"p{n:03d}.wav"
-            # Микрофейды 8 мс на краях: убирают щелчки, если граница попала в звук
-            core.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{a:.3f}", "-t", f"{b - a:.3f}",
-                      "-i", str(raw), "-ac", "1", "-ar", "44100",
-                      "-af", "afade=t=in:st=0:d=0.008,areverse,afade=t=in:st=0:d=0.008,areverse",
-                      str(part)])
-            d = core.duration(part)
-            bounds.append((round(at, 3), round(at + d, 3)))
-            at += d
+            part, _d = _trim_phrase(raw, t0 - start, t1 - start, tmp, f"p{n:03d}.wav")
+            slots.append(len(parts))
             parts.append(part)
         if not parts:
             raise ValueError("в таймингах нет звука фраз")
-        lst = tmp / "list.txt"
-        lst.write_text("".join(f"file '{p.as_posix()}'\n" for p in parts), encoding="utf-8")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        core.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst),
-                  "-c:a", "libmp3lame", "-b:a", "96k", str(target)])
-    return bounds
+        bounds = _assemble_clean(parts, tmp, target)
+        return [bounds[k] if k is not None else None for k in slots]
+
+
+def build_clean_from_wavs(wavs, target):
+    """Собирает чистый звук напрямую из WAV-чанков — без промежуточного mp3."""
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        parts = []
+        for n, w in enumerate(wavs, 1):
+            part, _d = _trim_phrase(Path(w), 0.0, core.duration(w), tmp, f"p{n:03d}.wav")
+            parts.append(part)
+        if not parts:
+            raise ValueError("нет звука фраз")
+        return _assemble_clean(parts, tmp, target)
+
+
+def clean_cache_paths(mp3):
+    """Пути кэша «чистого» звука рядом с mp3: <папка>/.clean/<имя>.mp3 и .json."""
+    mp3 = Path(mp3)
+    folder = mp3.parent / ".clean"
+    return folder / (mp3.stem + ".mp3"), folder / (mp3.stem + ".json")
+
+
+def prepare_clean_audio(mp3, timeline):
+    """Возвращает (чистый звук, границы по фразам).
+
+    Если рядом лежит свежая копия, собранная при генерации, — берём её;
+    иначе нарезаем из mp3 (старые уроки) и кладём в кэш.
+    """
+    mp3 = Path(mp3)
+    clean, meta = clean_cache_paths(mp3)
+    src = mp3.stat()
+    try:
+        if clean.exists() and meta.exists():
+            info = json.loads(meta.read_text(encoding="utf-8"))
+            if (info.get("v") == CLEAN_CACHE_VERSION
+                    and abs(float(info.get("mtime", 0)) - src.st_mtime) < 2.0
+                    and int(info.get("size", -1)) == src.st_size):
+                bounds = [tuple(b) if b else None for b in info.get("bounds", [])]
+                if len(bounds) == len(timeline.get("texts") or []):
+                    return clean, bounds
+    except Exception:
+        pass
+    bounds = build_clean_audio(mp3, timeline, clean)
+    try:
+        atomic_write_text(meta, json.dumps(
+            {"v": CLEAN_CACHE_VERSION, "mtime": src.st_mtime, "size": src.st_size,
+             "bounds": [list(b) if b else None for b in bounds]}, ensure_ascii=False))
+    except Exception as e:
+        log_event(f"Не удалось сохранить кэш чистого звука для {mp3}: {e}")
+    return clean, bounds
 
 
 def build_player_html(title):
@@ -4155,16 +4787,24 @@ def write_player_files(base):
 def _lesson_meta(mp3, timeline, bounds):
     """lesson.json формата 2: фразы с границами в готовом «чистом» звуке.
 
-    bounds — фактические границы фраз из build_clean_audio: они совпадают
-    со звуком, поэтому плеер не захватывает хвосты соседних фраз.
+    bounds выровнены по фразам: (t0, t1) или None для пустой фразы.
+    t0 попадает в тишину перед фразой, t1 — в тишину после неё, поэтому
+    перемотка и задержка mp3 не захватывают соседнюю фразу.
     """
     data = lesson_data(mp3.stem, timeline)
-    for p, (t0, t1) in zip(data["phrases"], bounds):
-        p["t0"], p["t1"] = t0, t1
+    for p, b in zip(data["phrases"], bounds):
+        if b:
+            p["t0"], p["t1"] = b
+        else:
+            # Пустая фраза: точка без звука, плеер её пропустит
+            p["t0"] = p["t1"] = 0.0
+        # t2 старого урока в «чистом» звуке недействителен
+        p.pop("t2", None)
+    ends = [b[1] for b in bounds if b]
     data["format"] = "shadowing-lesson"
     data["version"] = 2
     data["audio"] = "audio.mp3"
-    data["duration"] = bounds[-1][1] if bounds else 0.0
+    data["duration"] = ends[-1] if ends else 0.0
     return data
 
 
@@ -4178,13 +4818,11 @@ def build_lesson_file(mp3, timeline, target):
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
-    with tempfile.TemporaryDirectory() as t:
-        clean = Path(t) / "audio.mp3"
-        bounds = build_clean_audio(mp3, timeline, clean)
-        data = _lesson_meta(mp3, timeline, bounds)
-        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-            z.writestr("lesson.json", json.dumps(data, ensure_ascii=False))
-            z.write(clean, "audio.mp3")
+    clean, bounds = prepare_clean_audio(mp3, timeline)
+    data = _lesson_meta(mp3, timeline, bounds)
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("lesson.json", json.dumps(data, ensure_ascii=False))
+        z.write(clean, "audio.mp3")
     os.replace(tmp, target)
     return target
 
@@ -4199,17 +4837,15 @@ def build_lesson_bytes(mp3, timeline, favorite=None, marks=None):
     """
     mp3 = Path(mp3)
     buf = io.BytesIO()
-    with tempfile.TemporaryDirectory() as t:
-        clean = Path(t) / "audio.mp3"
-        bounds = build_clean_audio(mp3, timeline, clean)
-        data = _lesson_meta(mp3, timeline, bounds)
-        if favorite is not None:
-            data["favorite"] = bool(favorite)
-        if marks is not None:
-            data["marks"] = [bool(x) for x in marks]
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-            z.writestr("lesson.json", json.dumps(data, ensure_ascii=False))
-            z.write(clean, "audio.mp3")
+    clean, bounds = prepare_clean_audio(mp3, timeline)
+    data = _lesson_meta(mp3, timeline, bounds)
+    if favorite is not None:
+        data["favorite"] = bool(favorite)
+    if marks is not None:
+        data["marks"] = [bool(x) for x in marks]
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("lesson.json", json.dumps(data, ensure_ascii=False))
+        z.write(clean, "audio.mp3")
     return buf.getvalue()
 
 
@@ -4361,6 +4997,9 @@ def build_file(chunks, extras, tts_hints, out, cfg, step, cancel):
                     core.to_wav(mp3, wav)
                 else:
                     raise ValueError(f"неизвестный движок: {cfg.engine}")
+                if not cfg.dry:
+                    # Мягкое выравнивание громкости между фрагментами
+                    core.normalize_wav(wav)
                 wavs.append(wav)
                 step(f"Озвучка {i}/{n}: {text[:45]}")
             return wavs
@@ -4387,6 +5026,18 @@ def build_file(chunks, extras, tts_hints, out, cfg, step, cancel):
         Path(out).parent.mkdir(parents=True, exist_ok=True)
         core.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(lst),
                   "-c:a", "libmp3lame", "-b:a", "96k", str(out)])
+        # «Чистая» копия для формата 2 — сразу из WAV-чанков, без повторного
+        # транскода mp3 → WAV → mp3. Ошибка здесь не должна ломать генерацию.
+        try:
+            clean, meta = clean_cache_paths(out)
+            clean.parent.mkdir(parents=True, exist_ok=True)
+            cbounds = build_clean_from_wavs(wavs, clean)
+            src = Path(out).stat()
+            atomic_write_text(meta, json.dumps(
+                {"v": CLEAN_CACHE_VERSION, "mtime": src.st_mtime, "size": src.st_size,
+                 "bounds": [list(b) for b in cbounds]}, ensure_ascii=False))
+        except Exception as e:
+            log_event(f"Чистая копия для {out} не собрана: {e}")
     real = core.duration(out)
     try:
         tl = {"version": 1, "engine": cfg.engine,
@@ -5855,11 +6506,9 @@ def run_gui(problems, dnd):
         tl = sp.load_timeline(str(mp3_path))
         audio_state = "none"
         first_take = {}
-        clean_spans = []   # границы фраз в «чистом» звуке (как в уроке для плеера)
         if tl:
             for e in tl["entries"]:
                 first_take.setdefault(int(e["i"]), e)
-            clean_spans = lesson_audio(tl)
             st = file_status(path)
             if st == "none":
                 audio_state = "none"
@@ -6085,7 +6734,7 @@ def run_gui(problems, dnd):
                 play_status.configure(text="нет таймингов")
                 return
             # Играем первый повтор фразы — так же, как она звучит в уроке для плеера
-            t0, t1 = clean_spans[i] if i < len(clean_spans) else (take["t0"], take["t1"])
+            t0, t1 = take["t0"], take["t1"]
             try:
                 ok = seg_player.play(t0, t1)
             except Exception:
@@ -6117,7 +6766,7 @@ def run_gui(problems, dnd):
             if not take:
                 play_status.configure(text="нет таймингов")
                 return "break"
-            t0, t1 = clean_spans[i] if i < len(clean_spans) else (take["t0"], take["t1"])
+            t0, t1 = take["t0"], take["t1"]
             if seg_player.loaded(mp3_path, t0, t1):
                 start_audio(i)
                 return "break"
