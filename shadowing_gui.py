@@ -62,6 +62,11 @@ def fatal(details):
         pass
 
 
+# Локальные модули лежат рядом с этим файлом. Добавляем его папку в sys.path,
+# чтобы программа запускалась из любого рабочего каталога (IDE, ярлык, cmd).
+if str(BASE) not in sys.path:
+    sys.path.insert(0, str(BASE))
+
 try:
     import make_shadowing_mp3 as core
     import shadow_player as sp
@@ -542,8 +547,8 @@ def update_player_on_github(token, repo, branch, folder):
     if not changed:
         return False, f"Плеер уже актуален — версия {ver}, обновлять нечего."
     return True, f"Плеер обновлён до версии {ver}: " + ", ".join(changed) + ".\n\n" \
-                 "На телефоне откройте настройки плеера и нажмите «Check for updates» — " \
-                 "там будет видна версия на сервере."
+                 "Телефон подхватит новую версию сам при следующем открытии плеера — " \
+                 "кнопку «Check for updates» нажимать не нужно."
 
 
 def fetch_british_voices(api_key, model_id=None):
@@ -1133,16 +1138,19 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
     pointer-events: none;
     opacity: 0; transition: opacity .2s ease;
   }
+  /* hidden должен реально убирать попап: иначе невидимая карточка
+     в центре экрана перехватывает тапы по фразе */
+  .done-pop[hidden] { display: none; }
   .done-pop.show { opacity: 1; }
   .done-card {
-    pointer-events: auto; cursor: pointer;
+    pointer-events: none; cursor: pointer;
     background: var(--card); border: 1px solid var(--line); border-radius: 16px;
     padding: 18px 24px; text-align: center; max-width: 80vw;
     box-shadow: 0 12px 40px rgba(0, 0, 0, .45);
     transform: translateY(8px) scale(.96);
     transition: transform .2s ease;
   }
-  .done-pop.show .done-card { transform: translateY(0) scale(1); }
+  .done-pop.show .done-card { pointer-events: auto; transform: translateY(0) scale(1); }
   .done-title { font-size: 17px; font-weight: 700; }
   .done-sub { margin-top: 4px; font-size: 12px; color: var(--muted); }
   /* Настройки длиннее шторки: прокручиваем их, а не тянем шторку вниз */
@@ -2705,14 +2713,18 @@ function countPlay(key) {
 let statsPushTimer = null;
 
 // Попап «урок выполнен»: показываем на 3.5 с, закрывается тапом
-let doneTimer = null;
+let doneTimer = null;      // автоскрытие
+let doneHideTimer = null;  // убрать hidden после анимации
 function showDonePopup(count) {
   const pop = document.getElementById('done-pop');
   if (!pop) return;
   const sub = document.getElementById('done-count');
   if (sub) sub.textContent = 'Times listened: ' + count;
+  // Повторный показ: отменяем отложенное скрытие прошлого раза
+  if (doneHideTimer) { clearTimeout(doneHideTimer); doneHideTimer = null; }
   pop.hidden = false;
-  requestAnimationFrame(() => pop.classList.add('show'));
+  void pop.offsetWidth;   // перезапуск анимации при повторном показе
+  pop.classList.add('show');
   if (doneTimer) clearTimeout(doneTimer);
   doneTimer = setTimeout(hideDonePopup, 3500);
 }
@@ -2720,9 +2732,13 @@ function showDonePopup(count) {
 function hideDonePopup() {
   if (doneTimer) { clearTimeout(doneTimer); doneTimer = null; }
   const pop = document.getElementById('done-pop');
-  if (!pop || pop.hidden) return;
+  if (!pop) return;
   pop.classList.remove('show');
-  setTimeout(() => { if (!pop.classList.contains('show')) pop.hidden = true; }, 220);
+  if (doneHideTimer) clearTimeout(doneHideTimer);
+  doneHideTimer = setTimeout(() => {
+    doneHideTimer = null;
+    if (!pop.classList.contains('show')) pop.hidden = true;
+  }, 220);
 }
 
 // Фраза прослушана до конца: отмечаем и, если это была последняя недостающая,
@@ -4151,8 +4167,9 @@ async function ghDeleteLesson(item) {
 // Фраза закончилась: пауза после каждого повтора, затем следующий повтор
 // или следующая фраза. Схема: (фраза → пауза) × повторы → следующая фраза.
 function onPhraseEnd() {
-  // Фраза прослушана до конца — отмечаем её для зачёта урока
-  markHeard(state.i);
+  // Фраза прослушана до конца — отмечаем её для зачёта урока.
+  // В режиме ознакомления прослушивания не засчитываются.
+  if (!state.preview) markHeard(state.i);
   // Режим ознакомления: пауза 50% длины фрагмента, если есть что играть дальше
   if (state.preview) {
     if (!previewHasNext()) { stop(); return; }
@@ -4501,9 +4518,11 @@ async function autoUpdateCheck() {
     remote = m ? m[1] : '';
   } catch (e) { return; }
   if (!remote || remote === BUILD) return;
+  // Мы уже перезагружались на эту версию, но сервер всё ещё отдаёт старую
+  // сборку (кэш GitHub Pages). Второй раз не перезагружаемся — иначе цикл.
+  // Следующее открытие плеера попробует снова.
   try {
-    if (sessionStorage.getItem('ss-player:auto-update') === remote) return;
-    sessionStorage.setItem('ss-player:auto-update', remote);
+    if (new URL(location.href).searchParams.get('v') === remote) return;
   } catch (e) {}
   try {
     if ('caches' in window) {
@@ -4614,6 +4633,16 @@ if ('serviceWorker' in navigator) {
 
 // Проверяем обновление тихо и с задержкой, чтобы не мешать старту урока
 setTimeout(() => { autoUpdateCheck().catch(() => {}); }, 1500);
+
+// Телефон может держать вкладку открытой днями: проверяем обновление и при
+// возвращении к плееру, но не чаще раза в 5 минут.
+let lastUpdateCheck = Date.now();
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  if (Date.now() - lastUpdateCheck < 5 * 60 * 1000) return;
+  lastUpdateCheck = Date.now();
+  autoUpdateCheck().catch(() => {});
+});
 
 // Прослушивания записываем в GitHub при уходе со страницы (закрыли вкладку,
 // свернули браузер) — так история репозитория не засоряется.
@@ -4921,6 +4950,14 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== location.origin) return;
+  // Проверка версии и перезагрузка с ?v= — всегда из сети, мимо кэша
+  if (url.searchParams.has('check') || url.searchParams.has('v')) {
+    e.respondWith(
+      fetch(req, { cache: 'no-store' }).catch(() =>
+        caches.match('./player.html').then(hit => hit || Response.error()))
+    );
+    return;
+  }
   e.respondWith(
     fetch(req).then(r => {
       const copy = r.clone();
