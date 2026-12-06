@@ -2,13 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#171512">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="7ab18fcaee">
+<meta name="ss-build" content="817a19017a">
 <title>Lessons</title>
 <style>
   :root {
@@ -473,8 +473,8 @@
   </button>
 </div>
 
-<div class="sheet" id="settings-sheet">
-  <div class="sheet-body">
+<div class="sheet" id="settings-sheet" role="dialog" aria-modal="true" aria-label="Settings">
+  <div class="sheet-body" tabindex="-1">
     <div class="grab" id="settings-grab"></div>
     <div class="sheet-head">
       <span class="sheet-title">Settings</span>
@@ -557,16 +557,17 @@
 
 <audio id="audio" preload="auto"></audio>
 
-<!-- Попап «урок выполнен»: всплывает по центру, закрывается тапом или сам -->
+<!-- Попап «урок выполнен»: по центру, закрывается тапом, Enter или Esc -->
 <div class="done-pop" id="done-pop" hidden>
-  <div class="done-card" id="done-card" role="status">
+  <div class="done-card" id="done-card" role="button" tabindex="0"
+       aria-label="Lesson completed. Press Enter or Escape to close">
     <div class="done-title">Lesson completed</div>
     <div class="done-sub" id="done-count"></div>
   </div>
 </div>
 
-<div class="sheet" id="sheet">
-  <div class="sheet-body">
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="Lessons">
+  <div class="sheet-body" tabindex="-1">
     <div class="grab" id="sheet-grab"></div>
     <div class="sheet-head">
       <button class="head-btn" id="fav-filter" aria-pressed="false" title="Favorites only" aria-label="Favorites only">
@@ -598,8 +599,8 @@
   </div>
 </div>
 
-<div class="sheet" id="marks-sheet">
-  <div class="sheet-body">
+<div class="sheet" id="marks-sheet" role="dialog" aria-modal="true" aria-label="Bookmarks">
+  <div class="sheet-body" tabindex="-1">
     <div class="grab" id="marks-grab"></div>
     <div class="sheet-head">
       <span class="sheet-title" id="marks-title">Marks</span>
@@ -720,18 +721,17 @@ async function flushMarks() {
       const first = pendingMarks.entries().next().value;
       const key = first[0], value = first[1];
       pendingMarks.delete(key);
-      const item = lessons.find(x => x.key === key);
-      if (!item || !item.file) continue;
       try {
-        const data = Object.assign({}, item.data, { marks: value });
-        const blob = await buildLessonZip(data, item.blob);
-        const bytes = new Uint8Array(await blob.arrayBuffer());
-        const res = await ghPutFile(item.file, bytes, 'Marks: ' + key);
-        const stamp = stampOf(res);
-        try { await dbPatch(key, { stamp }); } catch (e) {}
-        const listed = await updateManifestEntry(key, { stamp });
-        note(listed ? 'Bookmarks saved to GitHub'
-          : 'Bookmarks saved in the lesson, but the lesson list was not updated');
+        // Пишем только маленький marks.json, а не весь урок с аудио.
+        // n — число фраз: закладки от старой версии урока не применятся к новой.
+        const patch = { marks: value };
+        const item = lessons.find(x => x.key === key);
+        if (item && item.data && Array.isArray(item.data.phrases)) {
+          patch.n = item.data.phrases.length;
+        }
+        const ok = await writeMarksSidecar(key, patch);
+        note(ok ? 'Bookmarks saved to GitHub'
+          : 'Saved on this device, but not written to GitHub');
       } catch (e) {
         note('Saved on this device, but not written to GitHub: ' + (e.message || e));
       }
@@ -819,13 +819,24 @@ function elapsedBefore(i) {
 // на стыке фраз и пауз расчёт может на миг дать меньше, и полоса дёргалась бы.
 let shownPos = 0;
 
+// Статус обновляется до 16 раз в секунду. DOM и aria трогаем только когда
+// значение реально изменилось: иначе скринридер «заикается», а браузер
+// впустую перерисовывает текст.
+let lastPhraseLabel = '';
+let lastTimeLabel = '';
+let lastAriaPct = -1;
+let lastBarWidth = '';
+let dotsDone = -2;
+
 function resetProgress() {
   shownPos = elapsedBefore(state.i);
   const all = lessonPlan().total;
   const pct = all > 0 ? Math.min(100, Math.max(0, shownPos / all * 100)) : 0;
   barTarget = barShown = pct;
-  barFill.style.width = pct.toFixed(2) + '%';
-  barEl.setAttribute('aria-valuenow', String(Math.round(pct)));
+  lastBarWidth = pct.toFixed(2) + '%';
+  barFill.style.width = lastBarWidth;
+  lastAriaPct = Math.round(pct);
+  barEl.setAttribute('aria-valuenow', String(lastAriaPct));
 }
 
 function updateStatus() {
@@ -849,12 +860,24 @@ function updateStatus() {
   }
   pos = Math.min(pos, all);
   if (pos > shownPos) shownPos = pos;
-  stPhrase.textContent = DATA.phrases.length ? (state.i + 1) + ' / ' + DATA.phrases.length : '—';
-  stTime.textContent = fmt(shownPos) + ' / ' + fmt(all);
+  const phraseLabel = DATA.phrases.length ? (state.i + 1) + ' / ' + DATA.phrases.length : '—';
+  if (phraseLabel !== lastPhraseLabel) {
+    lastPhraseLabel = phraseLabel;
+    stPhrase.textContent = phraseLabel;
+  }
+  const timeLabel = fmt(shownPos) + ' / ' + fmt(all);
+  if (timeLabel !== lastTimeLabel) {
+    lastTimeLabel = timeLabel;
+    stTime.textContent = timeLabel;
+  }
   // Полоса — только индикатор общего прогресса: доля пройденного времени урока
   const pct = all > 0 ? Math.min(100, Math.max(0, shownPos / all * 100)) : 0;
   barTarget = pct;
-  barEl.setAttribute('aria-valuenow', String(Math.round(pct)));
+  const pctInt = Math.round(pct);
+  if (pctInt !== lastAriaPct) {
+    lastAriaPct = pctInt;
+    barEl.setAttribute('aria-valuenow', String(pctInt));
+  }
   renderDots();
 }
 
@@ -868,7 +891,11 @@ function barTick() {
   } else {
     barShown += diff * 0.18;
   }
-  barFill.style.width = barShown.toFixed(2) + '%';
+  const width = barShown.toFixed(2) + '%';
+  if (width !== lastBarWidth) {
+    lastBarWidth = width;
+    barFill.style.width = width;
+  }
   requestAnimationFrame(barTick);
 }
 requestAnimationFrame(barTick);
@@ -880,15 +907,18 @@ function renderDots() {
   // В режиме ознакомления повторов нет — точки не нужны
   const n = (isClean() && !state.preview) ? state.repeats : 1;
   if (n < 2) {
-    if (dotsCount !== 0) { dotsCount = 0; stDots.innerHTML = ''; }
+    if (dotsCount !== 0) { dotsCount = 0; dotsDone = -2; stDots.innerHTML = ''; }
     return;
   }
   if (n !== dotsCount) {
     dotsCount = n;
+    dotsDone = -2;
     stDots.innerHTML = '';
     for (let k = 0; k < n; k++) stDots.appendChild(document.createElement('i'));
   }
   const done = state.playing ? state.rep : -1;
+  if (done === dotsDone) return;
+  dotsDone = done;
   Array.from(stDots.children).forEach((el, k) => el.classList.toggle('on', k <= done));
 }
 
@@ -978,6 +1008,8 @@ function setPlaying(on) {
     ? '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>'
     : '<polygon points="7 4 20 12 7 20 7 4"/>';
   document.getElementById('play').setAttribute('aria-label', on ? 'Pause' : 'Play');
+  // Пока идёт занятие — экран не гаснет; на паузе блокировку отпускаем
+  if (on) keepAwake(); else releaseAwake();
 }
 
 // Урок формата 2: звук «чистый», повторы и паузы добавляет плеер.
@@ -1597,75 +1629,6 @@ function lessonFromZip(files) {
   return { data, blob: new Blob([sound], { type: 'audio/mpeg' }) };
 }
 
-// --- Сборка .lesson (zip без сжатия: lesson.json + audio.mp3) ---
-// Нужна, чтобы записать пометку избранного прямо в файл урока на GitHub.
-const CRC_TABLE = (() => {
-  const t = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
-    t[n] = c >>> 0;
-  }
-  return t;
-})();
-
-function crc32(bytes) {
-  let c = 0xFFFFFFFF;
-  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
-  return (c ^ 0xFFFFFFFF) >>> 0;
-}
-
-async function buildLessonZip(data, audioBlob) {
-  const enc = new TextEncoder();
-  const meta = enc.encode(JSON.stringify(data));
-  const sound = new Uint8Array(await audioBlob.arrayBuffer());
-  const parts = [];
-  const central = [];
-  let offset = 0;
-  const put = (name, bytes) => {
-    const nameBytes = enc.encode(name);
-    const crc = crc32(bytes);
-    const local = new Uint8Array(30 + nameBytes.length);
-    const lv = new DataView(local.buffer);
-    lv.setUint32(0, 0x04034b50, true);
-    lv.setUint16(4, 20, true);
-    lv.setUint16(6, 0x0800, true);   // имена в UTF-8
-    lv.setUint16(8, 0, true);        // без сжатия
-    lv.setUint32(14, crc, true);
-    lv.setUint32(18, bytes.length, true);
-    lv.setUint32(22, bytes.length, true);
-    lv.setUint16(26, nameBytes.length, true);
-    local.set(nameBytes, 30);
-    parts.push(local, bytes);
-    const cd = new Uint8Array(46 + nameBytes.length);
-    const cv = new DataView(cd.buffer);
-    cv.setUint32(0, 0x02014b50, true);
-    cv.setUint16(4, 20, true);
-    cv.setUint16(6, 20, true);
-    cv.setUint16(8, 0x0800, true);
-    cv.setUint16(10, 0, true);
-    cv.setUint32(16, crc, true);
-    cv.setUint32(20, bytes.length, true);
-    cv.setUint32(24, bytes.length, true);
-    cv.setUint16(28, nameBytes.length, true);
-    cv.setUint32(42, offset, true);
-    cd.set(nameBytes, 46);
-    central.push(cd);
-    offset += local.length + bytes.length;
-  };
-  put('lesson.json', meta);
-  put(data.audio || 'audio.mp3', sound);
-  const cdSize = central.reduce((n, b) => n + b.length, 0);
-  const end = new Uint8Array(22);
-  const ev = new DataView(end.buffer);
-  ev.setUint32(0, 0x06054b50, true);
-  ev.setUint16(8, 2, true);
-  ev.setUint16(10, 2, true);
-  ev.setUint32(12, cdSize, true);
-  ev.setUint32(16, offset, true);
-  return new Blob([...parts, ...central, end], { type: 'application/zip' });
-}
-
 // --- Меню уроков ---
 let lessons = [];
 let favOnly = false;   // показывать только избранные
@@ -1765,17 +1728,23 @@ function showDonePopup(count) {
   pop.hidden = false;
   void pop.offsetWidth;   // перезапуск анимации при повторном показе
   pop.classList.add('show');
+  // Фокус на карточку: её можно закрыть Enter/Esc с клавиатуры
+  try { document.getElementById('done-card').focus({ preventScroll: true }); } catch (e) {}
 }
 
 function hideDonePopup() {
   const pop = document.getElementById('done-pop');
   if (!pop) return;
+  const hadFocus = pop.contains(document.activeElement);
   pop.classList.remove('show');
   if (doneHideTimer) clearTimeout(doneHideTimer);
   doneHideTimer = setTimeout(() => {
     doneHideTimer = null;
     if (!pop.classList.contains('show')) pop.hidden = true;
   }, 220);
+  if (hadFocus) {
+    try { playBtn.focus({ preventScroll: true }); } catch (e) {}
+  }
 }
 
 // Фраза прослушана до конца: отмечаем и, если это была последняя недостающая,
@@ -1814,9 +1783,24 @@ const ICON = {
   mark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg>',
 };
 
+// Фокус внутрь открытой шторки и возврат к кнопке при закрытии —
+// чтобы клавиатурой и скринридером было понятно, где находится пользователь.
+function focusSheetBody(root) {
+  const body = root.querySelector('.sheet-body');
+  if (!body) return;
+  try { body.focus({ preventScroll: true }); } catch (e) {}
+}
+
+function restoreFocus(el) {
+  try { if (el) el.focus({ preventScroll: true }); } catch (e) {}
+}
+
 function openSheet() {
   sheet.classList.add('open');
-  requestAnimationFrame(() => sheet.classList.add('shown'));
+  requestAnimationFrame(() => {
+    sheet.classList.add('shown');
+    focusSheetBody(sheet);
+  });
   refreshLessons();
 }
 
@@ -1832,8 +1816,10 @@ function pickLesson(key) {
 }
 
 function closeSheet() {
+  const hadFocus = sheet.contains(document.activeElement);
   sheet.classList.remove('shown');
   listSeq++;   // останавливаем очередь прокрутки названий
+  if (hadFocus) restoreFocus(titleBtn);
   setTimeout(() => {
     if (!sheet.classList.contains('shown')) {
       sheet.classList.remove('open');
@@ -1990,13 +1976,18 @@ function openSettings() {
   state.settings = true;
   document.getElementById('gear').setAttribute('aria-expanded', 'true');
   settingsSheet.classList.add('open');
-  requestAnimationFrame(() => settingsSheet.classList.add('shown'));
+  requestAnimationFrame(() => {
+    settingsSheet.classList.add('shown');
+    focusSheetBody(settingsSheet);
+  });
 }
 
 function closeSettings() {
+  const hadFocus = settingsSheet.contains(document.activeElement);
   state.settings = false;
   document.getElementById('gear').setAttribute('aria-expanded', 'false');
   settingsSheet.classList.remove('shown');
+  if (hadFocus) restoreFocus(document.getElementById('gear'));
   setTimeout(() => {
     if (!settingsSheet.classList.contains('shown')) settingsSheet.classList.remove('open');
   }, 260);
@@ -2172,11 +2163,19 @@ function openMarks(scope) {
   marksNote('');
   renderMarks();
   marksSheet.classList.add('open');
-  requestAnimationFrame(() => marksSheet.classList.add('shown'));
+  requestAnimationFrame(() => {
+    marksSheet.classList.add('shown');
+    focusSheetBody(marksSheet);
+  });
 }
 
 function closeMarks() {
+  const hadFocus = marksSheet.contains(document.activeElement);
   marksSheet.classList.remove('shown');
+  if (hadFocus) {
+    const back = document.getElementById('marks-lesson');
+    restoreFocus(back && !back.disabled ? back : document.getElementById('gear'));
+  }
   setTimeout(() => {
     if (!marksSheet.classList.contains('shown')) marksSheet.classList.remove('open');
   }, 260);
@@ -2270,9 +2269,10 @@ async function removeMark(key, i) {
   renderMarks();
   if (hasToken() && item.file) {
     try {
-      const data = Object.assign({}, item.data, { marks: item.data.marks.slice() });
-      const blob = await buildLessonZip(data, item.blob);
-      await ghPutFile(item.file, new Uint8Array(await blob.arrayBuffer()), 'Marks: ' + key);
+      const patch = { marks: item.data.marks.slice() };
+      if (Array.isArray(item.data.phrases)) patch.n = item.data.phrases.length;
+      const ok = await writeMarksSidecar(key, patch);
+      if (!ok) marksNote('Saved on this device, but not written to GitHub');
     } catch (e) {
       marksNote('Saved on this device, but not written to GitHub: ' + (e.message || e));
     }
@@ -2576,9 +2576,9 @@ function refreshLessons() {
       const kill = document.createElement('button');
       kill.className = 'lesson-kill';
       kill.innerHTML = ICON.skull;
-      kill.title = hasToken() ? 'Delete permanently' : 'Delete permanently (needs a token in settings)';
+      kill.title = hasToken() ? 'Delete permanently' : 'Delete from this device';
       kill.setAttribute('aria-label', kill.title);
-      kill.disabled = !hasToken();
+      kill.disabled = false;
       kill.addEventListener('click', () => killLesson(item.key));
 
       // Название и счётчик — в одной строке, чтобы счётчик прилегал к названию
@@ -2718,18 +2718,21 @@ async function killLesson(key) {
   const item = lessons.find(x => x.key === key);
   if (!item) return;
   const title = item.title || key;
-  if (!hasToken()) {
-    note('A GitHub token is needed to delete — add it in settings.');
-    return;
-  }
-  if (!confirm('Delete the lesson "' + title + '" permanently?\n\n'
-    + 'It will disappear from the player and the file will be deleted from GitHub. This cannot be undone.')) return;
+  const remote = hasToken();
+  const question = remote
+    ? 'Delete the lesson "' + title + '" permanently?\n\n'
+      + 'It will disappear from the player and the file will be deleted from GitHub. This cannot be undone.'
+    : 'Delete the lesson "' + title + '" from this device?\n\n'
+      + 'The file will stay on GitHub and will come back after syncing.';
+  if (!confirm(question)) return;
   note('Deleting "' + title + '"…');
-  try {
-    await ghDeleteLesson(item);
-  } catch (e) {
-    note('Could not delete from GitHub: ' + (e.message || e) + '. The lesson stays in the trash.');
-    return;
+  if (remote) {
+    try {
+      await ghDeleteLesson(item);
+    } catch (e) {
+      note('Could not delete from GitHub: ' + (e.message || e) + '. The lesson stays in the trash.');
+      return;
+    }
   }
   try { await dbDelete(key); } catch (e) {}
   try { localStorage.removeItem(POS_KEY + key); } catch (e) {}
@@ -2740,23 +2743,25 @@ async function killLesson(key) {
     if (next) await openLesson(next.key);
   }
   refreshLessons();
-  note('Lesson "' + title + '" deleted.');
+  note(remote ? 'Lesson "' + title + '" deleted.'
+    : 'Lesson "' + title + '" deleted from this device.');
 }
 
 async function killAllTrashed() {
   const trashed = lessons.filter(isTrashed);
   if (!trashed.length) return;
-  if (!hasToken()) {
-    note('A GitHub token is needed to delete — add it in settings.');
-    return;
-  }
-  if (!confirm('Delete all ' + trashed.length + ' lessons from the bin permanently?\n\n'
-    + 'They will be removed from GitHub. This cannot be undone.')) return;
+  const remote = hasToken();
+  const question = remote
+    ? 'Delete all ' + trashed.length + ' lessons from the bin permanently?\n\n'
+      + 'They will be removed from GitHub. This cannot be undone.'
+    : 'Delete all ' + trashed.length + ' lessons from the bin on this device?\n\n'
+      + 'The files will stay on GitHub and can be downloaded again after syncing.';
+  if (!confirm(question)) return;
   note('Deleting ' + trashed.length + ' lessons…');
   let done = 0, failed = 0;
   for (const item of trashed) {
     try {
-      await ghDeleteLesson(item);
+      if (remote) await ghDeleteLesson(item);
       try { await dbDelete(item.key); } catch (e) {}
       try { localStorage.removeItem(POS_KEY + item.key); } catch (e) {}
       done += 1;
@@ -2767,9 +2772,10 @@ async function killAllTrashed() {
   try { await loadLessons(); } catch (e) {}
   if (DATA.key && !lessons.some(x => x.key === DATA.key)) clearCurrent();
   refreshLessons();
+  const where = remote ? '' : ' from this device';
   note(failed
-    ? 'Deleted ' + done + ', could not delete ' + failed + '. The rest stays in the bin.'
-    : 'Deleted ' + done + ' lesson' + (done === 1 ? '' : 's') + '.');
+    ? 'Deleted ' + done + where + ', could not delete ' + failed + '. The rest stays in the bin.'
+    : 'Deleted ' + done + ' lesson' + (done === 1 ? '' : 's') + where + '.');
   // Корзина опустела — возвращаемся к урокам
   if (!lessons.some(isTrashed)) switchToLessons();
 }
@@ -2806,6 +2812,10 @@ async function importFiles(files) {
 // Программа выгружает уроки в ту же папку, где лежит player.html; плеер при
 // запуске читает lessons.json и скачивает новые или изменённые уроки.
 const MANIFEST = 'lessons.json';
+// Избранное и закладки — отдельный маленький файл. Раньше каждое изменение
+// пересобирало и заново заливало весь урок (до 8 МБ) — это тратило трафик
+// и засоряло историю репозитория.
+const MARKS = 'marks.json';
 let syncing = false;
 
 // Уроки лежат в папке docs/, а Pages отдаёт её как корень сайта.
@@ -2891,7 +2901,10 @@ async function syncFromManifest(manual) {
       while (next < todo.length) {
         const { item, key, have } = todo[next++];
         try {
-          const r = await fetchLesson(item.file);
+          // ?s=stamp обходит кэш GitHub Pages (10 минут): иначе после
+          // пересборки урока телефон мог сохранить старую копию под новым stamp.
+          const stampQuery = '?s=' + encodeURIComponent(item.stamp || String(Date.now()));
+          const r = await fetchLesson(item.file, stampQuery);
           const { data, blob } = lessonFromZip(await readZip(await r.arrayBuffer()));
           data.key = key;
           // Пометки, сделанные на этом устройстве, важнее старых из файла
@@ -2912,11 +2925,29 @@ async function syncFromManifest(manual) {
       }
     };
     await Promise.all(Array.from({ length: Math.min(LANES, todo.length) }, lane));
-    if (addedCount || updated) {
+    // Уроки, скачанные с компьютера (у них есть stamp), но исчезнувшие из
+    // списка на сервере, убираем в корзину. Добавленные вручную не трогаем.
+    let pruned = 0;
+    if (list.length) {
+      const wanted = new Set(list.map(x => x.key || x.file));
+      for (const rec of known.values()) {
+        if (!rec.stamp || !rec.file || rec.trashed || wanted.has(rec.key)) continue;
+        try { await dbPatch(rec.key, { trashed: true }); pruned += 1; } catch (e) {}
+      }
+    }
+    // Избранное и закладки — из общего marks.json
+    await syncMarksFromFile();
+    if (addedCount || updated || pruned) {
       await loadLessons();
-      if (!DATA.key) {
+      const curGone = DATA.key && !lessons.some(x => x.key === DATA.key && !isTrashed(x));
+      if (!DATA.key || curGone) {
+        if (curGone) clearCurrent();
         const first = lessons.find(x => !isTrashed(x));
         if (first) await openLesson(first.key);
+      } else {
+        // Текущий урок перезалили — подхватываем новую версию (если не играет)
+        const cur = lessons.find(x => x.key === DATA.key);
+        if (cur && cur.data !== DATA && !state.playing) await openLesson(DATA.key);
       }
       refreshLessons();
     }
@@ -3112,29 +3143,6 @@ async function ghGetFile(name, keepalive) {
   }
 }
 
-// Штамп для lessons.json: SHA нового блоба. Он меняется при любой записи,
-// поэтому другие устройства увидят обновление и перекачают урок.
-function stampOf(res) {
-  const sha = res && res.content && res.content.sha;
-  return sha ? String(sha).slice(0, 16) : String(Date.now());
-}
-
-// Обновляет запись урока в lessons.json (штамп, избранное). true — всё записано.
-async function updateManifestEntry(key, patch) {
-  try {
-    const manifest = await ghReadManifest();
-    if (!manifest || !Array.isArray(manifest.lessons)) return true;
-    const entry = manifest.lessons.find(x => (x.key || x.file) === key);
-    if (!entry) return true;
-    Object.assign(entry, patch);
-    await ghPutFile(MANIFEST, new TextEncoder().encode(JSON.stringify(manifest, null, 1)),
-      'Lessons: ' + key);
-    return true;
-  } catch (e) {
-    return false;
-  }
-}
-
 async function ghPutFile(name, bytes, message, keepalive) {
   const cur = await ghGetFile(name, keepalive);
   let bin = '';
@@ -3157,29 +3165,123 @@ async function ghDeleteFile(name, message) {
   return true;
 }
 
-// Пересобирает .lesson с новым lesson.json (пометка избранного) и кладёт в GitHub.
+// --- Общие пометки (marks.json) ---
+// Маленький файл {version, lessons: {ключ: {favorite, marks, n}}}. Пишем его
+// вместо перезаписи всего урока: быстрее, дешевле по трафику и не засоряет
+// историю репозитория. Старые поля favorite/marks в lesson.json остаются
+// запасным источником для совместимости.
+function marksFromBase64(content) {
+  const bin = atob(String(content || '').replace(/\s+/g, ''));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+// Читает marks.json из репозитория (null — файла нет или нет доступа)
+async function readMarksRemote() {
+  try {
+    const cur = await ghGetFile(MARKS);
+    if (!cur || !cur.content) return { version: 1, lessons: {} };
+    const data = marksFromBase64(cur.content);
+    if (!data || typeof data.lessons !== 'object' || !data.lessons) {
+      return { version: 1, lessons: {} };
+    }
+    return data;
+  } catch (e) {
+    return null;
+  }
+}
+
+// Сохраняет пометки одного урока в marks.json. Один повтор при конфликте
+// (файл успел измениться на другом устройстве).
+async function writeMarksSidecar(key, patch) {
+  if (!hasToken() || !gh.repo) return false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const data = await readMarksRemote();
+    if (!data) return false;
+    const entry = data.lessons[key] || {};
+    Object.assign(entry, patch);
+    data.lessons[key] = entry;
+    try {
+      await ghPutFile(MARKS, new TextEncoder().encode(JSON.stringify(data, null, 1)),
+        'Marks: ' + key);
+      return true;
+    } catch (e) {
+      if (attempt) return false;
+    }
+  }
+  return false;
+}
+
+// Читает marks.json с сайта (без токена): нужен для синхронизации пометок.
+async function readMarksFile() {
+  try {
+    const r = await fetchLesson(MARKS, '?t=' + Date.now());
+    const data = await r.json();
+    if (!data || typeof data.lessons !== 'object' || !data.lessons) {
+      return { version: 1, lessons: {} };
+    }
+    return data;
+  } catch (e) {
+    return null;
+  }
+}
+
+// Забирает пометки с сервера и применяет к локальным урокам.
+// Локально ещё не отправленные изменения не перетираем.
+async function syncMarksFromFile() {
+  const remote = await readMarksFile();
+  if (!remote) return 0;
+  const known = new Map((await dbAll()).map(x => [x.key, x]));
+  let changed = 0;
+  for (const key of Object.keys(remote.lessons || {})) {
+    if (pendingMarks.has(key)) continue;   // ждут отправки — не трогаем
+    const entry = remote.lessons[key] || {};
+    const item = known.get(key);
+    if (!item) continue;
+    const patch = {};
+    if (typeof entry.favorite === 'boolean' && !!item.favorite !== entry.favorite) {
+      patch.favorite = entry.favorite;
+    }
+    if (Array.isArray(entry.marks) && entry.marks.length) {
+      const count = item.data && Array.isArray(item.data.phrases) ? item.data.phrases.length : 0;
+      const fits = entry.n == null || Number(entry.n) === count;
+      const local = item.data && Array.isArray(item.data.marks) ? item.data.marks : [];
+      const same = fits && local.length === entry.marks.length
+        && entry.marks.every((v, i) => !!v === !!local[i]);
+      if (fits && !same) patch.marks = entry.marks.map(Boolean);
+    }
+    if (Object.keys(patch).length) {
+      await dbPatch(key, patch);
+      changed += 1;
+    }
+  }
+  if (changed) {
+    await loadLessons();
+    refreshLessons();
+    if (DATA.key) {
+      // DATA указывает на старый объект после перечитывания IndexedDB
+      const cur = lessons.find(x => x.key === DATA.key);
+      if (cur && cur.data) DATA = cur.data;
+      loadMarks();
+      render();
+    }
+  }
+  return changed;
+}
+
+// Пометка избранного — только в marks.json, без перезаписи урока.
 async function pushFavorite(key, value) {
   if (!hasToken()) {
     note('Saved on this device. To keep it on all devices, add a token in settings.');
     return;
   }
-  const item = lessons.find(x => x.key === key);
-  if (!item || !item.file) {
-    note('Saved on this device. It can be written to GitHub after syncing.');
-    return;
-  }
   try {
-    const data = Object.assign({}, item.data, { favorite: !!value });
-    const blob = await buildLessonZip(data, item.blob);
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    const res = await ghPutFile(item.file, bytes,
-      (value ? 'Favorite: ' : 'Not favorite: ') + key);
-    const stamp = stampOf(res);
-    try { await dbPatch(key, { stamp, favorite: !!value }); } catch (e) {}
-    const listed = await updateManifestEntry(key, { stamp, favorite: !!value });
-    note(!listed ? 'Favorite saved in the lesson, but the lesson list was not updated'
-      : value ? 'Lesson "' + key + '" added to favorites (saved to GitHub)'
-      : 'Lesson "' + key + '" removed from favorites (saved to GitHub)');
+    const ok = await writeMarksSidecar(key, { favorite: !!value });
+    note(ok
+      ? (value ? 'Lesson "' + key + '" added to favorites'
+        : 'Lesson "' + key + '" removed from favorites')
+      : 'Saved on this device, but not written to GitHub');
   } catch (e) {
     note('Saved on this device, but not written to GitHub: ' + (e.message || e));
   }
@@ -3227,7 +3329,13 @@ async function ghDeleteLesson(item) {
 // --- События ---
 // Фраза закончилась: пауза после каждого повтора, затем следующий повтор
 // или следующая фраза. Схема: (фраза → пауза) × повторы → следующая фраза.
+let lastPhraseEndAt = -1e9;
 function onPhraseEnd() {
+  // Конец фразы ловят сразу три механизма (timeupdate, rAF и таймер).
+  // Без этой защиты запоздавшее событие могло вызвать переход дважды.
+  const now = performance.now();
+  if (now - lastPhraseEndAt < 100) return;
+  lastPhraseEndAt = now;
   // Фраза прослушана до конца — отмечаем её для зачёта урока.
   // В режиме ознакомления прослушивания не засчитываются.
   if (!state.preview) markHeard(state.i);
@@ -3379,6 +3487,22 @@ playBtn.addEventListener('click', () => {
   if (state.playing) stop(); else playCurrent();
 });
 document.getElementById('done-card').addEventListener('click', hideDonePopup);
+document.getElementById('done-card').addEventListener('keydown', e => {
+  if (e.key === 'Enter' || e.key === ' ' || e.key === 'Escape') {
+    e.preventDefault();
+    hideDonePopup();
+  }
+});
+// Esc закрывает верхний открытый слой: попап, настройки, закладки, уроки
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  const pop = document.getElementById('done-pop');
+  if (pop && !pop.hidden) { hideDonePopup(); return; }
+  const ms = document.getElementById('marks-sheet');
+  if (ms && ms.classList.contains('shown')) { closeMarks(); return; }
+  if (settingsSheet.classList.contains('shown')) { closeSettings(); return; }
+  if (sheet.classList.contains('shown')) { closeSheet(); }
+});
 document.getElementById('prev').addEventListener('click', () => go(-1));
 document.getElementById('next').addEventListener('click', () => go(1));
 document.getElementById('slower').addEventListener('click', () => {
@@ -3617,6 +3741,15 @@ async function keepAwake() {
     }
   } catch (e) {}
 }
+
+// Пауза/конец урока — отпускаем блокировку, чтобы не жечь батарею
+function releaseAwake() {
+  try {
+    if (wakeLock) { wakeLock.release(); wakeLock = null; }
+  } catch (e) {
+    wakeLock = null;
+  }
+}
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && state.playing) keepAwake();
 });
@@ -3630,6 +3763,17 @@ if ('mediaSession' in navigator) {
   try {
     navigator.mediaSession.setActionHandler('seekbackward', () => go(-1));
     navigator.mediaSession.setActionHandler('seekforward', () => go(1));
+    // Перемотка «по времени» с экрана блокировки — к ближайшей фразе
+    navigator.mediaSession.setActionHandler('seekto', d => {
+      if (d.seekTime == null || !DATA.phrases.length) return;
+      let best = 0;
+      let dist = Infinity;
+      DATA.phrases.forEach((p, k) => {
+        const dt = Math.abs((p.t0 || 0) - d.seekTime);
+        if (dt < dist) { dist = dt; best = k; }
+      });
+      go(best - state.i);
+    });
   } catch (e) {}
 }
 

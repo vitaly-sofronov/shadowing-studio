@@ -201,15 +201,25 @@ def rotate_error_log():
 
 
 def cleanup_previews(max_age_days=30):
-    """Удаляет старые превью голосов, чтобы папка не росла бесконечно."""
+    """Удаляет старые превью голосов и временные папки предпросмотра урока."""
     try:
-        if not PREVIEW_DIR.is_dir():
-            return
-        cutoff = time.time() - max_age_days * 86400
-        for p in PREVIEW_DIR.glob("*.mp3"):
+        if PREVIEW_DIR.is_dir():
+            cutoff = time.time() - max_age_days * 86400
+            for p in PREVIEW_DIR.glob("*.mp3"):
+                try:
+                    if p.stat().st_mtime < cutoff:
+                        p.unlink()
+                except OSError:
+                    pass
+    except Exception:
+        pass
+    # Папки ss_preview_* от прошлых запусков (в каждой — копия урока)
+    try:
+        cutoff = time.time() - 2 * 86400
+        for d in Path(tempfile.gettempdir()).glob("ss_preview_*"):
             try:
-                if p.stat().st_mtime < cutoff:
-                    p.unlink()
+                if d.is_dir() and d.stat().st_mtime < cutoff:
+                    shutil.rmtree(d, ignore_errors=True)
             except OSError:
                 pass
     except Exception:
@@ -961,7 +971,7 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#171512">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -1432,8 +1442,8 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   </button>
 </div>
 
-<div class="sheet" id="settings-sheet">
-  <div class="sheet-body">
+<div class="sheet" id="settings-sheet" role="dialog" aria-modal="true" aria-label="Settings">
+  <div class="sheet-body" tabindex="-1">
     <div class="grab" id="settings-grab"></div>
     <div class="sheet-head">
       <span class="sheet-title">Settings</span>
@@ -1516,16 +1526,17 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
 
 <audio id="audio" preload="auto"></audio>
 
-<!-- Попап «урок выполнен»: всплывает по центру, закрывается тапом или сам -->
+<!-- Попап «урок выполнен»: по центру, закрывается тапом, Enter или Esc -->
 <div class="done-pop" id="done-pop" hidden>
-  <div class="done-card" id="done-card" role="status">
+  <div class="done-card" id="done-card" role="button" tabindex="0"
+       aria-label="Lesson completed. Press Enter or Escape to close">
     <div class="done-title">Lesson completed</div>
     <div class="done-sub" id="done-count"></div>
   </div>
 </div>
 
-<div class="sheet" id="sheet">
-  <div class="sheet-body">
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="Lessons">
+  <div class="sheet-body" tabindex="-1">
     <div class="grab" id="sheet-grab"></div>
     <div class="sheet-head">
       <button class="head-btn" id="fav-filter" aria-pressed="false" title="Favorites only" aria-label="Favorites only">
@@ -1557,8 +1568,8 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   </div>
 </div>
 
-<div class="sheet" id="marks-sheet">
-  <div class="sheet-body">
+<div class="sheet" id="marks-sheet" role="dialog" aria-modal="true" aria-label="Bookmarks">
+  <div class="sheet-body" tabindex="-1">
     <div class="grab" id="marks-grab"></div>
     <div class="sheet-head">
       <span class="sheet-title" id="marks-title">Marks</span>
@@ -1679,18 +1690,17 @@ async function flushMarks() {
       const first = pendingMarks.entries().next().value;
       const key = first[0], value = first[1];
       pendingMarks.delete(key);
-      const item = lessons.find(x => x.key === key);
-      if (!item || !item.file) continue;
       try {
-        const data = Object.assign({}, item.data, { marks: value });
-        const blob = await buildLessonZip(data, item.blob);
-        const bytes = new Uint8Array(await blob.arrayBuffer());
-        const res = await ghPutFile(item.file, bytes, 'Marks: ' + key);
-        const stamp = stampOf(res);
-        try { await dbPatch(key, { stamp }); } catch (e) {}
-        const listed = await updateManifestEntry(key, { stamp });
-        note(listed ? 'Bookmarks saved to GitHub'
-          : 'Bookmarks saved in the lesson, but the lesson list was not updated');
+        // Пишем только маленький marks.json, а не весь урок с аудио.
+        // n — число фраз: закладки от старой версии урока не применятся к новой.
+        const patch = { marks: value };
+        const item = lessons.find(x => x.key === key);
+        if (item && item.data && Array.isArray(item.data.phrases)) {
+          patch.n = item.data.phrases.length;
+        }
+        const ok = await writeMarksSidecar(key, patch);
+        note(ok ? 'Bookmarks saved to GitHub'
+          : 'Saved on this device, but not written to GitHub');
       } catch (e) {
         note('Saved on this device, but not written to GitHub: ' + (e.message || e));
       }
@@ -1778,13 +1788,24 @@ function elapsedBefore(i) {
 // на стыке фраз и пауз расчёт может на миг дать меньше, и полоса дёргалась бы.
 let shownPos = 0;
 
+// Статус обновляется до 16 раз в секунду. DOM и aria трогаем только когда
+// значение реально изменилось: иначе скринридер «заикается», а браузер
+// впустую перерисовывает текст.
+let lastPhraseLabel = '';
+let lastTimeLabel = '';
+let lastAriaPct = -1;
+let lastBarWidth = '';
+let dotsDone = -2;
+
 function resetProgress() {
   shownPos = elapsedBefore(state.i);
   const all = lessonPlan().total;
   const pct = all > 0 ? Math.min(100, Math.max(0, shownPos / all * 100)) : 0;
   barTarget = barShown = pct;
-  barFill.style.width = pct.toFixed(2) + '%';
-  barEl.setAttribute('aria-valuenow', String(Math.round(pct)));
+  lastBarWidth = pct.toFixed(2) + '%';
+  barFill.style.width = lastBarWidth;
+  lastAriaPct = Math.round(pct);
+  barEl.setAttribute('aria-valuenow', String(lastAriaPct));
 }
 
 function updateStatus() {
@@ -1808,12 +1829,24 @@ function updateStatus() {
   }
   pos = Math.min(pos, all);
   if (pos > shownPos) shownPos = pos;
-  stPhrase.textContent = DATA.phrases.length ? (state.i + 1) + ' / ' + DATA.phrases.length : '—';
-  stTime.textContent = fmt(shownPos) + ' / ' + fmt(all);
+  const phraseLabel = DATA.phrases.length ? (state.i + 1) + ' / ' + DATA.phrases.length : '—';
+  if (phraseLabel !== lastPhraseLabel) {
+    lastPhraseLabel = phraseLabel;
+    stPhrase.textContent = phraseLabel;
+  }
+  const timeLabel = fmt(shownPos) + ' / ' + fmt(all);
+  if (timeLabel !== lastTimeLabel) {
+    lastTimeLabel = timeLabel;
+    stTime.textContent = timeLabel;
+  }
   // Полоса — только индикатор общего прогресса: доля пройденного времени урока
   const pct = all > 0 ? Math.min(100, Math.max(0, shownPos / all * 100)) : 0;
   barTarget = pct;
-  barEl.setAttribute('aria-valuenow', String(Math.round(pct)));
+  const pctInt = Math.round(pct);
+  if (pctInt !== lastAriaPct) {
+    lastAriaPct = pctInt;
+    barEl.setAttribute('aria-valuenow', String(pctInt));
+  }
   renderDots();
 }
 
@@ -1827,7 +1860,11 @@ function barTick() {
   } else {
     barShown += diff * 0.18;
   }
-  barFill.style.width = barShown.toFixed(2) + '%';
+  const width = barShown.toFixed(2) + '%';
+  if (width !== lastBarWidth) {
+    lastBarWidth = width;
+    barFill.style.width = width;
+  }
   requestAnimationFrame(barTick);
 }
 requestAnimationFrame(barTick);
@@ -1839,15 +1876,18 @@ function renderDots() {
   // В режиме ознакомления повторов нет — точки не нужны
   const n = (isClean() && !state.preview) ? state.repeats : 1;
   if (n < 2) {
-    if (dotsCount !== 0) { dotsCount = 0; stDots.innerHTML = ''; }
+    if (dotsCount !== 0) { dotsCount = 0; dotsDone = -2; stDots.innerHTML = ''; }
     return;
   }
   if (n !== dotsCount) {
     dotsCount = n;
+    dotsDone = -2;
     stDots.innerHTML = '';
     for (let k = 0; k < n; k++) stDots.appendChild(document.createElement('i'));
   }
   const done = state.playing ? state.rep : -1;
+  if (done === dotsDone) return;
+  dotsDone = done;
   Array.from(stDots.children).forEach((el, k) => el.classList.toggle('on', k <= done));
 }
 
@@ -1937,6 +1977,8 @@ function setPlaying(on) {
     ? '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>'
     : '<polygon points="7 4 20 12 7 20 7 4"/>';
   document.getElementById('play').setAttribute('aria-label', on ? 'Pause' : 'Play');
+  // Пока идёт занятие — экран не гаснет; на паузе блокировку отпускаем
+  if (on) keepAwake(); else releaseAwake();
 }
 
 // Урок формата 2: звук «чистый», повторы и паузы добавляет плеер.
@@ -2556,75 +2598,6 @@ function lessonFromZip(files) {
   return { data, blob: new Blob([sound], { type: 'audio/mpeg' }) };
 }
 
-// --- Сборка .lesson (zip без сжатия: lesson.json + audio.mp3) ---
-// Нужна, чтобы записать пометку избранного прямо в файл урока на GitHub.
-const CRC_TABLE = (() => {
-  const t = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
-    t[n] = c >>> 0;
-  }
-  return t;
-})();
-
-function crc32(bytes) {
-  let c = 0xFFFFFFFF;
-  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
-  return (c ^ 0xFFFFFFFF) >>> 0;
-}
-
-async function buildLessonZip(data, audioBlob) {
-  const enc = new TextEncoder();
-  const meta = enc.encode(JSON.stringify(data));
-  const sound = new Uint8Array(await audioBlob.arrayBuffer());
-  const parts = [];
-  const central = [];
-  let offset = 0;
-  const put = (name, bytes) => {
-    const nameBytes = enc.encode(name);
-    const crc = crc32(bytes);
-    const local = new Uint8Array(30 + nameBytes.length);
-    const lv = new DataView(local.buffer);
-    lv.setUint32(0, 0x04034b50, true);
-    lv.setUint16(4, 20, true);
-    lv.setUint16(6, 0x0800, true);   // имена в UTF-8
-    lv.setUint16(8, 0, true);        // без сжатия
-    lv.setUint32(14, crc, true);
-    lv.setUint32(18, bytes.length, true);
-    lv.setUint32(22, bytes.length, true);
-    lv.setUint16(26, nameBytes.length, true);
-    local.set(nameBytes, 30);
-    parts.push(local, bytes);
-    const cd = new Uint8Array(46 + nameBytes.length);
-    const cv = new DataView(cd.buffer);
-    cv.setUint32(0, 0x02014b50, true);
-    cv.setUint16(4, 20, true);
-    cv.setUint16(6, 20, true);
-    cv.setUint16(8, 0x0800, true);
-    cv.setUint16(10, 0, true);
-    cv.setUint32(16, crc, true);
-    cv.setUint32(20, bytes.length, true);
-    cv.setUint32(24, bytes.length, true);
-    cv.setUint16(28, nameBytes.length, true);
-    cv.setUint32(42, offset, true);
-    cd.set(nameBytes, 46);
-    central.push(cd);
-    offset += local.length + bytes.length;
-  };
-  put('lesson.json', meta);
-  put(data.audio || 'audio.mp3', sound);
-  const cdSize = central.reduce((n, b) => n + b.length, 0);
-  const end = new Uint8Array(22);
-  const ev = new DataView(end.buffer);
-  ev.setUint32(0, 0x06054b50, true);
-  ev.setUint16(8, 2, true);
-  ev.setUint16(10, 2, true);
-  ev.setUint32(12, cdSize, true);
-  ev.setUint32(16, offset, true);
-  return new Blob([...parts, ...central, end], { type: 'application/zip' });
-}
-
 // --- Меню уроков ---
 let lessons = [];
 let favOnly = false;   // показывать только избранные
@@ -2724,17 +2697,23 @@ function showDonePopup(count) {
   pop.hidden = false;
   void pop.offsetWidth;   // перезапуск анимации при повторном показе
   pop.classList.add('show');
+  // Фокус на карточку: её можно закрыть Enter/Esc с клавиатуры
+  try { document.getElementById('done-card').focus({ preventScroll: true }); } catch (e) {}
 }
 
 function hideDonePopup() {
   const pop = document.getElementById('done-pop');
   if (!pop) return;
+  const hadFocus = pop.contains(document.activeElement);
   pop.classList.remove('show');
   if (doneHideTimer) clearTimeout(doneHideTimer);
   doneHideTimer = setTimeout(() => {
     doneHideTimer = null;
     if (!pop.classList.contains('show')) pop.hidden = true;
   }, 220);
+  if (hadFocus) {
+    try { playBtn.focus({ preventScroll: true }); } catch (e) {}
+  }
 }
 
 // Фраза прослушана до конца: отмечаем и, если это была последняя недостающая,
@@ -2773,9 +2752,24 @@ const ICON = {
   mark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg>',
 };
 
+// Фокус внутрь открытой шторки и возврат к кнопке при закрытии —
+// чтобы клавиатурой и скринридером было понятно, где находится пользователь.
+function focusSheetBody(root) {
+  const body = root.querySelector('.sheet-body');
+  if (!body) return;
+  try { body.focus({ preventScroll: true }); } catch (e) {}
+}
+
+function restoreFocus(el) {
+  try { if (el) el.focus({ preventScroll: true }); } catch (e) {}
+}
+
 function openSheet() {
   sheet.classList.add('open');
-  requestAnimationFrame(() => sheet.classList.add('shown'));
+  requestAnimationFrame(() => {
+    sheet.classList.add('shown');
+    focusSheetBody(sheet);
+  });
   refreshLessons();
 }
 
@@ -2791,8 +2785,10 @@ function pickLesson(key) {
 }
 
 function closeSheet() {
+  const hadFocus = sheet.contains(document.activeElement);
   sheet.classList.remove('shown');
   listSeq++;   // останавливаем очередь прокрутки названий
+  if (hadFocus) restoreFocus(titleBtn);
   setTimeout(() => {
     if (!sheet.classList.contains('shown')) {
       sheet.classList.remove('open');
@@ -2949,13 +2945,18 @@ function openSettings() {
   state.settings = true;
   document.getElementById('gear').setAttribute('aria-expanded', 'true');
   settingsSheet.classList.add('open');
-  requestAnimationFrame(() => settingsSheet.classList.add('shown'));
+  requestAnimationFrame(() => {
+    settingsSheet.classList.add('shown');
+    focusSheetBody(settingsSheet);
+  });
 }
 
 function closeSettings() {
+  const hadFocus = settingsSheet.contains(document.activeElement);
   state.settings = false;
   document.getElementById('gear').setAttribute('aria-expanded', 'false');
   settingsSheet.classList.remove('shown');
+  if (hadFocus) restoreFocus(document.getElementById('gear'));
   setTimeout(() => {
     if (!settingsSheet.classList.contains('shown')) settingsSheet.classList.remove('open');
   }, 260);
@@ -3131,11 +3132,19 @@ function openMarks(scope) {
   marksNote('');
   renderMarks();
   marksSheet.classList.add('open');
-  requestAnimationFrame(() => marksSheet.classList.add('shown'));
+  requestAnimationFrame(() => {
+    marksSheet.classList.add('shown');
+    focusSheetBody(marksSheet);
+  });
 }
 
 function closeMarks() {
+  const hadFocus = marksSheet.contains(document.activeElement);
   marksSheet.classList.remove('shown');
+  if (hadFocus) {
+    const back = document.getElementById('marks-lesson');
+    restoreFocus(back && !back.disabled ? back : document.getElementById('gear'));
+  }
   setTimeout(() => {
     if (!marksSheet.classList.contains('shown')) marksSheet.classList.remove('open');
   }, 260);
@@ -3229,9 +3238,10 @@ async function removeMark(key, i) {
   renderMarks();
   if (hasToken() && item.file) {
     try {
-      const data = Object.assign({}, item.data, { marks: item.data.marks.slice() });
-      const blob = await buildLessonZip(data, item.blob);
-      await ghPutFile(item.file, new Uint8Array(await blob.arrayBuffer()), 'Marks: ' + key);
+      const patch = { marks: item.data.marks.slice() };
+      if (Array.isArray(item.data.phrases)) patch.n = item.data.phrases.length;
+      const ok = await writeMarksSidecar(key, patch);
+      if (!ok) marksNote('Saved on this device, but not written to GitHub');
     } catch (e) {
       marksNote('Saved on this device, but not written to GitHub: ' + (e.message || e));
     }
@@ -3535,9 +3545,9 @@ function refreshLessons() {
       const kill = document.createElement('button');
       kill.className = 'lesson-kill';
       kill.innerHTML = ICON.skull;
-      kill.title = hasToken() ? 'Delete permanently' : 'Delete permanently (needs a token in settings)';
+      kill.title = hasToken() ? 'Delete permanently' : 'Delete from this device';
       kill.setAttribute('aria-label', kill.title);
-      kill.disabled = !hasToken();
+      kill.disabled = false;
       kill.addEventListener('click', () => killLesson(item.key));
 
       // Название и счётчик — в одной строке, чтобы счётчик прилегал к названию
@@ -3677,18 +3687,21 @@ async function killLesson(key) {
   const item = lessons.find(x => x.key === key);
   if (!item) return;
   const title = item.title || key;
-  if (!hasToken()) {
-    note('A GitHub token is needed to delete — add it in settings.');
-    return;
-  }
-  if (!confirm('Delete the lesson "' + title + '" permanently?\\n\\n'
-    + 'It will disappear from the player and the file will be deleted from GitHub. This cannot be undone.')) return;
+  const remote = hasToken();
+  const question = remote
+    ? 'Delete the lesson "' + title + '" permanently?\\n\\n'
+      + 'It will disappear from the player and the file will be deleted from GitHub. This cannot be undone.'
+    : 'Delete the lesson "' + title + '" from this device?\\n\\n'
+      + 'The file will stay on GitHub and will come back after syncing.';
+  if (!confirm(question)) return;
   note('Deleting "' + title + '"…');
-  try {
-    await ghDeleteLesson(item);
-  } catch (e) {
-    note('Could not delete from GitHub: ' + (e.message || e) + '. The lesson stays in the trash.');
-    return;
+  if (remote) {
+    try {
+      await ghDeleteLesson(item);
+    } catch (e) {
+      note('Could not delete from GitHub: ' + (e.message || e) + '. The lesson stays in the trash.');
+      return;
+    }
   }
   try { await dbDelete(key); } catch (e) {}
   try { localStorage.removeItem(POS_KEY + key); } catch (e) {}
@@ -3699,23 +3712,25 @@ async function killLesson(key) {
     if (next) await openLesson(next.key);
   }
   refreshLessons();
-  note('Lesson "' + title + '" deleted.');
+  note(remote ? 'Lesson "' + title + '" deleted.'
+    : 'Lesson "' + title + '" deleted from this device.');
 }
 
 async function killAllTrashed() {
   const trashed = lessons.filter(isTrashed);
   if (!trashed.length) return;
-  if (!hasToken()) {
-    note('A GitHub token is needed to delete — add it in settings.');
-    return;
-  }
-  if (!confirm('Delete all ' + trashed.length + ' lessons from the bin permanently?\\n\\n'
-    + 'They will be removed from GitHub. This cannot be undone.')) return;
+  const remote = hasToken();
+  const question = remote
+    ? 'Delete all ' + trashed.length + ' lessons from the bin permanently?\\n\\n'
+      + 'They will be removed from GitHub. This cannot be undone.'
+    : 'Delete all ' + trashed.length + ' lessons from the bin on this device?\\n\\n'
+      + 'The files will stay on GitHub and can be downloaded again after syncing.';
+  if (!confirm(question)) return;
   note('Deleting ' + trashed.length + ' lessons…');
   let done = 0, failed = 0;
   for (const item of trashed) {
     try {
-      await ghDeleteLesson(item);
+      if (remote) await ghDeleteLesson(item);
       try { await dbDelete(item.key); } catch (e) {}
       try { localStorage.removeItem(POS_KEY + item.key); } catch (e) {}
       done += 1;
@@ -3726,9 +3741,10 @@ async function killAllTrashed() {
   try { await loadLessons(); } catch (e) {}
   if (DATA.key && !lessons.some(x => x.key === DATA.key)) clearCurrent();
   refreshLessons();
+  const where = remote ? '' : ' from this device';
   note(failed
-    ? 'Deleted ' + done + ', could not delete ' + failed + '. The rest stays in the bin.'
-    : 'Deleted ' + done + ' lesson' + (done === 1 ? '' : 's') + '.');
+    ? 'Deleted ' + done + where + ', could not delete ' + failed + '. The rest stays in the bin.'
+    : 'Deleted ' + done + ' lesson' + (done === 1 ? '' : 's') + where + '.');
   // Корзина опустела — возвращаемся к урокам
   if (!lessons.some(isTrashed)) switchToLessons();
 }
@@ -3765,6 +3781,10 @@ async function importFiles(files) {
 // Программа выгружает уроки в ту же папку, где лежит player.html; плеер при
 // запуске читает lessons.json и скачивает новые или изменённые уроки.
 const MANIFEST = 'lessons.json';
+// Избранное и закладки — отдельный маленький файл. Раньше каждое изменение
+// пересобирало и заново заливало весь урок (до 8 МБ) — это тратило трафик
+// и засоряло историю репозитория.
+const MARKS = 'marks.json';
 let syncing = false;
 
 // Уроки лежат в папке docs/, а Pages отдаёт её как корень сайта.
@@ -3850,7 +3870,10 @@ async function syncFromManifest(manual) {
       while (next < todo.length) {
         const { item, key, have } = todo[next++];
         try {
-          const r = await fetchLesson(item.file);
+          // ?s=stamp обходит кэш GitHub Pages (10 минут): иначе после
+          // пересборки урока телефон мог сохранить старую копию под новым stamp.
+          const stampQuery = '?s=' + encodeURIComponent(item.stamp || String(Date.now()));
+          const r = await fetchLesson(item.file, stampQuery);
           const { data, blob } = lessonFromZip(await readZip(await r.arrayBuffer()));
           data.key = key;
           // Пометки, сделанные на этом устройстве, важнее старых из файла
@@ -3871,11 +3894,29 @@ async function syncFromManifest(manual) {
       }
     };
     await Promise.all(Array.from({ length: Math.min(LANES, todo.length) }, lane));
-    if (addedCount || updated) {
+    // Уроки, скачанные с компьютера (у них есть stamp), но исчезнувшие из
+    // списка на сервере, убираем в корзину. Добавленные вручную не трогаем.
+    let pruned = 0;
+    if (list.length) {
+      const wanted = new Set(list.map(x => x.key || x.file));
+      for (const rec of known.values()) {
+        if (!rec.stamp || !rec.file || rec.trashed || wanted.has(rec.key)) continue;
+        try { await dbPatch(rec.key, { trashed: true }); pruned += 1; } catch (e) {}
+      }
+    }
+    // Избранное и закладки — из общего marks.json
+    await syncMarksFromFile();
+    if (addedCount || updated || pruned) {
       await loadLessons();
-      if (!DATA.key) {
+      const curGone = DATA.key && !lessons.some(x => x.key === DATA.key && !isTrashed(x));
+      if (!DATA.key || curGone) {
+        if (curGone) clearCurrent();
         const first = lessons.find(x => !isTrashed(x));
         if (first) await openLesson(first.key);
+      } else {
+        // Текущий урок перезалили — подхватываем новую версию (если не играет)
+        const cur = lessons.find(x => x.key === DATA.key);
+        if (cur && cur.data !== DATA && !state.playing) await openLesson(DATA.key);
       }
       refreshLessons();
     }
@@ -4071,29 +4112,6 @@ async function ghGetFile(name, keepalive) {
   }
 }
 
-// Штамп для lessons.json: SHA нового блоба. Он меняется при любой записи,
-// поэтому другие устройства увидят обновление и перекачают урок.
-function stampOf(res) {
-  const sha = res && res.content && res.content.sha;
-  return sha ? String(sha).slice(0, 16) : String(Date.now());
-}
-
-// Обновляет запись урока в lessons.json (штамп, избранное). true — всё записано.
-async function updateManifestEntry(key, patch) {
-  try {
-    const manifest = await ghReadManifest();
-    if (!manifest || !Array.isArray(manifest.lessons)) return true;
-    const entry = manifest.lessons.find(x => (x.key || x.file) === key);
-    if (!entry) return true;
-    Object.assign(entry, patch);
-    await ghPutFile(MANIFEST, new TextEncoder().encode(JSON.stringify(manifest, null, 1)),
-      'Lessons: ' + key);
-    return true;
-  } catch (e) {
-    return false;
-  }
-}
-
 async function ghPutFile(name, bytes, message, keepalive) {
   const cur = await ghGetFile(name, keepalive);
   let bin = '';
@@ -4116,29 +4134,123 @@ async function ghDeleteFile(name, message) {
   return true;
 }
 
-// Пересобирает .lesson с новым lesson.json (пометка избранного) и кладёт в GitHub.
+// --- Общие пометки (marks.json) ---
+// Маленький файл {version, lessons: {ключ: {favorite, marks, n}}}. Пишем его
+// вместо перезаписи всего урока: быстрее, дешевле по трафику и не засоряет
+// историю репозитория. Старые поля favorite/marks в lesson.json остаются
+// запасным источником для совместимости.
+function marksFromBase64(content) {
+  const bin = atob(String(content || '').replace(/\\s+/g, ''));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+// Читает marks.json из репозитория (null — файла нет или нет доступа)
+async function readMarksRemote() {
+  try {
+    const cur = await ghGetFile(MARKS);
+    if (!cur || !cur.content) return { version: 1, lessons: {} };
+    const data = marksFromBase64(cur.content);
+    if (!data || typeof data.lessons !== 'object' || !data.lessons) {
+      return { version: 1, lessons: {} };
+    }
+    return data;
+  } catch (e) {
+    return null;
+  }
+}
+
+// Сохраняет пометки одного урока в marks.json. Один повтор при конфликте
+// (файл успел измениться на другом устройстве).
+async function writeMarksSidecar(key, patch) {
+  if (!hasToken() || !gh.repo) return false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const data = await readMarksRemote();
+    if (!data) return false;
+    const entry = data.lessons[key] || {};
+    Object.assign(entry, patch);
+    data.lessons[key] = entry;
+    try {
+      await ghPutFile(MARKS, new TextEncoder().encode(JSON.stringify(data, null, 1)),
+        'Marks: ' + key);
+      return true;
+    } catch (e) {
+      if (attempt) return false;
+    }
+  }
+  return false;
+}
+
+// Читает marks.json с сайта (без токена): нужен для синхронизации пометок.
+async function readMarksFile() {
+  try {
+    const r = await fetchLesson(MARKS, '?t=' + Date.now());
+    const data = await r.json();
+    if (!data || typeof data.lessons !== 'object' || !data.lessons) {
+      return { version: 1, lessons: {} };
+    }
+    return data;
+  } catch (e) {
+    return null;
+  }
+}
+
+// Забирает пометки с сервера и применяет к локальным урокам.
+// Локально ещё не отправленные изменения не перетираем.
+async function syncMarksFromFile() {
+  const remote = await readMarksFile();
+  if (!remote) return 0;
+  const known = new Map((await dbAll()).map(x => [x.key, x]));
+  let changed = 0;
+  for (const key of Object.keys(remote.lessons || {})) {
+    if (pendingMarks.has(key)) continue;   // ждут отправки — не трогаем
+    const entry = remote.lessons[key] || {};
+    const item = known.get(key);
+    if (!item) continue;
+    const patch = {};
+    if (typeof entry.favorite === 'boolean' && !!item.favorite !== entry.favorite) {
+      patch.favorite = entry.favorite;
+    }
+    if (Array.isArray(entry.marks) && entry.marks.length) {
+      const count = item.data && Array.isArray(item.data.phrases) ? item.data.phrases.length : 0;
+      const fits = entry.n == null || Number(entry.n) === count;
+      const local = item.data && Array.isArray(item.data.marks) ? item.data.marks : [];
+      const same = fits && local.length === entry.marks.length
+        && entry.marks.every((v, i) => !!v === !!local[i]);
+      if (fits && !same) patch.marks = entry.marks.map(Boolean);
+    }
+    if (Object.keys(patch).length) {
+      await dbPatch(key, patch);
+      changed += 1;
+    }
+  }
+  if (changed) {
+    await loadLessons();
+    refreshLessons();
+    if (DATA.key) {
+      // DATA указывает на старый объект после перечитывания IndexedDB
+      const cur = lessons.find(x => x.key === DATA.key);
+      if (cur && cur.data) DATA = cur.data;
+      loadMarks();
+      render();
+    }
+  }
+  return changed;
+}
+
+// Пометка избранного — только в marks.json, без перезаписи урока.
 async function pushFavorite(key, value) {
   if (!hasToken()) {
     note('Saved on this device. To keep it on all devices, add a token in settings.');
     return;
   }
-  const item = lessons.find(x => x.key === key);
-  if (!item || !item.file) {
-    note('Saved on this device. It can be written to GitHub after syncing.');
-    return;
-  }
   try {
-    const data = Object.assign({}, item.data, { favorite: !!value });
-    const blob = await buildLessonZip(data, item.blob);
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    const res = await ghPutFile(item.file, bytes,
-      (value ? 'Favorite: ' : 'Not favorite: ') + key);
-    const stamp = stampOf(res);
-    try { await dbPatch(key, { stamp, favorite: !!value }); } catch (e) {}
-    const listed = await updateManifestEntry(key, { stamp, favorite: !!value });
-    note(!listed ? 'Favorite saved in the lesson, but the lesson list was not updated'
-      : value ? 'Lesson "' + key + '" added to favorites (saved to GitHub)'
-      : 'Lesson "' + key + '" removed from favorites (saved to GitHub)');
+    const ok = await writeMarksSidecar(key, { favorite: !!value });
+    note(ok
+      ? (value ? 'Lesson "' + key + '" added to favorites'
+        : 'Lesson "' + key + '" removed from favorites')
+      : 'Saved on this device, but not written to GitHub');
   } catch (e) {
     note('Saved on this device, but not written to GitHub: ' + (e.message || e));
   }
@@ -4186,7 +4298,13 @@ async function ghDeleteLesson(item) {
 // --- События ---
 // Фраза закончилась: пауза после каждого повтора, затем следующий повтор
 // или следующая фраза. Схема: (фраза → пауза) × повторы → следующая фраза.
+let lastPhraseEndAt = -1e9;
 function onPhraseEnd() {
+  // Конец фразы ловят сразу три механизма (timeupdate, rAF и таймер).
+  // Без этой защиты запоздавшее событие могло вызвать переход дважды.
+  const now = performance.now();
+  if (now - lastPhraseEndAt < 100) return;
+  lastPhraseEndAt = now;
   // Фраза прослушана до конца — отмечаем её для зачёта урока.
   // В режиме ознакомления прослушивания не засчитываются.
   if (!state.preview) markHeard(state.i);
@@ -4338,6 +4456,22 @@ playBtn.addEventListener('click', () => {
   if (state.playing) stop(); else playCurrent();
 });
 document.getElementById('done-card').addEventListener('click', hideDonePopup);
+document.getElementById('done-card').addEventListener('keydown', e => {
+  if (e.key === 'Enter' || e.key === ' ' || e.key === 'Escape') {
+    e.preventDefault();
+    hideDonePopup();
+  }
+});
+// Esc закрывает верхний открытый слой: попап, настройки, закладки, уроки
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  const pop = document.getElementById('done-pop');
+  if (pop && !pop.hidden) { hideDonePopup(); return; }
+  const ms = document.getElementById('marks-sheet');
+  if (ms && ms.classList.contains('shown')) { closeMarks(); return; }
+  if (settingsSheet.classList.contains('shown')) { closeSettings(); return; }
+  if (sheet.classList.contains('shown')) { closeSheet(); }
+});
 document.getElementById('prev').addEventListener('click', () => go(-1));
 document.getElementById('next').addEventListener('click', () => go(1));
 document.getElementById('slower').addEventListener('click', () => {
@@ -4576,6 +4710,15 @@ async function keepAwake() {
     }
   } catch (e) {}
 }
+
+// Пауза/конец урока — отпускаем блокировку, чтобы не жечь батарею
+function releaseAwake() {
+  try {
+    if (wakeLock) { wakeLock.release(); wakeLock = null; }
+  } catch (e) {
+    wakeLock = null;
+  }
+}
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && state.playing) keepAwake();
 });
@@ -4589,6 +4732,17 @@ if ('mediaSession' in navigator) {
   try {
     navigator.mediaSession.setActionHandler('seekbackward', () => go(-1));
     navigator.mediaSession.setActionHandler('seekforward', () => go(1));
+    // Перемотка «по времени» с экрана блокировки — к ближайшей фразе
+    navigator.mediaSession.setActionHandler('seekto', d => {
+      if (d.seekTime == null || !DATA.phrases.length) return;
+      let best = 0;
+      let dist = Infinity;
+      DATA.phrases.forEach((p, k) => {
+        const dt = Math.abs((p.t0 || 0) - d.seekTime);
+        if (dt < dist) { dist = dt; best = k; }
+      });
+      go(best - state.i);
+    });
   } catch (e) {}
 }
 
@@ -5014,6 +5168,42 @@ def write_player_files(base):
                       json.dumps(PLAYER_MANIFEST, ensure_ascii=False, indent=1))
 
 
+# Предпросмотр на компьютере открывается через локальный HTTP-сервер:
+# браузеры блокируют fetch() для file://, и плеер не смог бы прочитать
+# lessons.json. Серверы и папки живут до закрытия программы.
+_PREVIEW_SERVERS = []
+_PREVIEW_DIRS = []
+
+
+def start_preview_server(folder):
+    """Поднимает локальный сервер для папки предпросмотра, возвращает порт."""
+    from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+    from functools import partial
+
+    handler = partial(SimpleHTTPRequestHandler, directory=str(folder))
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    _PREVIEW_SERVERS.append(srv)
+    return srv.server_address[1]
+
+
+def cleanup_previews_runtime():
+    """Останавливает серверы предпросмотра и удаляет их временные папки."""
+    while _PREVIEW_SERVERS:
+        srv = _PREVIEW_SERVERS.pop()
+        try:
+            srv.shutdown()
+            srv.server_close()
+        except Exception:
+            pass
+    while _PREVIEW_DIRS:
+        folder = _PREVIEW_DIRS.pop()
+        try:
+            shutil.rmtree(folder, ignore_errors=True)
+        except Exception:
+            pass
+
+
 def _lesson_meta(mp3, timeline, bounds):
     """lesson.json формата 2: фразы с границами в готовом «чистом» звуке.
 
@@ -5253,22 +5443,35 @@ def build_file(chunks, extras, tts_hints, out, cfg, step, cancel):
                 expected += d + pause_d
         lst = tmp / "list.txt"
         lst.write_text("".join(f"file '{p.as_posix()}'\n" for p in entries), encoding="utf-8")
-        Path(out).parent.mkdir(parents=True, exist_ok=True)
-        core.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(lst),
-                  "-c:a", "libmp3lame", "-b:a", "96k", str(out)])
+        out_path = Path(out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        # Пишем во временный файл и подменяем только после проверки длины:
+        # при сбое/закрытии программы готовый mp3 не останется обрезанным.
+        tmp_mp3 = out_path.with_name(out_path.name + ".part.mp3")
+        try:
+            core.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(lst),
+                      "-c:a", "libmp3lame", "-b:a", "96k", str(tmp_mp3)])
+            real = core.duration(tmp_mp3)
+            if expected > 0 and abs(real - expected) > max(2.0, expected * 0.05):
+                raise RuntimeError(f"ffmpeg собрал {real:.1f} с вместо {expected:.1f} с")
+            os.replace(tmp_mp3, out_path)
+        finally:
+            try:
+                tmp_mp3.unlink(missing_ok=True)
+            except OSError:
+                pass
         # «Чистая» копия для формата 2 — сразу из WAV-чанков, без повторного
         # транскода mp3 → WAV → mp3. Ошибка здесь не должна ломать генерацию.
         try:
             clean, meta = clean_cache_paths(out)
             clean.parent.mkdir(parents=True, exist_ok=True)
             cbounds = build_clean_from_wavs(wavs, clean)
-            src = Path(out).stat()
+            src = out_path.stat()
             atomic_write_text(meta, json.dumps(
                 {"v": CLEAN_CACHE_VERSION, "mtime": src.st_mtime, "size": src.st_size,
                  "bounds": [list(b) for b in cbounds]}, ensure_ascii=False))
         except Exception as e:
             log_event(f"Чистая копия для {out} не собрана: {e}")
-    real = core.duration(out)
     try:
         tl = {"version": 1, "engine": cfg.engine,
               "voice": cfg.voice if cfg.engine == "edge" else cfg.eleven_voice_id,
@@ -5337,11 +5540,21 @@ class PreviewPlayer:
         path = self._cache_path(url)
         if path.exists() and path.stat().st_size > 0:
             return path
+        # Скачиваем во временный файл: оборванная загрузка не должна
+        # оставить «валидный» с виду, но битый кэш превью.
+        tmp = path.with_name(path.name + ".tmp")
         req = urllib.request.Request(url, headers={"User-Agent": "ShadowingStudio"})
-        with urllib.request.urlopen(req, timeout=30) as r, open(path, "wb") as f:
-            shutil.copyfileobj(r, f)
-        if not path.exists() or path.stat().st_size == 0:
-            raise RuntimeError("превью пустое")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r, open(tmp, "wb") as f:
+                shutil.copyfileobj(r, f)
+            if not tmp.exists() or tmp.stat().st_size == 0:
+                raise RuntimeError("превью пустое")
+            os.replace(tmp, path)
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
         return path
 
     def _decode(self, path, sr):
@@ -7714,6 +7927,15 @@ def run_gui(problems, dnd):
         cancel_btn.configure(state="disabled")
         refresh_list()
 
+    def unlock_controls():
+        """Возвращает кнопки в рабочее состояние после фоновой операции."""
+        busy["mode"] = None
+        cancel_btn.configure(state="disabled")
+        gen_all_btn.configure(state="normal")
+        gen_sel_btn.configure(state="normal" if tree.selection() else "disabled")
+        export_btn.configure(state="normal")
+        preview_btn.configure(state="normal")
+
     def poll():
         try:
             while True:
@@ -7802,33 +8024,6 @@ def run_gui(problems, dnd):
                                                   else "xdg-open", base_dir])
                         except Exception as e:
                             log_line(f"Не удалось открыть папку: {e}")
-                elif m[0] == "upload_done":
-                    done, total, repo, folder = m[1], m[2], m[3], m[4]
-                    was_cancelled = len(m) > 5 and m[5]
-                    busy["mode"] = None
-                    cancel_btn.configure(state="disabled")
-                    gen_all_btn.configure(state="normal")
-                    gen_sel_btn.configure(state="normal" if tree.selection() else "disabled")
-                    export_btn.configure(state="normal")
-                    preview_btn.configure(state="normal")
-                    if was_cancelled:
-                        status_var.set(f"Выгрузка остановлена: {done} из {total}")
-                    else:
-                        status_var.set(f"Выгружено в плеер: {done} из {total}")
-                        msg(f"Уроки выгружены: {done} из {total}.\n\n"
-                            f"Откройте на телефоне плеер — уроки появятся в списке сами:\n"
-                            f"https://{repo.split('/')[0].lower()}.github.io/"
-                            f"{repo.split('/')[-1]}/player.html",
-                            "Готово")
-                elif m[0] == "upload_error":
-                    busy["mode"] = None
-                    cancel_btn.configure(state="disabled")
-                    gen_all_btn.configure(state="normal")
-                    gen_sel_btn.configure(state="normal" if tree.selection() else "disabled")
-                    export_btn.configure(state="normal")
-                    preview_btn.configure(state="normal")
-                    status_var.set("Выгрузка не удалась")
-                    err(f"Не удалось выгрузить уроки:\n{m[1]}")
                 elif m[0] == "gh_check":
                     for w in root.winfo_children():
                         cb = getattr(w, "_gh_check", None)
@@ -7859,6 +8054,22 @@ def run_gui(problems, dnd):
                         log_line("· Плеер на GitHub актуален")
                 elif m[0] == "player_auto_error":
                     log_line("⚠ Плеер при запуске не обновлён: " + m[1])
+                elif m[0] == "preview_done":
+                    unlock_controls()
+                    status_var.set("Предпросмотр открыт в браузере")
+                    log_line("✔ Предпросмотр открыт: " + m[1])
+                    try:
+                        if os.name == "nt":
+                            os.startfile(m[1])
+                        else:
+                            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", m[1]])
+                    except Exception as e:
+                        err(f"Не удалось открыть браузер:\n{e}\n\nОткройте вручную:\n{m[1]}")
+                elif m[0] == "preview_error":
+                    unlock_controls()
+                    status_var.set("Предпросмотр не удался")
+                    log_line("✖ Предпросмотр: " + m[1])
+                    err(f"Не удалось открыть предпросмотр:\n{m[1]}")
                 elif m[0] == "gh_player_done":
                     for w in root.winfo_children():
                         cb = getattr(w, "_gh_player_done", None)
@@ -8000,8 +8211,9 @@ def run_gui(problems, dnd):
     def preview_like_phone():
         """Предпросмотр урока так, как его увидит телефон: чистый звук + плеер.
 
-        Собирает .lesson во временную папку и открывает его в браузере —
-        с повторами, паузами и закладками, как на телефоне.
+        Сборка идёт в фоне (на длинном уроке это десятки секунд), затем
+        открывается браузер с локального сервера. Через file:// браузер
+        блокирует fetch() и плеер не смог бы прочитать lessons.json.
         """
         if busy["mode"]:
             warn("Дождитесь завершения текущей операции.")
@@ -8019,25 +8231,34 @@ def run_gui(problems, dnd):
         if not mp3.exists() or tl is None:
             warn("Сначала создайте аудио для этого файла.")
             return
-        try:
-            base = Path(tempfile.mkdtemp(prefix="ss_preview_"))
-            atomic_write_text(base / "player.html", build_player_html("Lessons"))
-            write_player_files(base)
-            build_lesson_file(mp3, tl, base / f"{Path(mp3).stem}.lesson")
-            # lessons.json — чтобы плеер сразу открыл урок, без «Добавить»
-            manifest = {"version": 1, "lessons": [{
-                "key": Path(mp3).stem, "title": Path(mp3).stem,
-                "file": f"{Path(mp3).stem}.lesson", "stamp": "preview"}]}
-            atomic_write_text(base / "lessons.json",
-                              json.dumps(manifest, ensure_ascii=False))
-            url = (base / "player.html").as_uri()
-            if os.name == "nt":
-                os.startfile(url)
-            else:
-                subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", url])
-            status_var.set(f"Предпросмотр: {Path(mp3).stem}")
-        except Exception as e:
-            err(f"Не удалось открыть предпросмотр:\n{e}")
+        busy["mode"] = "preview"
+        gen_all_btn.configure(state="disabled")
+        gen_sel_btn.configure(state="disabled")
+        export_btn.configure(state="disabled")
+        preview_btn.configure(state="disabled")
+        cancel_btn.configure(state="disabled")
+        status_var.set("Собираю предпросмотр…")
+        log_line(f"👁 Предпросмотр: {Path(mp3).stem}")
+
+        def worker():
+            try:
+                base = Path(tempfile.mkdtemp(prefix="ss_preview_"))
+                _PREVIEW_DIRS.append(base)
+                atomic_write_text(base / "player.html", build_player_html("Lessons"))
+                write_player_files(base)
+                build_lesson_file(mp3, tl, base / f"{Path(mp3).stem}.lesson")
+                # lessons.json — чтобы плеер сразу открыл урок, без «Добавить»
+                manifest = {"version": 1, "lessons": [{
+                    "key": Path(mp3).stem, "title": Path(mp3).stem,
+                    "file": f"{Path(mp3).stem}.lesson", "stamp": "preview"}]}
+                atomic_write_text(base / "lessons.json",
+                                  json.dumps(manifest, ensure_ascii=False))
+                port = start_preview_server(base)
+                q.put(("preview_done", f"http://127.0.0.1:{port}/player.html"))
+            except Exception as e:
+                q.put(("preview_error", str(e)))
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def export_for_vlc():
         if busy["mode"]:
@@ -8290,18 +8511,24 @@ def run_gui(problems, dnd):
             skipped = 0
             try:
                 q.put(("log", f"☁ {repo} / {folder} ({branch}) — формат 2"))
-                # 1. Плеер и манифест: если их ещё нет в репозитории — создаём.
+                # 1. Плеер и манифест: заливаем только то, что изменилось,
+                # иначе каждый экспорт создаёт лишние коммиты.
                 q.put(("progress", 1, len(ready) + 2, "Плеер…"))
-                github_put_file(token, repo, branch, f"{folder}/player.html",
-                                build_player_html("Lessons").encode("utf-8"),
-                                "Плеер: обновление")
-                q.put(("log", "✔ player.html"))
-                github_put_file(token, repo, branch, f"{folder}/sw.js",
-                                PLAYER_SW.encode("utf-8"), "Плеер: офлайн-режим")
-                github_put_file(token, repo, branch, f"{folder}/manifest.webmanifest",
-                                json.dumps(PLAYER_MANIFEST, ensure_ascii=False, indent=1).encode("utf-8"),
-                                "Плеер: установка на телефон")
-                q.put(("log", "✔ sw.js, manifest.webmanifest"))
+                player_files = (
+                    ("player.html", build_player_html("Lessons").encode("utf-8"),
+                     "Плеер: обновление"),
+                    ("sw.js", PLAYER_SW.encode("utf-8"), "Плеер: офлайн-режим"),
+                    ("manifest.webmanifest",
+                     json.dumps(PLAYER_MANIFEST, ensure_ascii=False, indent=1).encode("utf-8"),
+                     "Плеер: установка на телефон"),
+                )
+                for fname, content, message in player_files:
+                    old_bytes = github_get_file(token, repo, branch, f"{folder}/{fname}")
+                    if old_bytes == content:
+                        q.put(("log", f"· {fname}: без изменений"))
+                        continue
+                    github_put_file(token, repo, branch, f"{folder}/{fname}", content, message)
+                    q.put(("log", f"✔ {fname}"))
                 manifest = {"version": 1, "lessons": []}
                 try:
                     code, info = github_api(
@@ -8323,6 +8550,15 @@ def run_gui(problems, dnd):
                 manifest["repo"] = repo
                 manifest["branch"] = branch
                 manifest["dir"] = folder
+                # Общие пометки: телефон пишет их в marks.json. Читаем один раз
+                # и переносим в lesson.json при пересборке, чтобы не потерять.
+                marks_side = {}
+                try:
+                    side = github_get_json(token, repo, branch, f"{folder}/marks.json")
+                    if isinstance(side, dict) and isinstance(side.get("lessons"), dict):
+                        marks_side = side["lessons"]
+                except GitHubError:
+                    marks_side = {}
                 # 2. Сами уроки — в формате 2.
                 for k, (name, mp3, tl) in enumerate(ready, 1):
                     if cancel.is_set():
@@ -8348,6 +8584,18 @@ def run_gui(problems, dnd):
                         # в файл — берём их из манифеста, чтобы не потерять
                         if marks is None and isinstance(old.get("marks"), list):
                             marks = old["marks"]
+                        # marks.json — самый свежий источник (его пишет телефон)
+                        side = marks_side.get(key) if isinstance(marks_side.get(key), dict) else {}
+                        if isinstance(side.get("favorite"), bool):
+                            fav = side["favorite"]
+                        if isinstance(side.get("marks"), list):
+                            try:
+                                fits = (side.get("n") is None
+                                        or int(side.get("n")) == len(tl.get("texts") or []))
+                            except (TypeError, ValueError):
+                                fits = False
+                            if fits:
+                                marks = side["marks"]
                         blob = build_lesson_bytes(mp3, tl, fav, marks)
                         stamp = hashlib.sha1(blob).hexdigest()[:16]
                         # Урок не изменился — не тратим трафик и не плодим коммиты
@@ -8422,7 +8670,9 @@ def run_gui(problems, dnd):
                 row=r, column=0, sticky="w", pady=4)
             ent = ttk.Entry(form, textvariable=var, show="•" if secret else "")
             ent.grid(row=r, column=1, sticky="ew", padx=(10, 0), pady=4)
-        tk.Label(dlg, text="Токен: github.com/settings/tokens → Generate new token (classic), галочка repo.\n"
+        tk.Label(dlg, text="Токен: github.com/settings/tokens → Fine-grained token, доступ только к этому\n"
+                           "репозиторию и разрешение Contents: Read and write. Классический токен с галочкой repo\n"
+                           "даёт доступ ко всем репозиториям — так лучше не делать.\n"
                            "Он хранится в защищённом хранилище Windows (Credential Manager), а не в папке проекта.",
                  bg=p["app"], fg=p["muted"], font=F_SMALL, anchor="w", justify="left").pack(
             fill="x", padx=18, pady=(10, 0))
@@ -8516,6 +8766,7 @@ def run_gui(problems, dnd):
         except Exception: pass
         try: voice_picker._close()
         except Exception: pass
+        cleanup_previews_runtime()   # серверы и папки предпросмотра
         collect_settings()
         save_settings(settings)
         root.destroy()
