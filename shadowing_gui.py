@@ -2712,8 +2712,7 @@ function countPlay(key) {
 }
 let statsPushTimer = null;
 
-// Попап «урок выполнен»: показываем на 3.5 с, закрывается тапом
-let doneTimer = null;      // автоскрытие
+// Попап «урок выполнен»: висит, пока его не закроют тапом
 let doneHideTimer = null;  // убрать hidden после анимации
 function showDonePopup(count) {
   const pop = document.getElementById('done-pop');
@@ -2725,12 +2724,9 @@ function showDonePopup(count) {
   pop.hidden = false;
   void pop.offsetWidth;   // перезапуск анимации при повторном показе
   pop.classList.add('show');
-  if (doneTimer) clearTimeout(doneTimer);
-  doneTimer = setTimeout(hideDonePopup, 3500);
 }
 
 function hideDonePopup() {
-  if (doneTimer) { clearTimeout(doneTimer); doneTimer = null; }
   const pop = document.getElementById('done-pop');
   if (!pop) return;
   pop.classList.remove('show');
