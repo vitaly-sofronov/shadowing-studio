@@ -2779,6 +2779,17 @@ function openSheet() {
   refreshLessons();
 }
 
+// Тап по уроку в списке: выбираем его, но шторку не закрываем — она
+// закрывается только вручную (ручка, затемнение, повторный тап по названию).
+// Повторный тап по уже выбранному уроку закрывает шторку.
+function pickLesson(key) {
+  if (DATA.key === key) { closeSheet(); return; }
+  openLesson(key);
+  // Шторка остаётся открытой: подсвечиваем новую строку и переносим на неё
+  // прокрутку названия (двигается только текущий урок)
+  refreshLessons();
+}
+
 function closeSheet() {
   sheet.classList.remove('shown');
   listSeq++;   // останавливаем очередь прокрутки названий
@@ -3520,7 +3531,7 @@ function refreshLessons() {
       const line = document.createElement('div');
       line.className = 'lesson-line';
       line.appendChild(name);
-      line.addEventListener('click', () => { closeSheet(); openLesson(item.key); });
+      line.addEventListener('click', () => pickLesson(item.key));
       row.appendChild(back);
       row.appendChild(line);
       row.appendChild(kill);
@@ -3552,7 +3563,7 @@ function refreshLessons() {
       line.className = 'lesson-line';
       line.appendChild(name);
       line.appendChild(cnt);
-      line.addEventListener('click', () => { closeSheet(); openLesson(item.key); });
+      line.addEventListener('click', () => pickLesson(item.key));
       row.appendChild(star);
       row.appendChild(line);
       // Длительность и число фраз — мелким серым перед корзиной
@@ -4393,7 +4404,8 @@ document.getElementById('marks-all').addEventListener('click', () => openMarks('
 document.getElementById('marks-download').addEventListener('click', downloadMarks);
 marksSheet.addEventListener('click', e => { if (e.target === marksSheet) closeMarks(); });
 
-// Название: одинарный тап — список уроков, двойной — в начало урока
+// Название: одинарный тап — список уроков (повторный — закрыть),
+// двойной — в начало урока
 let tapTimer = null;
 // Слушаем всю строку шапки: тап по счётчику тоже открывает список уроков
 titleLine.addEventListener('click', () => {
@@ -4405,7 +4417,7 @@ titleLine.addEventListener('click', () => {
   }
   tapTimer = setTimeout(() => {
     tapTimer = null;
-    openSheet();
+    if (sheet.classList.contains('shown')) closeSheet(); else openSheet();
   }, 260);
 });
 
