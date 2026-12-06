@@ -3314,13 +3314,14 @@ function lessonMeta(item) {
 // стоит → плавно гаснет → невидимым возвращается к началу → проявляется →
 // пауза и снова по кругу. В списке все длинные названия двигаются одновременно.
 const MARQ = {
-  hold: 3000,     // пауза на начале текста
-  speed: 28,      // px/с
+  hold: 3000,       // пауза на начале текста
+  speed: 28,        // px/с
   min: 900,
   max: 9000,
-  endHold: 1500,  // пауза на конце текста
-  fade: 400,      // плавное исчезновение и появление
-  gap: 1000,      // пауза перед новым циклом
+  endHold: 1500,    // пауза на конце текста
+  fade: 400,        // плавное исчезновение и появление
+  gap: 1000,        // пауза перед новым циклом в списке
+  gapTitle: 10000,  // пауза перед новым циклом в шапке — в 10 раз длиннее
   eps: 8,
 };
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -3345,8 +3346,13 @@ function marqOverflow(el, mover) {
   return Math.round(mover.getBoundingClientRect().width - el.clientWidth);
 }
 
-// Бесконечный цикл: пока элемент нужен (alive), название ходит по кругу
-async function marqLoop(el, alive) {
+// Бесконечный цикл: пока элемент нужен (alive), название ходит по кругу.
+// opts.first — не ждать паузу в начале, начать движение сразу (первый проход
+// после тапа в списке); opts.gap — своя пауза перед новым циклом.
+async function marqLoop(el, alive, opts) {
+  const o = opts || {};
+  const gap = o.gap == null ? MARQ.gap : o.gap;
+  let first = !!o.first;
   const mover = marqMover(el);
   if (!mover) return;
   marqReset(el);
@@ -3360,8 +3366,11 @@ async function marqLoop(el, alive) {
     const dist = marqOverflow(el, mover);
     if (dist <= MARQ.eps) { el.classList.remove('can-scroll'); return; }
     el.classList.add('can-scroll');
-    await sleep(MARQ.hold);
-    if (!alive()) return;
+    if (!first) {
+      await sleep(MARQ.hold);
+      if (!alive()) return;
+    }
+    first = false;
     // Ширина могла измениться, пока название стояло
     const d = marqOverflow(el, mover);
     if (d <= MARQ.eps) continue;
@@ -3388,7 +3397,7 @@ async function marqLoop(el, alive) {
     mover.style.opacity = '1';
     await sleep(MARQ.fade + 20);
     if (!alive()) return;
-    await sleep(MARQ.gap);
+    await sleep(gap);
   }
 }
 
@@ -3398,8 +3407,11 @@ function startTitleMarquee() {
   const alive = () => seq === titleSeq;
   marqReset(titleBtn);
   titleBtn.classList.remove('can-scroll');
-  // Меряем после того, как браузер применит новый текст
-  requestAnimationFrame(() => { if (alive()) marqLoop(titleBtn, alive); });
+  // Меряем после того, как браузер применит новый текст.
+  // В шапке пауза перед новым циклом в 10 раз длиннее, чем в списке
+  requestAnimationFrame(() => {
+    if (alive()) marqLoop(titleBtn, alive, { gap: MARQ.gapTitle });
+  });
 }
 
 function setTitle(text) {
@@ -3425,7 +3437,8 @@ function startListMarquee() {
       el.classList.toggle('can-scroll', over);
       return;
     }
-    marqLoop(el, alive);
+    // Первый проход — сразу после тапа, без начальной паузы; дальше как обычно
+    marqLoop(el, alive, { first: true });
   });
 }
 
