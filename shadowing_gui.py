@@ -87,6 +87,11 @@ GITHUB_KEY_FILE = APP_DIR / "github.key"
 GITHUB_DEFAULT_REPO = "vitaly-sofronov/shadowing-studio"
 GITHUB_DEFAULT_BRANCH = "main"
 GITHUB_DEFAULT_DIR = "docs"
+# Practice: вопросы по уроку и их оценка
+DEEPSEEK_KEY_FILE = APP_DIR / "deepseek.key"
+DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
+DEEPSEEK_MODEL = "deepseek-chat"
+QUIZ_VERSION = 1
 
 VOICES = [
     "en-GB-RyanNeural", "en-GB-SoniaNeural", "en-GB-ThomasNeural",
@@ -288,6 +293,25 @@ def save_eleven_key(key):
         return True
     except Exception as e:
         log_event(f"Не удалось сохранить ключ ElevenLabs: {e}")
+        return False
+
+
+def load_deepseek_key():
+    try:
+        if DEEPSEEK_KEY_FILE.exists():
+            return DEEPSEEK_KEY_FILE.read_text(encoding="utf-8").strip()
+    except Exception:
+        pass
+    return os.environ.get("DEEPSEEK_API_KEY", "").strip()
+
+
+def save_deepseek_key(key):
+    try:
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(DEEPSEEK_KEY_FILE, (key or "").strip())
+        return True
+    except Exception as e:
+        log_event(f"Не удалось сохранить ключ DeepSeek: {e}")
         return False
 
 
@@ -1163,6 +1187,71 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   .done-pop.show .done-card { pointer-events: auto; transform: translateY(0) scale(1); }
   .done-title { font-size: 17px; font-weight: 700; }
   .done-sub { margin-top: 4px; font-size: 12px; color: var(--muted); }
+  .done-actions { display: flex; gap: 8px; justify-content: center; margin-top: 12px; }
+  .done-btn {
+    border: 1px solid var(--line); background: var(--bg); color: var(--text);
+    border-radius: 10px; padding: 9px 16px; font: inherit; font-size: 14px; cursor: pointer;
+  }
+  .done-btn.primary { background: var(--accent); border-color: var(--accent);
+    color: var(--accent-ink); font-weight: 600; }
+  .done-btn[hidden] { display: none; }
+  /* Practice: вопросы после урока */
+  .practice {
+    position: fixed; inset: 0; z-index: 60; display: none; flex-direction: column;
+    background: var(--bg); color: var(--text);
+    padding: calc(12px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));
+  }
+  .practice.open { display: flex; }
+  .practice[hidden] { display: none; }
+  .practice-head { display: flex; align-items: center; gap: 10px; }
+  .practice-x {
+    width: 38px; height: 38px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--card); color: var(--text); font-size: 22px; line-height: 1; cursor: pointer;
+  }
+  .practice-title { font-size: 12px; color: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
+  .practice-body {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    display: flex; flex-direction: column; gap: 14px; padding-top: 16px;
+  }
+  .practice-q { font-size: 22px; font-weight: 600; line-height: 1.35; }
+  .practice-type {
+    display: inline-block; margin-right: 8px; padding: 2px 8px; border-radius: 8px;
+    border: 1px solid var(--line); color: var(--muted); font-size: 11px;
+    font-weight: 600; letter-spacing: .05em; text-transform: uppercase; vertical-align: middle;
+  }
+  .practice-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .practice-btn {
+    border: 1px solid var(--line); background: var(--card); color: var(--text);
+    border-radius: 12px; padding: 11px 16px; font: inherit; font-size: 14px; cursor: pointer;
+    min-height: 44px;
+  }
+  .practice-btn:disabled { opacity: .4; cursor: default; }
+  .practice-btn.primary { background: var(--accent); border-color: var(--accent);
+    color: var(--accent-ink); font-weight: 600; }
+  .practice-btn.rec { border-color: #e05a4f; color: #e05a4f; }
+  .practice-rec { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .practice-quiet { font-size: 12px; color: var(--muted); line-height: 1.4; }
+  .practice-audio { width: 100%; height: 40px; }
+  .practice-feedback {
+    border: 1px solid var(--line); border-radius: 14px; background: var(--card);
+    padding: 14px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .practice-feedback[hidden] { display: none; }
+  .practice-feedback h3 { margin: 0; font-size: 15px; }
+  .practice-feedback ul { margin: 0; padding-left: 20px; font-size: 14px; line-height: 1.5; }
+  .practice-feedback li { margin: 2px 0; }
+  .practice-badge { display: inline-block; padding: 3px 10px; border-radius: 999px;
+    font-size: 12px; font-weight: 700; border: 1px solid currentColor; }
+  .practice-badge.full { color: #4ecdc4; }
+  .practice-badge.partial { color: #e8a04c; }
+  .practice-badge.none { color: #e05a4f; }
+  .practice-said { font-size: 13px; color: var(--muted); line-height: 1.45; }
+  .practice-said b { color: var(--text); }
+  .practice-grammar { font-size: 14px; line-height: 1.5; }
+  .practice-grammar b { color: var(--accent); }
+  .practice-quiets { font-size: 12px; color: var(--muted); }
+  .practice-links { display: flex; gap: 8px; flex-wrap: wrap; }
+  .practice-links .practice-btn { min-height: 38px; padding: 8px 12px; font-size: 13px; }
   /* Настройки длиннее шторки: прокручиваем их, а не тянем шторку вниз */
   #settings-sheet .settings {
     flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
@@ -1355,6 +1444,8 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
     font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
   }
   .add-btn:active { opacity: .85; }
+  #practice-open { flex: 0 1 auto; padding-left: 16px; padding-right: 16px;
+    background: transparent; color: var(--accent); }
   .sync-btn {
     border: 1px solid var(--line); background: transparent; color: var(--text);
     border-radius: 12px; padding: 13px 16px; font: inherit; font-size: 14px; cursor: pointer;
@@ -1500,6 +1591,25 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
       </div>
 
       <div class="set-group">
+        <div class="set-title">Practice</div>
+        <div class="set-row">
+          <input class="gh-input" id="groq-key" type="password" placeholder="Groq API key — speech recognition" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="set-row">
+          <input class="gh-input" id="deepseek-key" type="password" placeholder="DeepSeek API key — feedback" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="set-row">
+          <button class="chip" id="ai-keys-save">Save keys</button>
+          <button class="chip" id="ai-keys-forget">Forget keys</button>
+        </div>
+        <div class="set-row">
+          <button class="chip" id="practice-soft" aria-pressed="true">Soft feedback</button>
+          <button class="chip" id="practice-strict" aria-pressed="false">Strict feedback</button>
+        </div>
+        <div class="set-hint" id="ai-keys-status">Keys are stored only in this browser</div>
+      </div>
+
+      <div class="set-group">
         <div class="set-title">App</div>
         <div class="set-row">
           <button class="chip" id="auto-focus" aria-pressed="false">Focus in landscape</button>
@@ -1526,12 +1636,51 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
 
 <audio id="audio" preload="auto"></audio>
 
-<!-- Попап «урок выполнен»: по центру, закрывается тапом, Enter или Esc -->
+<!-- Попап «урок выполнен»: по центру, закрывается тапом, кнопкой Close или Esc -->
 <div class="done-pop" id="done-pop" hidden>
-  <div class="done-card" id="done-card" role="button" tabindex="0"
-       aria-label="Lesson completed. Press Enter or Escape to close">
+  <div class="done-card" id="done-card" role="dialog" aria-label="Lesson completed">
     <div class="done-title">Lesson completed</div>
     <div class="done-sub" id="done-count"></div>
+    <div class="done-actions">
+      <button class="done-btn primary" id="done-practice" hidden>Practice</button>
+      <button class="done-btn" id="done-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- Practice: вопросы по уроку, ответы голосом и обратная связь -->
+<div class="practice" id="practice" hidden role="dialog" aria-modal="true" aria-label="Practice">
+  <div class="practice-head">
+    <button class="practice-x" id="practice-close" aria-label="Close practice">×</button>
+    <span class="practice-title" id="practice-progress">Practice</span>
+  </div>
+  <div class="practice-body" id="practice-body" tabindex="-1">
+    <div id="practice-question">
+      <div class="practice-q"><span class="practice-type" id="practice-type"></span><span id="practice-qtext"></span></div>
+      <div class="practice-actions">
+        <button class="practice-btn" id="practice-replay">Replay question</button>
+      </div>
+      <div class="practice-rec">
+        <button class="practice-btn primary" id="practice-record">Record answer</button>
+        <button class="practice-btn rec" id="practice-stop" hidden>Stop</button>
+        <span class="practice-quiet" id="practice-rec-status" aria-live="polite"></span>
+      </div>
+      <audio class="practice-audio" id="practice-audio" controls hidden></audio>
+      <div class="practice-actions">
+        <button class="practice-btn" id="practice-again" hidden>Record again</button>
+        <button class="practice-btn primary" id="practice-check" disabled>Check answer</button>
+      </div>
+      <div class="practice-feedback" id="practice-feedback" aria-live="polite" hidden></div>
+    </div>
+    <div id="practice-summary" hidden>
+      <div class="practice-q">Practice complete</div>
+      <div class="practice-quiet" id="practice-summary-text"></div>
+      <div class="practice-feedback" id="practice-summary-list"></div>
+      <div class="practice-actions">
+        <button class="practice-btn primary" id="practice-done">Close</button>
+        <button class="practice-btn" id="practice-restart">Practice again</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -1558,6 +1707,7 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
     </div>
     <div class="lessons" id="lessons"></div>
     <div class="sheet-foot">
+      <button class="add-btn" id="practice-open" hidden>Practice</button>
       <button class="add-btn" id="add">Add</button>
       <button class="sync-btn" id="sync" title="Load lessons uploaded from the computer" aria-label="Sync lessons">
         <svg class="ico-sync" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
@@ -1615,9 +1765,40 @@ const TRACKS = ['ru', 'ipa', 'notes'];
 const LAST_KEY = 'ss-player:last';
 const POS_KEY = 'ss-player:pos:';   // + ключ урока → номер фразы, на которой остановились
 
+// Practice: распознавание речи и оценка ответа
+const GROQ_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
+const GROQ_MODEL = 'whisper-large-v3-turbo';
+const DEEPSEEK_URL = 'https://api.deepseek.com/chat/completions';
+const DEEPSEEK_MODEL = 'deepseek-chat';
+const GROQ_KEY_STORE = 'ss-player:groq-key';
+const DEEPSEEK_KEY_STORE = 'ss-player:deepseek-key';
+const PRACTICE_MODE_STORE = 'ss-player:practice-mode';
+const PRACTICE_DEFAULTS = {
+  soft: 'You are a friendly English tutor. The student has just listened to a short text '
+    + 'and answered a comprehension question out loud. Judge the answer by meaning, not '
+    + 'by exact wording. Ignore spelling, capitalization and speech-recognition errors. '
+    + 'Be encouraging: start with what the student got right, then mention at most one or '
+    + 'two important gaps. For grammar, point out at most two clear errors that change or '
+    + 'obscure meaning; skip small slips. Finish with one short, practical tip.',
+  strict: 'You are a strict but fair English teacher. The student has just listened to a short '
+    + 'text and answered a comprehension question out loud. Judge the answer by meaning, not '
+    + 'by exact wording. Speech-recognition errors are not the student\\'s mistakes; ignore '
+    + 'them. List every important gap in content. For grammar, list up to four clear errors '
+    + 'with a correction. Do not praise unless the answer is genuinely strong. Finish with '
+    + 'one precise recommendation.',
+};
+const PRACTICE_SCHEMA = '\\n\\nReturn only a JSON object with this exact shape:\\n'
+  + '{"coverage":"full|partial|none","covered":["short point"],"missing":["short point"],'
+  + '"grammar":[{"issue":"what is wrong","fix":"how to say it correctly"}],'
+  + '"better":"a natural model answer in 1-3 sentences","tip":"one short piece of advice"}\\n'
+  + 'Use English only. Keep every string short. Do not add markdown.';
+
 // Текущий урок: данные фраз и звук
 let DATA = { title: '', key: '', duration: 0, phrases: [] };
 let audioUrl = null;
+// Вопросы Practice для текущего урока (null — практики нет)
+let currentQuiz = null;
+let practicePrompts = null;
 
 const state = {
   i: 0,
@@ -2697,8 +2878,13 @@ function showDonePopup(count) {
   pop.hidden = false;
   void pop.offsetWidth;   // перезапуск анимации при повторном показе
   pop.classList.add('show');
-  // Фокус на карточку: её можно закрыть Enter/Esc с клавиатуры
-  try { document.getElementById('done-card').focus({ preventScroll: true }); } catch (e) {}
+  syncPracticeButtons();
+  // Фокус на основное действие: Practice, если вопросы есть, иначе Close
+  const practiceBtn = document.getElementById('done-practice');
+  const closeBtn = document.getElementById('done-close');
+  try {
+    (practiceBtn && !practiceBtn.hidden ? practiceBtn : closeBtn).focus({ preventScroll: true });
+  } catch (e) {}
 }
 
 function hideDonePopup() {
@@ -2714,6 +2900,675 @@ function hideDonePopup() {
   if (hadFocus) {
     try { playBtn.focus({ preventScroll: true }); } catch (e) {}
   }
+}
+
+// --- Practice: вопросы по уроку -----------------------------------------
+const practiceEl = document.getElementById('practice');
+const practiceBodyEl = document.getElementById('practice-body');
+const pAudio = new Audio();
+pAudio.preload = 'auto';
+const practice = {
+  open: false,
+  item: null,
+  index: 0,
+  results: [],
+  blob: null,
+  blobUrl: '',
+  recording: false,
+  stream: null,
+  recorder: null,
+  chunks: [],
+  timer: null,
+  startedAt: 0,
+  busy: false,
+  discard: false,
+  micPending: false,
+};
+
+function hasPractice() {
+  return !!(currentQuiz && Array.isArray(currentQuiz.questions) && currentQuiz.questions.length);
+}
+
+function syncPracticeButtons() {
+  const show = hasPractice();
+  const doneBtn = document.getElementById('done-practice');
+  if (doneBtn) doneBtn.hidden = !show;
+  const sheetBtn = document.getElementById('practice-open');
+  if (sheetBtn) sheetBtn.hidden = !show || trashMode;
+}
+
+function quizStem(item) {
+  return String((item && item.file) || (item && item.key) || DATA.key || '')
+    .replace(/\\.lesson$/i, '');
+}
+
+// Путь по сайту: каждый сегмент кодируется отдельно, чтобы слэш не стал %2F
+function siteUrl(path) {
+  const here = location.pathname;
+  const base = here.endsWith('/') ? here : here.slice(0, here.lastIndexOf('/') + 1);
+  return base + String(path).split('/').map(encodeURIComponent).join('/');
+}
+
+function siteUrlAlt(path) {
+  const here = location.pathname;
+  const base = here.endsWith('/') ? here : here.slice(0, here.lastIndexOf('/') + 1);
+  return base + 'docs/' + String(path).split('/').map(encodeURIComponent).join('/');
+}
+
+async function fetchSite(path, query) {
+  const q = query || '';
+  try {
+    return await fetchRetry(siteUrl(path) + q);
+  } catch (e) {
+    return await fetchRetry(siteUrlAlt(path) + q);
+  }
+}
+
+// Вопросы подгружаются в фоне при открытии урока. Нет файла — практики нет.
+async function loadQuizForLesson(item) {
+  const key = item && item.key;
+  if (!key) return;
+  try {
+    const r = await fetchSite('quiz/' + quizStem(item) + '.json');
+    if (!r.ok) return;
+    const data = await r.json();
+    if (!data || !Array.isArray(data.questions) || !data.questions.length) return;
+    if (!DATA.key || DATA.key !== key) return;
+    currentQuiz = data;
+    syncPracticeButtons();
+  } catch (e) {
+    // 404 или нет сети — просто не показываем практику
+  }
+}
+
+async function loadPracticePrompts() {
+  if (practicePrompts) return practicePrompts;
+  practicePrompts = { soft: PRACTICE_DEFAULTS.soft, strict: PRACTICE_DEFAULTS.strict };
+  try {
+    const r = await fetchSite('prompts.json');
+    if (!r.ok) return practicePrompts;
+    const data = await r.json();
+    const modes = data && data.modes;
+    if (modes && typeof modes.soft === 'string' && modes.soft.trim()) practicePrompts.soft = modes.soft;
+    if (modes && typeof modes.strict === 'string' && modes.strict.trim()) practicePrompts.strict = modes.strict;
+  } catch (e) {}
+  return practicePrompts;
+}
+
+function aiKeys() {
+  let groq = '';
+  let deepseek = '';
+  try {
+    groq = (localStorage.getItem(GROQ_KEY_STORE) || '').trim();
+    deepseek = (localStorage.getItem(DEEPSEEK_KEY_STORE) || '').trim();
+  } catch (e) {}
+  return { groq: groq, deepseek: deepseek };
+}
+
+function practiceMode() {
+  try {
+    return localStorage.getItem(PRACTICE_MODE_STORE) === 'strict' ? 'strict' : 'soft';
+  } catch (e) { return 'soft'; }
+}
+
+function paintPracticeMode() {
+  const mode = practiceMode();
+  const soft = document.getElementById('practice-soft');
+  const strict = document.getElementById('practice-strict');
+  if (soft) {
+    soft.classList.toggle('on', mode === 'soft');
+    soft.setAttribute('aria-pressed', mode === 'soft' ? 'true' : 'false');
+  }
+  if (strict) {
+    strict.classList.toggle('on', mode === 'strict');
+    strict.setAttribute('aria-pressed', mode === 'strict' ? 'true' : 'false');
+  }
+}
+
+function refreshAiKeysUI() {
+  const keys = aiKeys();
+  const g = document.getElementById('groq-key');
+  const d = document.getElementById('deepseek-key');
+  if (g) g.value = keys.groq;
+  if (d) d.value = keys.deepseek;
+  const status = document.getElementById('ai-keys-status');
+  if (status) {
+    status.textContent = (keys.groq && keys.deepseek)
+      ? 'Keys are saved in this browser'
+      : 'Add both keys to get automatic feedback';
+  }
+  paintPracticeMode();
+}
+
+function openPractice() {
+  if (!hasPractice()) return;
+  hideDonePopup();
+  stop();
+  keepAwake();
+  practice.open = true;
+  practice.item = lessons.find(x => x.key === DATA.key) || null;
+  practice.index = 0;
+  practice.results = [];
+  practice.busy = false;
+  practiceEl.hidden = false;
+  requestAnimationFrame(() => practiceEl.classList.add('open'));
+  document.getElementById('practice-question').hidden = false;
+  document.getElementById('practice-summary').hidden = true;
+  document.getElementById('practice-feedback').hidden = true;
+  loadPracticePrompts();
+  renderPracticeQuestion();
+  try { practiceBodyEl.focus({ preventScroll: true }); } catch (e) {}
+}
+
+function closePractice() {
+  if (!practice.open) return;
+  stopPracticeRecording(true);
+  pAudio.pause();
+  try { pAudio.removeAttribute('src'); } catch (e) {}
+  if (practice.blobUrl) { URL.revokeObjectURL(practice.blobUrl); practice.blobUrl = ''; }
+  practice.blob = null;
+  practice.open = false;
+  practiceEl.classList.remove('open');
+  practiceEl.hidden = true;
+  releaseAwake();
+  try { playBtn.focus({ preventScroll: true }); } catch (e) {}
+}
+
+function renderPracticeQuestion() {
+  const q = currentQuiz.questions[practice.index];
+  if (!q) { showPracticeSummary(); return; }
+  const old = document.getElementById('practice-audio');
+  old.pause();
+  old.hidden = true;
+  old.removeAttribute('src');
+  document.getElementById('practice-question').hidden = false;
+  document.getElementById('practice-summary').hidden = true;
+  document.getElementById('practice-type').textContent =
+    q.type ? q.type.charAt(0).toUpperCase() + q.type.slice(1) : 'Question';
+  document.getElementById('practice-qtext').textContent = q.text;
+  document.getElementById('practice-progress').textContent =
+    'Question ' + (practice.index + 1) + ' / ' + currentQuiz.questions.length;
+  resetPracticeRecording();
+  playQuestion();
+}
+
+function playQuestion() {
+  const q = currentQuiz && currentQuiz.questions[practice.index];
+  if (!q) return;
+  const path = 'quiz/' + quizStem(practice.item) + '/' + (q.audio || ('q' + (practice.index + 1) + '.mp3'));
+  pAudio.pause();
+  pAudio.src = siteUrl(path);
+  pAudio.play().catch(() => speakQuestion(q.text));
+}
+
+function speakQuestion(text) {
+  try {
+    if (!('speechSynthesis' in window)) return;
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'en-US';
+    u.rate = 0.95;
+    speechSynthesis.speak(u);
+  } catch (e) {}
+}
+
+pAudio.addEventListener('error', () => {
+  const q = currentQuiz && currentQuiz.questions[practice.index];
+  if (q && practice.open) speakQuestion(q.text);
+});
+
+function setPracticeBusy(on) {
+  practice.busy = !!on;
+  ['practice-check', 'practice-record', 'practice-again', 'practice-replay'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = !!on;
+  });
+  if (!on) {
+    const check = document.getElementById('practice-check');
+    if (check) check.disabled = !practice.blob;
+  }
+}
+
+function resetPracticeRecording() {
+  stopPracticeRecording(true);
+  practice.blob = null;
+  if (practice.blobUrl) { URL.revokeObjectURL(practice.blobUrl); practice.blobUrl = ''; }
+  const au = document.getElementById('practice-audio');
+  au.pause();
+  au.hidden = true;
+  au.removeAttribute('src');
+  const rec = document.getElementById('practice-record');
+  const stopBtn = document.getElementById('practice-stop');
+  const again = document.getElementById('practice-again');
+  const check = document.getElementById('practice-check');
+  const status = document.getElementById('practice-rec-status');
+  if (rec) rec.hidden = false;
+  if (stopBtn) stopBtn.hidden = true;
+  if (again) again.hidden = true;
+  if (check) check.disabled = true;
+  if (status) status.textContent = '';
+  setPracticeBusy(false);
+}
+
+async function startPracticeRecording() {
+  if (practice.busy || practice.recording || practice.micPending) return;
+  const status = document.getElementById('practice-rec-status');
+  const recBtn = document.getElementById('practice-record');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
+    if (status) status.textContent = 'Recording is not supported in this browser.';
+    return;
+  }
+  practice.micPending = true;
+  if (recBtn) recBtn.disabled = true;
+  if (status) status.textContent = 'Requesting microphone…';
+  try {
+    // Если браузер не показал запрос и не ответил, не ждём вечно
+    const stream = await Promise.race([
+      navigator.mediaDevices.getUserMedia({ audio: true }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('microphone timeout')), 20000)),
+    ]);
+    const types = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+    let mime = '';
+    for (const t of types) {
+      if (MediaRecorder.isTypeSupported(t)) { mime = t; break; }
+    }
+    const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    practice.stream = stream;
+    practice.recorder = rec;
+    practice.chunks = [];
+    practice.discard = false;
+    rec.addEventListener('dataavailable', e => {
+      if (e.data && e.data.size) practice.chunks.push(e.data);
+    });
+    rec.addEventListener('stop', onPracticeRecordingStop);
+    rec.start();
+    practice.recording = true;
+    practice.startedAt = Date.now();
+    document.getElementById('practice-record').hidden = true;
+    document.getElementById('practice-stop').hidden = false;
+    document.getElementById('practice-again').hidden = true;
+    document.getElementById('practice-check').disabled = true;
+    document.getElementById('practice-audio').hidden = true;
+    clearInterval(practice.timer);
+    practice.timer = setInterval(() => {
+      const s = Math.floor((Date.now() - practice.startedAt) / 1000);
+      if (status) status.textContent = 'Recording… ' + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    }, 250);
+    if (status) status.textContent = 'Recording… 0:00';
+  } catch (e) {
+    if (status) {
+      status.textContent = e && e.message === 'microphone timeout'
+        ? 'Microphone did not respond. Check the browser permission and try again.'
+        : 'Microphone access was not allowed.';
+    }
+  } finally {
+    practice.micPending = false;
+    if (recBtn) recBtn.disabled = false;
+  }
+}
+
+function stopPracticeRecording(discard) {
+  clearInterval(practice.timer);
+  practice.timer = null;
+  practice.discard = !!discard;
+  if (practice.recorder && practice.recording) {
+    try { practice.recorder.stop(); } catch (e) {}
+  }
+  practice.recording = false;
+  if (practice.stream) {
+    try { practice.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    practice.stream = null;
+  }
+}
+
+function onPracticeRecordingStop() {
+  const rec = practice.recorder;
+  practice.recorder = null;
+  if (practice.discard) {
+    practice.discard = false;
+    practice.chunks = [];
+    return;
+  }
+  const type = (rec && rec.mimeType) || 'audio/webm';
+  const blob = new Blob(practice.chunks, { type: type });
+  practice.chunks = [];
+  const status = document.getElementById('practice-rec-status');
+  if (!blob.size) {
+    if (status) status.textContent = 'Nothing was recorded. Try again.';
+    return;
+  }
+  practice.blob = blob;
+  if (practice.blobUrl) URL.revokeObjectURL(practice.blobUrl);
+  practice.blobUrl = URL.createObjectURL(blob);
+  const au = document.getElementById('practice-audio');
+  au.src = practice.blobUrl;
+  au.hidden = false;
+  document.getElementById('practice-record').hidden = true;
+  document.getElementById('practice-stop').hidden = true;
+  document.getElementById('practice-again').hidden = false;
+  document.getElementById('practice-check').disabled = false;
+  const s = Math.max(1, Math.round((Date.now() - practice.startedAt) / 1000));
+  if (status) {
+    status.textContent = 'Recorded ' + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')
+      + '. Listen, then check or record again.';
+  }
+}
+
+async function apiError(res, who) {
+  let msg = '';
+  try {
+    const t = await res.text();
+    if (t) msg = t.slice(0, 200);
+  } catch (e) {}
+  if (res.status === 401) return who + ': the API key was rejected.';
+  if (res.status === 429) return who + ': the free limit is exhausted. Try again later.';
+  if (res.status === 413) return who + ': the recording is too long.';
+  return who + ': error ' + res.status + (msg ? ' — ' + msg : '');
+}
+
+async function recognizeSpeech(blob) {
+  const keys = aiKeys();
+  const ext = blob.type.indexOf('mp4') >= 0 ? 'm4a'
+    : blob.type.indexOf('ogg') >= 0 ? 'ogg' : 'webm';
+  const fd = new FormData();
+  fd.append('file', blob, 'answer.' + ext);
+  fd.append('model', GROQ_MODEL);
+  fd.append('language', 'en');
+  fd.append('response_format', 'json');
+  fd.append('temperature', '0');
+  const r = await fetch(GROQ_URL, {
+    method: 'POST',
+    headers: { 'Authorization': 'Bearer ' + keys.groq },
+    body: fd,
+  });
+  if (!r.ok) throw new Error(await apiError(r, 'Groq'));
+  const data = await r.json();
+  return String((data && data.text) || '').trim();
+}
+
+async function evaluateAnswer(q, transcript) {
+  const keys = aiKeys();
+  const prompts = await loadPracticePrompts();
+  const prompt = prompts[practiceMode()] || PRACTICE_DEFAULTS.soft;
+  const points = (q.points || []).map(p => '- ' + p).join('\\n');
+  const user = 'Lesson: ' + (currentQuiz.title || DATA.title || '')
+    + '\\n\\nQuestion: ' + q.text
+    + '\\n\\nExpected answer points:\\n' + points
+    + '\\n\\nStudent\\'s spoken answer (speech transcript):\\n' + transcript;
+  const r = await fetch(DEEPSEEK_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + keys.deepseek },
+    body: JSON.stringify({
+      model: DEEPSEEK_MODEL,
+      temperature: 0.2,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: prompt + PRACTICE_SCHEMA },
+        { role: 'user', content: user },
+      ],
+    }),
+  });
+  if (!r.ok) throw new Error(await apiError(r, 'DeepSeek'));
+  const data = await r.json();
+  let text = '';
+  try { text = data.choices[0].message.content || ''; } catch (e) {}
+  text = String(text).trim();
+  let obj = null;
+  try { obj = JSON.parse(text); } catch (e) {
+    const m = text.match(/\\{[\\s\\S]*\\}/);
+    if (m) { try { obj = JSON.parse(m[0]); } catch (e2) {} }
+  }
+  if (!obj || typeof obj !== 'object') throw new Error('The feedback was not valid JSON. Try again.');
+  return obj;
+}
+
+function cleanCoverage(v) {
+  v = String(v || '').toLowerCase();
+  return v === 'full' || v === 'partial' || v === 'none' ? v : 'partial';
+}
+
+function appendPracticeList(parent, title, items) {
+  if (!Array.isArray(items) || !items.length) return;
+  const h = document.createElement('h3');
+  h.textContent = title;
+  parent.appendChild(h);
+  const ul = document.createElement('ul');
+  items.slice(0, 6).forEach(t => {
+    const li = document.createElement('li');
+    li.textContent = String(t);
+    ul.appendChild(li);
+  });
+  parent.appendChild(ul);
+}
+
+function appendPhraseLinks(parent, q) {
+  const nums = (q.phrases || []).filter(n => Number.isInteger(n) && n >= 1 && n <= DATA.phrases.length);
+  if (!nums.length) return;
+  const h = document.createElement('h3');
+  h.textContent = 'Replay the phrase';
+  parent.appendChild(h);
+  const box = document.createElement('div');
+  box.className = 'practice-links';
+  nums.forEach(n => {
+    const b = document.createElement('button');
+    b.className = 'practice-btn';
+    b.textContent = 'Phrase ' + n;
+    b.addEventListener('click', () => replayPracticePhrase(n));
+    box.appendChild(b);
+  });
+  parent.appendChild(box);
+}
+
+function appendNextButton(parent) {
+  const box = document.createElement('div');
+  box.className = 'practice-actions';
+  const b = document.createElement('button');
+  b.className = 'practice-btn primary';
+  b.textContent = practice.index + 1 < currentQuiz.questions.length ? 'Next question' : 'Finish';
+  b.addEventListener('click', () => {
+    practice.index += 1;
+    if (practice.index < currentQuiz.questions.length) renderPracticeQuestion();
+    else showPracticeSummary();
+  });
+  box.appendChild(b);
+  parent.appendChild(box);
+}
+
+function showPracticeFeedback(q, transcript, res) {
+  const coverage = cleanCoverage(res.coverage);
+  const fb = document.getElementById('practice-feedback');
+  fb.hidden = false;
+  fb.innerHTML = '';
+  const badge = document.createElement('span');
+  badge.className = 'practice-badge ' + coverage;
+  badge.textContent = coverage === 'full' ? 'Covered'
+    : coverage === 'partial' ? 'Partly covered' : 'Not covered';
+  fb.appendChild(badge);
+  const said = document.createElement('div');
+  said.className = 'practice-said';
+  const label = document.createElement('b');
+  label.textContent = 'You said: ';
+  said.appendChild(label);
+  said.appendChild(document.createTextNode(transcript));
+  fb.appendChild(said);
+  appendPracticeList(fb, 'Covered', res.covered);
+  appendPracticeList(fb, 'Missing', res.missing);
+  if (Array.isArray(res.grammar) && res.grammar.length) {
+    const h = document.createElement('h3');
+    h.textContent = 'Grammar';
+    fb.appendChild(h);
+    const box = document.createElement('div');
+    box.className = 'practice-grammar';
+    res.grammar.slice(0, 4).forEach(g => {
+      if (!g) return;
+      const p = document.createElement('div');
+      if (typeof g === 'string') {
+        p.textContent = g;
+      } else {
+        const b = document.createElement('b');
+        b.textContent = String(g.issue || '');
+        p.appendChild(b);
+        if (g.fix) p.appendChild(document.createTextNode(' → ' + String(g.fix)));
+      }
+      box.appendChild(p);
+    });
+    fb.appendChild(box);
+  }
+  if (res.better) {
+    const h = document.createElement('h3');
+    h.textContent = 'Say it better';
+    fb.appendChild(h);
+    const p = document.createElement('div');
+    p.className = 'practice-grammar';
+    p.textContent = String(res.better);
+    fb.appendChild(p);
+  }
+  if (res.tip) {
+    const p = document.createElement('div');
+    p.className = 'practice-quiets';
+    p.textContent = 'Tip: ' + String(res.tip);
+    fb.appendChild(p);
+  }
+  appendPhraseLinks(fb, q);
+  practice.results.push({ index: practice.index, coverage: coverage, transcript: transcript });
+  appendNextButton(fb);
+}
+
+function showSelfCheck(reason) {
+  const q = currentQuiz.questions[practice.index];
+  const fb = document.getElementById('practice-feedback');
+  fb.hidden = false;
+  fb.innerHTML = '';
+  const p = document.createElement('div');
+  p.className = 'practice-quiet';
+  p.textContent = reason || 'Compare your answer with the expected points:';
+  fb.appendChild(p);
+  appendPracticeList(fb, 'Expected points', q.points);
+  const box = document.createElement('div');
+  box.className = 'practice-actions';
+  [['full', 'I covered it'], ['partial', 'Partly'], ['none', 'Not really']].forEach(pair => {
+    const b = document.createElement('button');
+    b.className = 'practice-btn';
+    b.textContent = pair[1];
+    b.addEventListener('click', () => {
+      practice.results.push({ index: practice.index, coverage: pair[0], transcript: '', selfCheck: true });
+      const fb2 = document.getElementById('practice-feedback');
+      fb2.innerHTML = '';
+      const badge = document.createElement('span');
+      badge.className = 'practice-badge ' + pair[0];
+      badge.textContent = pair[0] === 'full' ? 'Covered'
+        : pair[0] === 'partial' ? 'Partly covered' : 'Not covered';
+      fb2.appendChild(badge);
+      appendPhraseLinks(fb2, q);
+      appendNextButton(fb2);
+    });
+    box.appendChild(b);
+  });
+  fb.appendChild(box);
+}
+
+function showPracticeError(e) {
+  const fb = document.getElementById('practice-feedback');
+  fb.hidden = false;
+  fb.innerHTML = '';
+  const p = document.createElement('div');
+  p.className = 'practice-quiet';
+  p.textContent = String((e && e.message) || e);
+  fb.appendChild(p);
+  const box = document.createElement('div');
+  box.className = 'practice-actions';
+  const again = document.createElement('button');
+  again.className = 'practice-btn';
+  again.textContent = 'Try again';
+  again.addEventListener('click', () => checkPracticeAnswer());
+  const self = document.createElement('button');
+  self.className = 'practice-btn';
+  self.textContent = 'Check myself';
+  self.addEventListener('click', () => showSelfCheck(
+    'Automatic check is unavailable. Compare your answer with the expected points:'));
+  box.appendChild(again);
+  box.appendChild(self);
+  fb.appendChild(box);
+}
+
+async function checkPracticeAnswer() {
+  if (!practice.blob || practice.busy) return;
+  if (practice.results.some(r => r.index === practice.index)) return;
+  const q = currentQuiz.questions[practice.index];
+  const keys = aiKeys();
+  const fb = document.getElementById('practice-feedback');
+  fb.hidden = false;
+  fb.innerHTML = '';
+  const status = document.createElement('div');
+  status.className = 'practice-quiet';
+  fb.appendChild(status);
+  if (!keys.groq || !keys.deepseek) {
+    showSelfCheck('Add Groq and DeepSeek keys in Settings to get automatic feedback. '
+      + 'For now, compare your answer with the expected points:');
+    return;
+  }
+  status.textContent = 'Recognizing your answer…';
+  setPracticeBusy(true);
+  try {
+    const transcript = await recognizeSpeech(practice.blob);
+    if (!transcript) throw new Error('Speech recognition returned an empty text. Try recording again.');
+    status.textContent = 'Checking meaning and grammar…';
+    const result = await evaluateAnswer(q, transcript);
+    setPracticeBusy(false);
+    showPracticeFeedback(q, transcript, result);
+  } catch (e) {
+    setPracticeBusy(false);
+    showPracticeError(e);
+  }
+}
+
+function replayPracticePhrase(n) {
+  closePractice();
+  stop();
+  state.i = Math.max(0, Math.min(DATA.phrases.length - 1, n - 1));
+  state.rep = 0;
+  state.loop = true;
+  savePos();
+  render();
+  updateStatus();
+  playCurrent();
+}
+
+function showPracticeSummary() {
+  stopPracticeRecording(true);
+  pAudio.pause();
+  document.getElementById('practice-question').hidden = true;
+  document.getElementById('practice-summary').hidden = false;
+  document.getElementById('practice-progress').textContent = 'Practice';
+  const total = practice.results.length;
+  const full = practice.results.filter(r => r.coverage === 'full').length;
+  const partial = practice.results.filter(r => r.coverage === 'partial').length;
+  document.getElementById('practice-summary-text').textContent =
+    full + ' covered, ' + partial + ' partly covered, ' + (total - full - partial) + ' not covered.';
+  const list = document.getElementById('practice-summary-list');
+  list.innerHTML = '';
+  currentQuiz.questions.forEach((q, i) => {
+    const r = practice.results.find(x => x.index === i);
+    const row = document.createElement('div');
+    row.className = 'practice-grammar';
+    const b = document.createElement('b');
+    b.textContent = (i + 1) + '. ';
+    row.appendChild(b);
+    row.appendChild(document.createTextNode(q.text + ' — ' + (r ? r.coverage : 'not answered')));
+    list.appendChild(row);
+  });
+  savePracticeHistory();
+  try { practiceBodyEl.focus({ preventScroll: true }); } catch (e) {}
+}
+
+function savePracticeHistory() {
+  if (!DATA.key || !practice.results.length) return;
+  try {
+    const storeKey = 'ss-player:practice:' + DATA.key;
+    const hist = JSON.parse(localStorage.getItem(storeKey) || '[]');
+    hist.unshift({ at: Date.now(), results: practice.results.slice() });
+    localStorage.setItem(storeKey, JSON.stringify(hist.slice(0, 10)));
+  } catch (e) {}
 }
 
 // Фраза прослушана до конца: отмечаем и, если это была последняя недостающая,
@@ -3502,6 +4357,7 @@ function refreshLessons() {
   addBtn.hidden = trashMode;
   if (syncBtn) syncBtn.hidden = trashMode;
   if (foot) foot.hidden = trashMode;
+  syncPracticeButtons();
 
   lessonsEl.innerHTML = '';
   let list = trashMode ? trashed
@@ -3615,6 +4471,8 @@ async function openLesson(key) {
   stop();
   if (audioUrl) { URL.revokeObjectURL(audioUrl); audioUrl = null; }
   DATA = item.data;
+  currentQuiz = null;
+  syncPracticeButtons();
   audioUrl = URL.createObjectURL(item.blob);
   audio.src = audioUrl;
   loadMarks();
@@ -3636,6 +4494,9 @@ async function openLesson(key) {
   // Новый урок — прогресс начинается с его сохранённой фразы
   resetProgress();
   render();
+  // Вопросы Practice подгружаем в фоне: попап завершения покажет кнопку,
+  // только если они есть.
+  loadQuizForLesson(item);
 }
 
 // Убирает открытый урок с экрана (после удаления или отправки в корзину)
@@ -3644,6 +4505,8 @@ function clearCurrent() {
   if (audioUrl) { URL.revokeObjectURL(audioUrl); audioUrl = null; }
   audio.removeAttribute('src');
   DATA = { title: '', key: '', duration: 0, phrases: [] };
+  currentQuiz = null;
+  syncPracticeButtons();
   marks = [];
   state.rep = 0;
   state.preview = false;
@@ -4455,16 +5318,22 @@ playBtn.addEventListener('click', () => {
   if (playHeld) { playHeld = false; return; }
   if (state.playing) stop(); else playCurrent();
 });
-document.getElementById('done-card').addEventListener('click', hideDonePopup);
-document.getElementById('done-card').addEventListener('keydown', e => {
-  if (e.key === 'Enter' || e.key === ' ' || e.key === 'Escape') {
-    e.preventDefault();
-    hideDonePopup();
-  }
+document.getElementById('done-card').addEventListener('click', e => {
+  if (e.target.closest('button')) return;
+  hideDonePopup();
 });
-// Esc закрывает верхний открытый слой: попап, настройки, закладки, уроки
+document.getElementById('done-close').addEventListener('click', e => {
+  e.stopPropagation();
+  hideDonePopup();
+});
+document.getElementById('done-practice').addEventListener('click', e => {
+  e.stopPropagation();
+  openPractice();
+});
+// Esc закрывает верхний открытый слой: практику, попап, настройки, закладки, уроки
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
+  if (practice.open) { closePractice(); return; }
   const pop = document.getElementById('done-pop');
   if (pop && !pop.hidden) { hideDonePopup(); return; }
   const ms = document.getElementById('marks-sheet');
@@ -4570,6 +5439,10 @@ titleLine.addEventListener('click', () => {
 
 sheet.addEventListener('click', e => { if (e.target === sheet) closeSheet(); });
 document.getElementById('add').addEventListener('click', () => fileInput.click());
+document.getElementById('practice-open').addEventListener('click', () => {
+  closeSheet();
+  openPractice();
+});
 document.getElementById('sync').addEventListener('click', () => syncFromManifest(true));
 document.getElementById('trash-kill-all').addEventListener('click', killAllTrashed);
 
@@ -4607,6 +5480,53 @@ document.getElementById('gh-save').addEventListener('click', () => {
   refreshLessons();
 });
 document.getElementById('gh-check').addEventListener('click', ghCheck);
+
+// Practice: запись ответа, проверка и ключи
+document.getElementById('practice-close').addEventListener('click', closePractice);
+document.getElementById('practice-done').addEventListener('click', closePractice);
+document.getElementById('practice-restart').addEventListener('click', () => {
+  practice.index = 0;
+  practice.results = [];
+  document.getElementById('practice-summary').hidden = true;
+  document.getElementById('practice-question').hidden = false;
+  renderPracticeQuestion();
+});
+document.getElementById('practice-record').addEventListener('click', startPracticeRecording);
+document.getElementById('practice-stop').addEventListener('click', () => stopPracticeRecording(false));
+document.getElementById('practice-again').addEventListener('click', () => {
+  resetPracticeRecording();
+  startPracticeRecording();
+});
+document.getElementById('practice-check').addEventListener('click', checkPracticeAnswer);
+document.getElementById('practice-replay').addEventListener('click', playQuestion);
+
+document.getElementById('ai-keys-save').addEventListener('click', () => {
+  const g = document.getElementById('groq-key').value.trim();
+  const d = document.getElementById('deepseek-key').value.trim();
+  try {
+    localStorage.setItem(GROQ_KEY_STORE, g);
+    localStorage.setItem(DEEPSEEK_KEY_STORE, d);
+  } catch (e) {}
+  refreshAiKeysUI();
+});
+document.getElementById('ai-keys-forget').addEventListener('click', () => {
+  try {
+    localStorage.removeItem(GROQ_KEY_STORE);
+    localStorage.removeItem(DEEPSEEK_KEY_STORE);
+  } catch (e) {}
+  document.getElementById('groq-key').value = '';
+  document.getElementById('deepseek-key').value = '';
+  refreshAiKeysUI();
+});
+document.getElementById('practice-soft').addEventListener('click', () => {
+  try { localStorage.setItem(PRACTICE_MODE_STORE, 'soft'); } catch (e) {}
+  paintPracticeMode();
+});
+document.getElementById('practice-strict').addEventListener('click', () => {
+  try { localStorage.setItem(PRACTICE_MODE_STORE, 'strict'); } catch (e) {}
+  paintPracticeMode();
+});
+refreshAiKeysUI();
 
 // Версия плеера: отпечаток сборки из <meta name="ss-build">.
 // Сравниваем со свежим player.html с сервера — так видно, что вышла новая сборка.
@@ -5267,6 +6187,238 @@ def build_lesson_bytes(mp3, timeline, favorite=None, marks=None):
         z.writestr("lesson.json", json.dumps(data, ensure_ascii=False))
         z.write(clean, "audio.mp3")
     return buf.getvalue()
+
+
+# --- Practice: вопросы по уроку -------------------------------------------
+# Промты оценки редактируются в десктопе и выгружаются в docs/prompts.json.
+# Плеер добавляет к ним жёсткую схему ответа, чтобы JSON не ломался.
+DEFAULT_EVAL_PROMPTS = {
+    "soft": (
+        "You are a friendly English tutor. The student has just listened to a short text "
+        "and answered a comprehension question out loud. Judge the answer by meaning, not "
+        "by exact wording. Ignore spelling, capitalization and speech-recognition errors. "
+        "Be encouraging: start with what the student got right, then mention at most one or "
+        "two important gaps. For grammar, point out at most two clear errors that change or "
+        "obscure meaning; skip small slips. Finish with one short, practical tip."
+    ),
+    "strict": (
+        "You are a strict but fair English teacher. The student has just listened to a short "
+        "text and answered a comprehension question out loud. Judge the answer by meaning, not "
+        "by exact wording. Speech-recognition errors are not the student's mistakes; ignore "
+        "them. List every important gap in content. For grammar, list up to four clear errors "
+        "with a correction. Do not praise unless the answer is genuinely strong. Finish with "
+        "one precise recommendation."
+    ),
+}
+
+QUIZ_SYSTEM_PROMPT = (
+    "You write comprehension questions for English listening lessons. "
+    "Return only a JSON object, with no explanations and no markdown."
+)
+
+QUIZ_USER_PROMPT = (
+    'The lesson is called "{{TITLE}}".\n\n'
+    "Here is the lesson text, phrase by phrase:\n\n{{PHRASES}}\n\n"
+    "Write 4 questions that check whether the listener understood the text.\n"
+    "Rules:\n"
+    "- Mix one main-idea question, two detail questions and one inference question.\n"
+    "- Ask only about information that is stated or clearly implied in the text.\n"
+    "- Do not ask yes/no questions and do not reveal the answer in the question.\n"
+    "- Use natural B1-B2 English.\n"
+    "- For each question give 2-3 short expected answer points and the numbers of the "
+    "phrases that support the answer.\n"
+    'Return only JSON in this shape: '
+    '{"questions":[{"type":"gist|detail|inference","text":"...",'
+    '"points":["...","..."],"phrases":[1,3]}]}'
+)
+
+
+def _json_from_text(text):
+    """Достаёт JSON из ответа нейросети, даже если тот обёрнут в ```."""
+    s = str(text or "").strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```[a-zA-Z]*\s*", "", s)
+        s = re.sub(r"\s*```$", "", s).strip()
+    try:
+        return json.loads(s)
+    except Exception:
+        m = re.search(r"\{.*\}", s, re.S)
+        if not m:
+            raise
+        return json.loads(m.group(0))
+
+
+def deepseek_chat(api_key, messages, temperature=0.6, max_tokens=1600, timeout=90):
+    """Запрос к DeepSeek. Возвращает текст ответа модели."""
+    if not api_key:
+        raise RuntimeError("не задан ключ DeepSeek")
+    payload = {
+        "model": DEEPSEEK_MODEL,
+        "messages": messages,
+        "temperature": float(temperature),
+        "max_tokens": int(max_tokens),
+        "stream": False,
+        "response_format": {"type": "json_object"},
+    }
+    req = urllib.request.Request(
+        DEEPSEEK_URL, data=json.dumps(payload).encode("utf-8"), method="POST",
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {api_key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", "ignore")[:300]
+        except Exception:
+            pass
+        if e.code == 401:
+            raise RuntimeError("DeepSeek: ключ не принят (401)") from None
+        if e.code == 402:
+            raise RuntimeError("DeepSeek: на счёте API закончились средства (402)") from None
+        if e.code == 429:
+            raise RuntimeError("DeepSeek: слишком много запросов (429)") from None
+        raise RuntimeError(f"DeepSeek: ошибка {e.code} {detail}".strip()) from None
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"DeepSeek: нет связи ({e.reason})") from None
+    try:
+        return data["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        raise RuntimeError("DeepSeek вернул неожиданный ответ") from None
+
+
+def normalize_quiz_questions(raw, phrase_count):
+    """Проверяет вопросы от нейросети и приводит их к одному виду."""
+    items = raw.get("questions") if isinstance(raw, dict) else raw
+    if not isinstance(items, list):
+        raise ValueError("в ответе нет списка questions")
+    out = []
+    for q in items:
+        if not isinstance(q, dict):
+            continue
+        kind = str(q.get("type") or "").strip().lower()
+        if kind not in ("gist", "detail", "inference"):
+            kind = "detail"
+        text = re.sub(r"\s+", " ", str(q.get("text") or "")).strip()
+        if not text:
+            continue
+        if not text.endswith("?"):
+            text += "?"
+        points = []
+        for p in q.get("points") or []:
+            p = re.sub(r"\s+", " ", str(p)).strip()
+            if p and p not in points:
+                points.append(p)
+        if not points:
+            continue
+        phrases = []
+        for p in q.get("phrases") or []:
+            try:
+                n = int(p)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= n <= phrase_count and n not in phrases:
+                phrases.append(n)
+        out.append({"type": kind, "text": text,
+                    "points": points[:3], "phrases": phrases[:4]})
+    if not 3 <= len(out) <= 5:
+        raise ValueError(f"нужно 3-5 вопросов, получено {len(out)}")
+    return out
+
+
+def generate_quiz_questions(api_key, title, texts):
+    """Просит DeepSeek составить вопросы по тексту урока."""
+    lines = []
+    for i, t in enumerate(texts or [], 1):
+        t = re.sub(r"\s+", " ", str(t)).strip()
+        if t:
+            lines.append(f"{i}. {t}")
+    if len(lines) < 2:
+        raise RuntimeError("в уроке слишком мало текста для вопросов")
+    user = QUIZ_USER_PROMPT.replace("{{TITLE}}", title).replace("{{PHRASES}}", "\n".join(lines))
+    base = [{"role": "system", "content": QUIZ_SYSTEM_PROMPT},
+            {"role": "user", "content": user}]
+    last = None
+    for attempt in range(2):
+        messages = list(base)
+        if attempt:
+            messages[-1] = {"role": "user", "content": user + (
+                "\n\nIMPORTANT: your previous reply was not valid JSON for the required "
+                f"shape ({last}). Return only the JSON object with 3-5 questions.")}
+        raw = deepseek_chat(api_key, messages, temperature=0.6 + 0.2 * attempt)
+        try:
+            return normalize_quiz_questions(_json_from_text(raw), len(texts or []))
+        except Exception as e:
+            last = e
+    raise RuntimeError(f"DeepSeek не дал корректные вопросы: {last}")
+
+
+def synth_quiz_audio(text, engine, voice, out_path, eleven_key=None):
+    """Озвучивает вопрос тем же движком и голосом, что и урок."""
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if engine == "eleven":
+            if not eleven_key:
+                raise RuntimeError("нет ключа ElevenLabs")
+            core.synth_elevenlabs(text, voice, eleven_key, str(out_path))
+        else:
+            import edge_tts
+            asyncio.run(edge_tts.Communicate(text, voice or VOICES[0]).save(str(out_path)))
+    except Exception as e:
+        raise RuntimeError(f"озвучка вопроса не удалась: {e}") from None
+    if not out_path.exists() or out_path.stat().st_size < 800:
+        raise RuntimeError("озвучка вопроса получилась пустой")
+    return out_path
+
+
+def build_quiz_payload(key, timeline, questions):
+    """quiz.json: вопросы, опорные пункты и ссылки на фразы урока."""
+    return {
+        "version": QUIZ_VERSION,
+        "lesson": key,
+        "title": key,
+        "stamp": int(time.time()),
+        "n": len(timeline.get("texts") or []),
+        "engine": timeline.get("engine") or "edge",
+        "voice": timeline.get("voice") or "",
+        "questions": [
+            {"id": f"q{i + 1}", "type": q["type"], "text": q["text"],
+             "audio": f"q{i + 1}.mp3", "points": q["points"],
+             "phrases": q["phrases"]}
+            for i, q in enumerate(questions)
+        ],
+    }
+
+
+def quiz_slug(key):
+    """Имя файла вопросов — то же правило, что у .lesson."""
+    slug = re.sub(r"[^\w\-. ]+", "_", str(key)).strip()
+    return slug or "lesson"
+
+
+def upload_quiz(token, repo, branch, folder, slug, quiz, audio_paths):
+    """Заливает вопросы и их озвучку. Сначала аудио, потом JSON."""
+    base = (folder.strip("/") + "/quiz") if folder.strip("/") else "quiz"
+    for i, path in enumerate(audio_paths, 1):
+        github_put_file(token, repo, branch, f"{base}/{slug}/q{i}.mp3",
+                        Path(path).read_bytes(), f"Practice audio: {slug} q{i}")
+    github_put_file(token, repo, branch, f"{base}/{slug}.json",
+                    json.dumps(quiz, ensure_ascii=False, indent=1).encode("utf-8"),
+                    f"Practice questions: {slug}")
+
+
+def upload_practice_prompts(token, repo, branch, folder, prompts):
+    """Выгружает редактируемые промты оценки в docs/prompts.json."""
+    data = {"version": 1, "modes": {
+        "soft": prompts.get("soft") or DEFAULT_EVAL_PROMPTS["soft"],
+        "strict": prompts.get("strict") or DEFAULT_EVAL_PROMPTS["strict"],
+    }}
+    path = (folder.strip("/") + "/prompts.json") if folder.strip("/") else "prompts.json"
+    github_put_file(token, repo, branch, path,
+                    json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8"),
+                    "Practice: evaluation prompts")
 
 
 def export_vlc(mp3, timeline, outdir):
@@ -7805,6 +8957,11 @@ def run_gui(problems, dnd):
     export_menu.add_command(label="🔄  Обновить плеер на GitHub",
                             command=lambda: update_player_click())
     export_menu.add_separator()
+    export_menu.add_command(label="🧠  Подготовить вопросы (Practice)",
+                            command=lambda: generate_quizzes())
+    export_menu.add_command(label="🧠  Practice: ключ и промты",
+                            command=lambda: practice_settings_dialog())
+    export_menu.add_separator()
     export_menu.add_command(label="⤓  Для VLC (mp4 + субтитры)",
                             command=lambda: export_for_vlc())
     export_btn = ttk.Button(acts, text="Экспорт ▾", style="Accent.TButton",
@@ -7999,6 +9156,16 @@ def run_gui(problems, dnd):
                     preview_btn.configure(state="normal")
                     status_var.set("Выгрузка уроков формата 2 не удалась")
                     err(f"Не удалось выгрузить уроки формата 2:\n{m[1]}")
+                elif m[0] == "quiz_done":
+                    done, total, failed = m[1], m[2], m[3]
+                    was_cancelled = len(m) > 4 and m[4]
+                    unlock_controls()
+                    if was_cancelled:
+                        status_var.set(f"Подготовка вопросов остановлена: {done} из {total}")
+                    else:
+                        tail = f" · ошибок: {failed}" if failed else ""
+                        status_var.set(f"Вопросы Practice готовы: {done} из {total}{tail}")
+                        log_line(f"🧠 Practice: готово {done} из {total}{tail}")
                 elif m[0] == "vlc_done":
                     done, total, base_dir = m[1], m[2], m[3]
                     was_cancelled = len(m) > 4 and m[4]
@@ -8755,6 +9922,193 @@ def run_gui(problems, dnd):
             dlg.geometry(f"+{max(0, x)}+{max(0, y)}")
         except tk.TclError:
             pass
+
+    def practice_settings_dialog():
+        """Ключ DeepSeek и промты оценки. Промты уходят в docs/prompts.json."""
+        p = P()
+        dlg = tk.Toplevel(root)
+        dlg.title("Practice: ключ и промты")
+        dlg.configure(bg=p["app"])
+        dlg.transient(root)
+        tk.Label(dlg, text="Ключ DeepSeek нужен только на компьютере — для генерации вопросов.\n"
+                           "Ключи Groq и DeepSeek для телефона вводятся в настройках плеера.",
+                 bg=p["app"], fg=p["text"], font=F_UI, anchor="w", justify="left",
+                 wraplength=680).pack(fill="x", padx=18, pady=(16, 8))
+        key_row = tk.Frame(dlg, bg=p["app"])
+        key_row.pack(fill="x", padx=18)
+        key_row.columnconfigure(1, weight=1)
+        key_var = tk.StringVar(value=load_deepseek_key())
+        tk.Label(key_row, text="Ключ DeepSeek", bg=p["app"], fg=p["muted"],
+                 font=F_UI, anchor="w").grid(row=0, column=0, sticky="w", pady=4)
+        ttk.Entry(key_row, textvariable=key_var, show="•").grid(
+            row=0, column=1, sticky="ew", padx=(10, 0), pady=4)
+
+        saved = settings.get("practice_prompts") or {}
+        soft0 = saved.get("soft") or DEFAULT_EVAL_PROMPTS["soft"]
+        strict0 = saved.get("strict") or DEFAULT_EVAL_PROMPTS["strict"]
+
+        def prompt_box(title, value, row):
+            tk.Label(dlg, text=title, bg=p["app"], fg=p["muted"], font=F_UI,
+                     anchor="w").pack(fill="x", padx=18, pady=(10, 0))
+            wrap = tk.Frame(dlg, bg=p["app"])
+            wrap.pack(fill="both", expand=True, padx=18)
+            txt = tk.Text(wrap, height=7, width=78, wrap="word", bd=0, relief="flat",
+                          font=("Segoe UI", 9), padx=8, pady=6,
+                          bg=p["logbg"], fg=p["text"], insertbackground=p["text"],
+                          highlightthickness=1, highlightbackground=p["border"],
+                          selectbackground=p["sel"])
+            sb = ttk.Scrollbar(wrap, orient="vertical", command=txt.yview)
+            txt.configure(yscrollcommand=sb.set)
+            sb.pack(side="right", fill="y")
+            txt.pack(side="left", fill="both", expand=True)
+            txt.insert("1.0", value)
+            return txt
+
+        soft_text = prompt_box("Промт мягкой оценки (по умолчанию)", soft0, 1)
+        strict_text = prompt_box("Промт строгой оценки", strict0, 2)
+        tk.Label(dlg, text="Плеер сам добавляет к промту жёсткую схему JSON-ответа, "
+                           "поэтому менять только текст оценки безопасно.",
+                 bg=p["app"], fg=p["muted"], font=F_SMALL, anchor="w", justify="left",
+                 wraplength=680).pack(fill="x", padx=18, pady=(8, 0))
+        status = tk.StringVar(value="Промты сохраняются на этом компьютере и выгружаются в плеер.")
+        tk.Label(dlg, textvariable=status, bg=p["app"], fg=p["muted"], font=F_SMALL,
+                 anchor="w", justify="left", wraplength=680).pack(fill="x", padx=18, pady=(8, 0))
+
+        def collect():
+            settings["practice_prompts"] = {
+                "soft": soft_text.get("1.0", "end").strip() or DEFAULT_EVAL_PROMPTS["soft"],
+                "strict": strict_text.get("1.0", "end").strip() or DEFAULT_EVAL_PROMPTS["strict"],
+            }
+            save_settings(settings)
+            save_deepseek_key(key_var.get().strip())
+
+        def restore():
+            soft_text.delete("1.0", "end")
+            soft_text.insert("1.0", DEFAULT_EVAL_PROMPTS["soft"])
+            strict_text.delete("1.0", "end")
+            strict_text.insert("1.0", DEFAULT_EVAL_PROMPTS["strict"])
+            status.set("Вернул промты по умолчанию. Нажмите «Сохранить», чтобы применить.")
+
+        def save():
+            collect()
+            token = load_github_key()
+            if not token:
+                status.set("Сохранено на этом компьютере. Чтобы телефон получил промты, "
+                           "нужен токен GitHub (Экспорт → настройки выгрузки).")
+                return
+            status.set("Выгружаю промты…")
+
+            def run():
+                try:
+                    upload_practice_prompts(
+                        token, settings["github_repo"], settings["github_branch"],
+                        settings["github_dir"], settings["practice_prompts"])
+                    q.put(("gh_check", True, "Промты выгружены: телефон получит их при открытии Practice."))
+                except Exception as e:
+                    q.put(("gh_check", False, f"Не удалось выгрузить промты: {e}"))
+
+            threading.Thread(target=run, daemon=True).start()
+
+        def on_check(ok, text):
+            try:
+                if dlg.winfo_exists():
+                    status.set(text)
+            except tk.TclError:
+                pass
+
+        dlg._gh_check = on_check
+        row_btns = tk.Frame(dlg, bg=p["app"])
+        row_btns.pack(fill="x", padx=18, pady=(12, 16))
+        ttk.Button(row_btns, text="Закрыть", command=dlg.destroy).pack(side="right")
+        ttk.Button(row_btns, text="По умолчанию", command=restore).pack(side="right", padx=8)
+        ttk.Button(row_btns, text="Сохранить", style="Accent.TButton",
+                   command=save).pack(side="right", padx=8)
+        dlg.update_idletasks()
+        try:
+            x = root.winfo_rootx() + (root.winfo_width() - dlg.winfo_reqwidth()) // 2
+            y = root.winfo_rooty() + (root.winfo_height() - dlg.winfo_reqheight()) // 3
+            dlg.geometry(f"+{max(0, x)}+{max(0, y)}")
+        except tk.TclError:
+            pass
+
+    def generate_quizzes():
+        """Готовит вопросы Practice по урокам, у которых есть аудио и тайминги."""
+        if busy["mode"]:
+            warn("Дождитесь завершения текущей операции.")
+            return
+        if not files:
+            warn("Сначала добавьте файлы .ss.")
+            return
+        sel = [int(i) for i in tree.selection()]
+        indices = sel or list(range(len(files)))
+        ready = []
+        for i in indices:
+            if not 0 <= i < len(files):
+                continue
+            f = files[i]
+            mp3 = mp3_for(f)
+            tl = sp.load_timeline(str(mp3))
+            if not mp3.exists():
+                log_line(f"⚠ {Path(f).name}: аудио не создано")
+                continue
+            if tl is None:
+                log_line(f"⚠ {Path(f).name}: нет таймингов — создайте аудио заново")
+                continue
+            ready.append((Path(f).name, mp3, tl))
+        if not ready:
+            status_var.set("Нечего готовить для Practice")
+            return
+        api_key = load_deepseek_key()
+        if not api_key:
+            practice_settings_dialog()
+            warn("Вставьте ключ DeepSeek в окне Practice и повторите.")
+            return
+        token = load_github_key()
+        if not token:
+            github_settings_dialog()
+            warn("Вставьте токен GitHub и нажмите «Сохранить», затем повторите.")
+            return
+        repo = settings.get("github_repo") or GITHUB_DEFAULT_REPO
+        branch = settings.get("github_branch") or GITHUB_DEFAULT_BRANCH
+        folder = (settings.get("github_dir") or GITHUB_DEFAULT_DIR).strip("/")
+        eleven_key = load_eleven_key()
+        cancel.clear()
+        busy["mode"] = "quiz"
+        bar["value"], bar["maximum"] = 0, len(ready)
+        gen_all_btn.configure(state="disabled")
+        gen_sel_btn.configure(state="disabled")
+        export_btn.configure(state="disabled")
+        preview_btn.configure(state="disabled")
+        cancel_btn.configure(state="normal")
+        status_var.set("Готовлю вопросы Practice…")
+
+        def worker():
+            done = failed = 0
+            for k, (name, mp3, tl) in enumerate(ready, 1):
+                if cancel.is_set():
+                    break
+                key = Path(mp3).stem
+                try:
+                    q.put(("log", f"🧠 {key}: придумываю вопросы…"))
+                    questions = generate_quiz_questions(api_key, key, tl.get("texts") or [])
+                    with tempfile.TemporaryDirectory(prefix="ss_quiz_") as tmp:
+                        audio = []
+                        for i, item in enumerate(questions, 1):
+                            path = Path(tmp) / f"q{i}.mp3"
+                            synth_quiz_audio(item["text"], tl.get("engine") or "edge",
+                                             tl.get("voice") or "", path, eleven_key)
+                            audio.append(path)
+                        quiz = build_quiz_payload(key, tl, questions)
+                        upload_quiz(token, repo, branch, folder, quiz_slug(key), quiz, audio)
+                    done += 1
+                    q.put(("log", f"✔ {key}: {len(questions)} вопросов"))
+                except Exception as e:
+                    failed += 1
+                    q.put(("log", f"✖ {key}: {e}"))
+                q.put(("progress", k, len(ready), f"Practice: {name}"))
+            q.put(("quiz_done", done, len(ready), failed, cancel.is_set()))
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def stop():
         cancel.set()

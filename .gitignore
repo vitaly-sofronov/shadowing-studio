@@ -26,6 +26,9 @@ github.key
 
 # Уроки в плеере загружаются в GitHub через API, локальные копии в git не нужны
 docs/*.lesson
+# Вопросы Practice и промты тоже выгружаются через API
+docs/quiz/
+docs/prompts.json
 # Служебная папка от старых версий плеера
 player.html/
 
