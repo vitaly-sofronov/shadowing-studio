@@ -10072,6 +10072,16 @@ def run_gui(problems, dnd):
         branch = settings.get("github_branch") or GITHUB_DEFAULT_BRANCH
         folder = (settings.get("github_dir") or GITHUB_DEFAULT_DIR).strip("/")
         eleven_key = load_eleven_key()
+        # Уроки, которые уже есть в манифесте плеера. Если урока там нет,
+        # вопросы выгрузятся, но на телефоне практика не появится —
+        # предупредим об этом в журнале.
+        published = set()
+        try:
+            manifest = github_get_json(token, repo, branch, f"{folder}/lessons.json")
+            if isinstance(manifest, dict) and isinstance(manifest.get("lessons"), list):
+                published = {x.get("key") for x in manifest["lessons"] if isinstance(x, dict)}
+        except Exception:
+            published = set()
         cancel.clear()
         busy["mode"] = "quiz"
         bar["value"], bar["maximum"] = 0, len(ready)
@@ -10102,6 +10112,9 @@ def run_gui(problems, dnd):
                         upload_quiz(token, repo, branch, folder, quiz_slug(key), quiz, audio)
                     done += 1
                     q.put(("log", f"✔ {key}: {len(questions)} вопросов"))
+                    if key not in published:
+                        q.put(("log", f"⚠ {key}: урока ещё нет в плеере — выгрузите его "
+                                      f"через «В плеер (GitHub)», иначе Practice не появится"))
                 except Exception as e:
                     failed += 1
                     q.put(("log", f"✖ {key}: {e}"))
