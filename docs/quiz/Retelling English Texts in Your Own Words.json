@@ -1,0 +1,73 @@
+{
+ "version": 1,
+ "lesson": "Retelling English Texts in Your Own Words",
+ "title": "Retelling English Texts in Your Own Words",
+ "stamp": 1796639444,
+ "n": 45,
+ "engine": "edge",
+ "voice": "en-GB-RyanNeural",
+ "questions": [
+  {
+   "id": "q1",
+   "type": "gist",
+   "text": "What is the main point the speaker makes about retelling a text in your own words?",
+   "audio": "q1.mp3",
+   "points": [
+    "It helps close the gap between understanding and speaking.",
+    "It forces you to rebuild sentences and make choices.",
+    "The struggle makes the language stick."
+   ],
+   "phrases": [
+    2,
+    3,
+    4,
+    8
+   ]
+  },
+  {
+   "id": "q2",
+   "type": "detail",
+   "text": "According to the speaker, what should you do each day to practise retelling?",
+   "audio": "q2.mp3",
+   "points": [
+    "Do it for two minutes a day.",
+    "Record yourself.",
+    "Listen back and notice what you would say differently."
+   ],
+   "phrases": [
+    14,
+    15
+   ]
+  },
+  {
+   "id": "q3",
+   "type": "detail",
+   "text": "What does the speaker say happens when you reach for a word and it isn't there?",
+   "audio": "q3.mp3",
+   "points": [
+    "You find another way round.",
+    "The struggle helps you remember it."
+   ],
+   "phrases": [
+    7,
+    8
+   ]
+  },
+  {
+   "id": "q4",
+   "type": "inference",
+   "text": "Why does the speaker say that paying attention as you go matters more than getting it perfect?",
+   "audio": "q4.mp3",
+   "points": [
+    "Nobody is marking you, so it is just practice.",
+    "The focus is on practising the act of explaining, not on accuracy.",
+    "It trains you to keep the thread and link ideas."
+   ],
+   "phrases": [
+    10,
+    12,
+    13
+   ]
+  }
+ ]
+}
