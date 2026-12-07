@@ -87,6 +87,11 @@ GITHUB_KEY_FILE = APP_DIR / "github.key"
 GITHUB_DEFAULT_REPO = "vitaly-sofronov/shadowing-studio"
 GITHUB_DEFAULT_BRANCH = "main"
 GITHUB_DEFAULT_DIR = "docs"
+# Practice: вопросы по уроку и их оценка
+DEEPSEEK_KEY_FILE = APP_DIR / "deepseek.key"
+DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
+DEEPSEEK_MODEL = "deepseek-chat"
+QUIZ_VERSION = 1
 
 VOICES = [
     "en-GB-RyanNeural", "en-GB-SoniaNeural", "en-GB-ThomasNeural",
@@ -288,6 +293,25 @@ def save_eleven_key(key):
         return True
     except Exception as e:
         log_event(f"Не удалось сохранить ключ ElevenLabs: {e}")
+        return False
+
+
+def load_deepseek_key():
+    try:
+        if DEEPSEEK_KEY_FILE.exists():
+            return DEEPSEEK_KEY_FILE.read_text(encoding="utf-8").strip()
+    except Exception:
+        pass
+    return os.environ.get("DEEPSEEK_API_KEY", "").strip()
+
+
+def save_deepseek_key(key):
+    try:
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(DEEPSEEK_KEY_FILE, (key or "").strip())
+        return True
+    except Exception as e:
+        log_event(f"Не удалось сохранить ключ DeepSeek: {e}")
         return False
 
 
@@ -5269,6 +5293,238 @@ def build_lesson_bytes(mp3, timeline, favorite=None, marks=None):
     return buf.getvalue()
 
 
+# --- Practice: вопросы по уроку -------------------------------------------
+# Промты оценки редактируются в десктопе и выгружаются в docs/prompts.json.
+# Плеер добавляет к ним жёсткую схему ответа, чтобы JSON не ломался.
+DEFAULT_EVAL_PROMPTS = {
+    "soft": (
+        "You are a friendly English tutor. The student has just listened to a short text "
+        "and answered a comprehension question out loud. Judge the answer by meaning, not "
+        "by exact wording. Ignore spelling, capitalization and speech-recognition errors. "
+        "Be encouraging: start with what the student got right, then mention at most one or "
+        "two important gaps. For grammar, point out at most two clear errors that change or "
+        "obscure meaning; skip small slips. Finish with one short, practical tip."
+    ),
+    "strict": (
+        "You are a strict but fair English teacher. The student has just listened to a short "
+        "text and answered a comprehension question out loud. Judge the answer by meaning, not "
+        "by exact wording. Speech-recognition errors are not the student's mistakes; ignore "
+        "them. List every important gap in content. For grammar, list up to four clear errors "
+        "with a correction. Do not praise unless the answer is genuinely strong. Finish with "
+        "one precise recommendation."
+    ),
+}
+
+QUIZ_SYSTEM_PROMPT = (
+    "You write comprehension questions for English listening lessons. "
+    "Return only a JSON object, with no explanations and no markdown."
+)
+
+QUIZ_USER_PROMPT = (
+    'The lesson is called "{{TITLE}}".\n\n'
+    "Here is the lesson text, phrase by phrase:\n\n{{PHRASES}}\n\n"
+    "Write 4 questions that check whether the listener understood the text.\n"
+    "Rules:\n"
+    "- Mix one main-idea question, two detail questions and one inference question.\n"
+    "- Ask only about information that is stated or clearly implied in the text.\n"
+    "- Do not ask yes/no questions and do not reveal the answer in the question.\n"
+    "- Use natural B1-B2 English.\n"
+    "- For each question give 2-3 short expected answer points and the numbers of the "
+    "phrases that support the answer.\n"
+    'Return only JSON in this shape: '
+    '{"questions":[{"type":"gist|detail|inference","text":"...",'
+    '"points":["...","..."],"phrases":[1,3]}]}'
+)
+
+
+def _json_from_text(text):
+    """Достаёт JSON из ответа нейросети, даже если тот обёрнут в ```."""
+    s = str(text or "").strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```[a-zA-Z]*\s*", "", s)
+        s = re.sub(r"\s*```$", "", s).strip()
+    try:
+        return json.loads(s)
+    except Exception:
+        m = re.search(r"\{.*\}", s, re.S)
+        if not m:
+            raise
+        return json.loads(m.group(0))
+
+
+def deepseek_chat(api_key, messages, temperature=0.6, max_tokens=1600, timeout=90):
+    """Запрос к DeepSeek. Возвращает текст ответа модели."""
+    if not api_key:
+        raise RuntimeError("не задан ключ DeepSeek")
+    payload = {
+        "model": DEEPSEEK_MODEL,
+        "messages": messages,
+        "temperature": float(temperature),
+        "max_tokens": int(max_tokens),
+        "stream": False,
+        "response_format": {"type": "json_object"},
+    }
+    req = urllib.request.Request(
+        DEEPSEEK_URL, data=json.dumps(payload).encode("utf-8"), method="POST",
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {api_key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", "ignore")[:300]
+        except Exception:
+            pass
+        if e.code == 401:
+            raise RuntimeError("DeepSeek: ключ не принят (401)") from None
+        if e.code == 402:
+            raise RuntimeError("DeepSeek: на счёте API закончились средства (402)") from None
+        if e.code == 429:
+            raise RuntimeError("DeepSeek: слишком много запросов (429)") from None
+        raise RuntimeError(f"DeepSeek: ошибка {e.code} {detail}".strip()) from None
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"DeepSeek: нет связи ({e.reason})") from None
+    try:
+        return data["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        raise RuntimeError("DeepSeek вернул неожиданный ответ") from None
+
+
+def normalize_quiz_questions(raw, phrase_count):
+    """Проверяет вопросы от нейросети и приводит их к одному виду."""
+    items = raw.get("questions") if isinstance(raw, dict) else raw
+    if not isinstance(items, list):
+        raise ValueError("в ответе нет списка questions")
+    out = []
+    for q in items:
+        if not isinstance(q, dict):
+            continue
+        kind = str(q.get("type") or "").strip().lower()
+        if kind not in ("gist", "detail", "inference"):
+            kind = "detail"
+        text = re.sub(r"\s+", " ", str(q.get("text") or "")).strip()
+        if not text:
+            continue
+        if not text.endswith("?"):
+            text += "?"
+        points = []
+        for p in q.get("points") or []:
+            p = re.sub(r"\s+", " ", str(p)).strip()
+            if p and p not in points:
+                points.append(p)
+        if not points:
+            continue
+        phrases = []
+        for p in q.get("phrases") or []:
+            try:
+                n = int(p)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= n <= phrase_count and n not in phrases:
+                phrases.append(n)
+        out.append({"type": kind, "text": text,
+                    "points": points[:3], "phrases": phrases[:4]})
+    if not 3 <= len(out) <= 5:
+        raise ValueError(f"нужно 3-5 вопросов, получено {len(out)}")
+    return out
+
+
+def generate_quiz_questions(api_key, title, texts):
+    """Просит DeepSeek составить вопросы по тексту урока."""
+    lines = []
+    for i, t in enumerate(texts or [], 1):
+        t = re.sub(r"\s+", " ", str(t)).strip()
+        if t:
+            lines.append(f"{i}. {t}")
+    if len(lines) < 2:
+        raise RuntimeError("в уроке слишком мало текста для вопросов")
+    user = QUIZ_USER_PROMPT.replace("{{TITLE}}", title).replace("{{PHRASES}}", "\n".join(lines))
+    base = [{"role": "system", "content": QUIZ_SYSTEM_PROMPT},
+            {"role": "user", "content": user}]
+    last = None
+    for attempt in range(2):
+        messages = list(base)
+        if attempt:
+            messages[-1] = {"role": "user", "content": user + (
+                "\n\nIMPORTANT: your previous reply was not valid JSON for the required "
+                f"shape ({last}). Return only the JSON object with 3-5 questions.")}
+        raw = deepseek_chat(api_key, messages, temperature=0.6 + 0.2 * attempt)
+        try:
+            return normalize_quiz_questions(_json_from_text(raw), len(texts or []))
+        except Exception as e:
+            last = e
+    raise RuntimeError(f"DeepSeek не дал корректные вопросы: {last}")
+
+
+def synth_quiz_audio(text, engine, voice, out_path, eleven_key=None):
+    """Озвучивает вопрос тем же движком и голосом, что и урок."""
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if engine == "eleven":
+            if not eleven_key:
+                raise RuntimeError("нет ключа ElevenLabs")
+            core.synth_elevenlabs(text, voice, eleven_key, str(out_path))
+        else:
+            import edge_tts
+            asyncio.run(edge_tts.Communicate(text, voice or VOICES[0]).save(str(out_path)))
+    except Exception as e:
+        raise RuntimeError(f"озвучка вопроса не удалась: {e}") from None
+    if not out_path.exists() or out_path.stat().st_size < 800:
+        raise RuntimeError("озвучка вопроса получилась пустой")
+    return out_path
+
+
+def build_quiz_payload(key, timeline, questions):
+    """quiz.json: вопросы, опорные пункты и ссылки на фразы урока."""
+    return {
+        "version": QUIZ_VERSION,
+        "lesson": key,
+        "title": key,
+        "stamp": int(time.time()),
+        "n": len(timeline.get("texts") or []),
+        "engine": timeline.get("engine") or "edge",
+        "voice": timeline.get("voice") or "",
+        "questions": [
+            {"id": f"q{i + 1}", "type": q["type"], "text": q["text"],
+             "audio": f"q{i + 1}.mp3", "points": q["points"],
+             "phrases": q["phrases"]}
+            for i, q in enumerate(questions)
+        ],
+    }
+
+
+def quiz_slug(key):
+    """Имя файла вопросов — то же правило, что у .lesson."""
+    slug = re.sub(r"[^\w\-. ]+", "_", str(key)).strip()
+    return slug or "lesson"
+
+
+def upload_quiz(token, repo, branch, folder, slug, quiz, audio_paths):
+    """Заливает вопросы и их озвучку. Сначала аудио, потом JSON."""
+    base = (folder.strip("/") + "/quiz") if folder.strip("/") else "quiz"
+    for i, path in enumerate(audio_paths, 1):
+        github_put_file(token, repo, branch, f"{base}/{slug}/q{i}.mp3",
+                        Path(path).read_bytes(), f"Practice audio: {slug} q{i}")
+    github_put_file(token, repo, branch, f"{base}/{slug}.json",
+                    json.dumps(quiz, ensure_ascii=False, indent=1).encode("utf-8"),
+                    f"Practice questions: {slug}")
+
+
+def upload_practice_prompts(token, repo, branch, folder, prompts):
+    """Выгружает редактируемые промты оценки в docs/prompts.json."""
+    data = {"version": 1, "modes": {
+        "soft": prompts.get("soft") or DEFAULT_EVAL_PROMPTS["soft"],
+        "strict": prompts.get("strict") or DEFAULT_EVAL_PROMPTS["strict"],
+    }}
+    path = (folder.strip("/") + "/prompts.json") if folder.strip("/") else "prompts.json"
+    github_put_file(token, repo, branch, path,
+                    json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8"),
+                    "Practice: evaluation prompts")
+
+
 def export_vlc(mp3, timeline, outdir):
     """Готовит урок для телефона в отдельной папке:
     <имя>.mp4 — видео с тремя переключаемыми дорожками субтитров
@@ -7805,6 +8061,11 @@ def run_gui(problems, dnd):
     export_menu.add_command(label="🔄  Обновить плеер на GitHub",
                             command=lambda: update_player_click())
     export_menu.add_separator()
+    export_menu.add_command(label="🧠  Подготовить вопросы (Practice)",
+                            command=lambda: generate_quizzes())
+    export_menu.add_command(label="🧠  Practice: ключ и промты",
+                            command=lambda: practice_settings_dialog())
+    export_menu.add_separator()
     export_menu.add_command(label="⤓  Для VLC (mp4 + субтитры)",
                             command=lambda: export_for_vlc())
     export_btn = ttk.Button(acts, text="Экспорт ▾", style="Accent.TButton",
@@ -7999,6 +8260,16 @@ def run_gui(problems, dnd):
                     preview_btn.configure(state="normal")
                     status_var.set("Выгрузка уроков формата 2 не удалась")
                     err(f"Не удалось выгрузить уроки формата 2:\n{m[1]}")
+                elif m[0] == "quiz_done":
+                    done, total, failed = m[1], m[2], m[3]
+                    was_cancelled = len(m) > 4 and m[4]
+                    unlock_controls()
+                    if was_cancelled:
+                        status_var.set(f"Подготовка вопросов остановлена: {done} из {total}")
+                    else:
+                        tail = f" · ошибок: {failed}" if failed else ""
+                        status_var.set(f"Вопросы Practice готовы: {done} из {total}{tail}")
+                        log_line(f"🧠 Practice: готово {done} из {total}{tail}")
                 elif m[0] == "vlc_done":
                     done, total, base_dir = m[1], m[2], m[3]
                     was_cancelled = len(m) > 4 and m[4]
@@ -8755,6 +9026,193 @@ def run_gui(problems, dnd):
             dlg.geometry(f"+{max(0, x)}+{max(0, y)}")
         except tk.TclError:
             pass
+
+    def practice_settings_dialog():
+        """Ключ DeepSeek и промты оценки. Промты уходят в docs/prompts.json."""
+        p = P()
+        dlg = tk.Toplevel(root)
+        dlg.title("Practice: ключ и промты")
+        dlg.configure(bg=p["app"])
+        dlg.transient(root)
+        tk.Label(dlg, text="Ключ DeepSeek нужен только на компьютере — для генерации вопросов.\n"
+                           "Ключи Groq и DeepSeek для телефона вводятся в настройках плеера.",
+                 bg=p["app"], fg=p["text"], font=F_UI, anchor="w", justify="left",
+                 wraplength=680).pack(fill="x", padx=18, pady=(16, 8))
+        key_row = tk.Frame(dlg, bg=p["app"])
+        key_row.pack(fill="x", padx=18)
+        key_row.columnconfigure(1, weight=1)
+        key_var = tk.StringVar(value=load_deepseek_key())
+        tk.Label(key_row, text="Ключ DeepSeek", bg=p["app"], fg=p["muted"],
+                 font=F_UI, anchor="w").grid(row=0, column=0, sticky="w", pady=4)
+        ttk.Entry(key_row, textvariable=key_var, show="•").grid(
+            row=0, column=1, sticky="ew", padx=(10, 0), pady=4)
+
+        saved = settings.get("practice_prompts") or {}
+        soft0 = saved.get("soft") or DEFAULT_EVAL_PROMPTS["soft"]
+        strict0 = saved.get("strict") or DEFAULT_EVAL_PROMPTS["strict"]
+
+        def prompt_box(title, value, row):
+            tk.Label(dlg, text=title, bg=p["app"], fg=p["muted"], font=F_UI,
+                     anchor="w").pack(fill="x", padx=18, pady=(10, 0))
+            wrap = tk.Frame(dlg, bg=p["app"])
+            wrap.pack(fill="both", expand=True, padx=18)
+            txt = tk.Text(wrap, height=7, width=78, wrap="word", bd=0, relief="flat",
+                          font=("Segoe UI", 9), padx=8, pady=6,
+                          bg=p["logbg"], fg=p["text"], insertbackground=p["text"],
+                          highlightthickness=1, highlightbackground=p["border"],
+                          selectbackground=p["sel"])
+            sb = ttk.Scrollbar(wrap, orient="vertical", command=txt.yview)
+            txt.configure(yscrollcommand=sb.set)
+            sb.pack(side="right", fill="y")
+            txt.pack(side="left", fill="both", expand=True)
+            txt.insert("1.0", value)
+            return txt
+
+        soft_text = prompt_box("Промт мягкой оценки (по умолчанию)", soft0, 1)
+        strict_text = prompt_box("Промт строгой оценки", strict0, 2)
+        tk.Label(dlg, text="Плеер сам добавляет к промту жёсткую схему JSON-ответа, "
+                           "поэтому менять только текст оценки безопасно.",
+                 bg=p["app"], fg=p["muted"], font=F_SMALL, anchor="w", justify="left",
+                 wraplength=680).pack(fill="x", padx=18, pady=(8, 0))
+        status = tk.StringVar(value="Промты сохраняются на этом компьютере и выгружаются в плеер.")
+        tk.Label(dlg, textvariable=status, bg=p["app"], fg=p["muted"], font=F_SMALL,
+                 anchor="w", justify="left", wraplength=680).pack(fill="x", padx=18, pady=(8, 0))
+
+        def collect():
+            settings["practice_prompts"] = {
+                "soft": soft_text.get("1.0", "end").strip() or DEFAULT_EVAL_PROMPTS["soft"],
+                "strict": strict_text.get("1.0", "end").strip() or DEFAULT_EVAL_PROMPTS["strict"],
+            }
+            save_settings(settings)
+            save_deepseek_key(key_var.get().strip())
+
+        def restore():
+            soft_text.delete("1.0", "end")
+            soft_text.insert("1.0", DEFAULT_EVAL_PROMPTS["soft"])
+            strict_text.delete("1.0", "end")
+            strict_text.insert("1.0", DEFAULT_EVAL_PROMPTS["strict"])
+            status.set("Вернул промты по умолчанию. Нажмите «Сохранить», чтобы применить.")
+
+        def save():
+            collect()
+            token = load_github_key()
+            if not token:
+                status.set("Сохранено на этом компьютере. Чтобы телефон получил промты, "
+                           "нужен токен GitHub (Экспорт → настройки выгрузки).")
+                return
+            status.set("Выгружаю промты…")
+
+            def run():
+                try:
+                    upload_practice_prompts(
+                        token, settings["github_repo"], settings["github_branch"],
+                        settings["github_dir"], settings["practice_prompts"])
+                    q.put(("gh_check", True, "Промты выгружены: телефон получит их при открытии Practice."))
+                except Exception as e:
+                    q.put(("gh_check", False, f"Не удалось выгрузить промты: {e}"))
+
+            threading.Thread(target=run, daemon=True).start()
+
+        def on_check(ok, text):
+            try:
+                if dlg.winfo_exists():
+                    status.set(text)
+            except tk.TclError:
+                pass
+
+        dlg._gh_check = on_check
+        row_btns = tk.Frame(dlg, bg=p["app"])
+        row_btns.pack(fill="x", padx=18, pady=(12, 16))
+        ttk.Button(row_btns, text="Закрыть", command=dlg.destroy).pack(side="right")
+        ttk.Button(row_btns, text="По умолчанию", command=restore).pack(side="right", padx=8)
+        ttk.Button(row_btns, text="Сохранить", style="Accent.TButton",
+                   command=save).pack(side="right", padx=8)
+        dlg.update_idletasks()
+        try:
+            x = root.winfo_rootx() + (root.winfo_width() - dlg.winfo_reqwidth()) // 2
+            y = root.winfo_rooty() + (root.winfo_height() - dlg.winfo_reqheight()) // 3
+            dlg.geometry(f"+{max(0, x)}+{max(0, y)}")
+        except tk.TclError:
+            pass
+
+    def generate_quizzes():
+        """Готовит вопросы Practice по урокам, у которых есть аудио и тайминги."""
+        if busy["mode"]:
+            warn("Дождитесь завершения текущей операции.")
+            return
+        if not files:
+            warn("Сначала добавьте файлы .ss.")
+            return
+        sel = [int(i) for i in tree.selection()]
+        indices = sel or list(range(len(files)))
+        ready = []
+        for i in indices:
+            if not 0 <= i < len(files):
+                continue
+            f = files[i]
+            mp3 = mp3_for(f)
+            tl = sp.load_timeline(str(mp3))
+            if not mp3.exists():
+                log_line(f"⚠ {Path(f).name}: аудио не создано")
+                continue
+            if tl is None:
+                log_line(f"⚠ {Path(f).name}: нет таймингов — создайте аудио заново")
+                continue
+            ready.append((Path(f).name, mp3, tl))
+        if not ready:
+            status_var.set("Нечего готовить для Practice")
+            return
+        api_key = load_deepseek_key()
+        if not api_key:
+            practice_settings_dialog()
+            warn("Вставьте ключ DeepSeek в окне Practice и повторите.")
+            return
+        token = load_github_key()
+        if not token:
+            github_settings_dialog()
+            warn("Вставьте токен GitHub и нажмите «Сохранить», затем повторите.")
+            return
+        repo = settings.get("github_repo") or GITHUB_DEFAULT_REPO
+        branch = settings.get("github_branch") or GITHUB_DEFAULT_BRANCH
+        folder = (settings.get("github_dir") or GITHUB_DEFAULT_DIR).strip("/")
+        eleven_key = load_eleven_key()
+        cancel.clear()
+        busy["mode"] = "quiz"
+        bar["value"], bar["maximum"] = 0, len(ready)
+        gen_all_btn.configure(state="disabled")
+        gen_sel_btn.configure(state="disabled")
+        export_btn.configure(state="disabled")
+        preview_btn.configure(state="disabled")
+        cancel_btn.configure(state="normal")
+        status_var.set("Готовлю вопросы Practice…")
+
+        def worker():
+            done = failed = 0
+            for k, (name, mp3, tl) in enumerate(ready, 1):
+                if cancel.is_set():
+                    break
+                key = Path(mp3).stem
+                try:
+                    q.put(("log", f"🧠 {key}: придумываю вопросы…"))
+                    questions = generate_quiz_questions(api_key, key, tl.get("texts") or [])
+                    with tempfile.TemporaryDirectory(prefix="ss_quiz_") as tmp:
+                        audio = []
+                        for i, item in enumerate(questions, 1):
+                            path = Path(tmp) / f"q{i}.mp3"
+                            synth_quiz_audio(item["text"], tl.get("engine") or "edge",
+                                             tl.get("voice") or "", path, eleven_key)
+                            audio.append(path)
+                        quiz = build_quiz_payload(key, tl, questions)
+                        upload_quiz(token, repo, branch, folder, quiz_slug(key), quiz, audio)
+                    done += 1
+                    q.put(("log", f"✔ {key}: {len(questions)} вопросов"))
+                except Exception as e:
+                    failed += 1
+                    q.put(("log", f"✖ {key}: {e}"))
+                q.put(("progress", k, len(ready), f"Practice: {name}"))
+            q.put(("quiz_done", done, len(ready), failed, cancel.is_set()))
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def stop():
         cancel.set()
