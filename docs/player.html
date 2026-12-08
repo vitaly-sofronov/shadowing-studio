@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="4c8aee0236">
+<meta name="ss-build" content="4ce34b8706">
 <title>Lessons</title>
 <style>
   :root {
@@ -257,6 +257,8 @@
     flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
     display: flex; flex-direction: column; gap: 18px; padding: 16px 2px 8px;
     scrollbar-width: none; -ms-overflow-style: none;
+    /* Вертикальная прокрутка остаётся браузеру, горизонтальные жесты — свайпу */
+    touch-action: pan-y;
   }
   .practice-body::-webkit-scrollbar { width: 0; height: 0; }
   #practice-question {
@@ -381,7 +383,6 @@
   .practice-pill.with-ico svg { width: 16px; height: 16px; }
   .practice-phrases { display: flex; flex-direction: column; gap: 8px; }
   .practice-phrase .practice-model-text { padding-top: 6px; }
-  .practice-phrase-ru { color: var(--muted); font-size: 13px; margin-top: 2px; }
   /* Карточка обратной связи — в духе карточки «урок выполнен» */
   .practice-card {
     border: 1px solid var(--line); border-radius: 16px; background: var(--card);
@@ -3364,12 +3365,6 @@ function appendPhraseLinks(parent, q) {
     text.className = 'practice-model-text practice-phrase-text';
     text.hidden = true;
     text.textContent = String(p.en || '');
-    if (p.ru) {
-      const ru = document.createElement('div');
-      ru.className = 'practice-phrase-ru';
-      ru.textContent = String(p.ru);
-      text.appendChild(ru);
-    }
     toggle.addEventListener('click', () => {
       const open = text.hidden;
       text.hidden = !open;
@@ -6251,7 +6246,7 @@ document.getElementById('practice-text-check').addEventListener('click', checkPr
   zone.addEventListener('pointerdown', e => {
     if (!practice.open) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if (e.target.closest('button, textarea, input, a, summary, audio, .practice-player, .practice-track')) return;
+    if (e.target.closest('textarea, input, a, audio, .practice-player, .practice-track')) return;
     sx = e.clientX; sy = e.clientY; active = true; axis = null;
   });
   zone.addEventListener('pointermove', e => {
@@ -6281,6 +6276,13 @@ document.getElementById('practice-text-check').addEventListener('click', checkPr
     else prevPracticeQuestion();
   });
   zone.addEventListener('pointercancel', () => { active = false; axis = null; });
+  // Свайп по кнопке не должен превращаться в её нажатие
+  zone.addEventListener('click', e => {
+    if (Date.now() - practice.swipedAt < 400) {
+      e.stopPropagation();
+      e.preventDefault();
+    }
+  }, true);
 })();
 
 // Экран погас или приложение ушло в фон — останавливаем запись,
