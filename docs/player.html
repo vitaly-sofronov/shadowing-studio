@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="6232f949e1">
+<meta name="ss-build" content="4c8aee0236">
 <title>Lessons</title>
 <style>
   :root {
@@ -379,7 +379,9 @@
   .practice-pill.small { padding: 7px 12px; font-size: 13px; min-height: 36px; }
   .practice-pill.with-ico { display: inline-flex; align-items: center; gap: 7px; }
   .practice-pill.with-ico svg { width: 16px; height: 16px; }
-  .practice-links { display: flex; gap: 8px; flex-wrap: wrap; }
+  .practice-phrases { display: flex; flex-direction: column; gap: 8px; }
+  .practice-phrase .practice-model-text { padding-top: 6px; }
+  .practice-phrase-ru { color: var(--muted); font-size: 13px; margin-top: 2px; }
   /* Карточка обратной связи — в духе карточки «урок выполнен» */
   .practice-card {
     border: 1px solid var(--line); border-radius: 16px; background: var(--card);
@@ -499,6 +501,8 @@
   .practice-sumrow .detail { display: none; padding: 0 14px 12px; flex-direction: column; gap: 10px; }
   .practice-sumrow.open .detail { display: flex; }
   .practice-sumrow .detail .practice-said { font-size: 14px; }
+  .practice-sumrow .detail .practice-cardactions { padding: 0; }
+  .practice-sumrow .detail .practice-pill { min-height: 34px; padding: 6px 12px; font-size: 13px; }
   .done-hint { margin-top: 8px; font-size: 12px; color: var(--accent); }
   .set-link { color: var(--accent); text-decoration: none; }
   .set-link:active { text-decoration: underline; }
@@ -2639,6 +2643,8 @@ function openPractice() {
   if (saved) {
     const r = practice.results.find(x => x.index === practice.order[practice.index]);
     if (r) renderSavedFeedback(practiceQ(), r);
+    else if (practiceAllAnswered()) renderAnsweredActions();
+    else renderResumeActions();
   }
   if (saved && !practice.textMode) setRecStatus('Continued from your last attempt', false);
   try { practiceBodyEl.focus({ preventScroll: true }); } catch (e) {}
@@ -3335,16 +3341,47 @@ function appendPhraseLinks(parent, q) {
   h.className = 'practice-h';
   h.textContent = 'Replay the phrase';
   box.appendChild(h);
-  const row = document.createElement('div');
-  row.className = 'practice-links';
+  const list = document.createElement('div');
+  list.className = 'practice-phrases';
   nums.forEach(n => {
+    const p = DATA.phrases[n - 1] || {};
+    const item = document.createElement('div');
+    item.className = 'practice-phrase';
+    const row = document.createElement('div');
+    row.className = 'practice-modelrow';
     const b = document.createElement('button');
     b.className = 'practice-pill small';
     b.textContent = 'Phrase ' + n;
     b.addEventListener('click', () => replayPracticePhrase(n));
     row.appendChild(b);
+    // Шеврон раскрывает текст фразы — без автозапуска озвучки
+    const toggle = document.createElement('button');
+    toggle.className = 'practice-model-toggle';
+    toggle.setAttribute('aria-label', 'Show phrase text');
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.textContent = '▾';
+    const text = document.createElement('div');
+    text.className = 'practice-model-text practice-phrase-text';
+    text.hidden = true;
+    text.textContent = String(p.en || '');
+    if (p.ru) {
+      const ru = document.createElement('div');
+      ru.className = 'practice-phrase-ru';
+      ru.textContent = String(p.ru);
+      text.appendChild(ru);
+    }
+    toggle.addEventListener('click', () => {
+      const open = text.hidden;
+      text.hidden = !open;
+      toggle.classList.toggle('open', open);
+      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+    row.appendChild(toggle);
+    item.appendChild(row);
+    item.appendChild(text);
+    list.appendChild(item);
   });
-  box.appendChild(row);
+  box.appendChild(list);
   parent.appendChild(box);
 }
 
@@ -3464,12 +3501,67 @@ function gotoPractice(pos) {
   if (!practice.open) return;
   if (pos < 0) return;
   if (pos >= questionsTotal()) { showPracticeSummary(); return; }
+  // Уходим с вопроса, не дослушав его аудио
+  pAudio.pause();
   practice.index = pos;
   renderPracticeQuestion();
   const qi = practice.order[pos];
   const r = practice.results.find(x => x.index === qi);
   if (r) renderSavedFeedback(practiceQ(), r);
+  // Вопрос уже отвечен — сразу показываем кнопки «Try again / Next»
+  else if (practiceAllAnswered()) renderAnsweredActions();
+  else if (practice.resumed) renderResumeActions();
   savePracticeSession();
+}
+
+// Продолжаем с прошлого раза: можно вернуться к последнему ответу или начать заново
+function renderResumeActions() {
+  const box = document.getElementById('practice-feedback');
+  box.hidden = false;
+  box.innerHTML = '';
+  const card = document.createElement('div');
+  card.className = 'practice-card';
+  const p = document.createElement('div');
+  p.className = 'practice-tip';
+  p.textContent = 'Continued from your last attempt. Swipe to review answered questions.';
+  card.appendChild(p);
+  const actions = document.createElement('div');
+  actions.className = 'practice-cardactions';
+  const restart = document.createElement('button');
+  restart.className = 'practice-pill ghost';
+  restart.textContent = 'Start over';
+  restart.addEventListener('click', restartPractice);
+  actions.appendChild(restart);
+  card.appendChild(actions);
+  box.appendChild(card);
+}
+
+// Все вопросы отвечены, но текущий открыт заново: даём перейти дальше или пересдать
+function renderAnsweredActions() {
+  const box = document.getElementById('practice-feedback');
+  box.hidden = false;
+  box.innerHTML = '';
+  const card = document.createElement('div');
+  card.className = 'practice-card';
+  const p = document.createElement('div');
+  p.className = 'practice-tip';
+  p.textContent = 'All questions are answered. Swipe to review them or finish.';
+  card.appendChild(p);
+  appendCardActions(card);
+  box.appendChild(card);
+}
+
+// Из итога возвращаемся к вопросам: назад — на последний, вперёд — на первый.
+// pos — номер вопроса в уроке (как в списке итога).
+function leavePracticeSummary(pos) {
+  if (!practice.open) return;
+  if (document.getElementById('practice-summary').hidden) return;
+  document.getElementById('practice-summary').hidden = true;
+  document.getElementById('practice-question').hidden = false;
+  practice.saved = false;
+  // Возвращаемся к вопросам этой попытки, а не к полному списку
+  const at = practice.order.indexOf(pos);
+  gotoPractice(at < 0 ? 0 : at);
 }
 
 function renderSavedFeedback(q, r) {
@@ -3886,6 +3978,13 @@ function showPracticeSummary() {
     const detail = document.createElement('div');
     detail.className = 'detail';
     appendResultDetails(detail, r, q);
+    // Из итога можно вернуться к любому вопросу и пересдать его
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'practice-pill ghost';
+    open.textContent = r ? 'Open question' : 'Answer question';
+    open.addEventListener('click', () => leavePracticeSummary(i));
+    detail.appendChild(open);
     btn.addEventListener('click', () => row.classList.toggle('open'));
     row.appendChild(btn);
     row.appendChild(detail);
@@ -3984,6 +4083,7 @@ function retryWeakPractice() {
   practice.results = practice.results.filter(r => weak.indexOf(r.index) < 0);
   practice.saved = false;
   practice.dirty = false;
+  practice.resumed = false;
   document.getElementById('practice-summary').hidden = true;
   document.getElementById('practice-question').hidden = false;
   renderPracticeQuestion();
@@ -3997,6 +4097,7 @@ function restartPractice() {
   practice.drafts = {};
   practice.saved = false;
   practice.dirty = false;
+  practice.resumed = false;
   clearPracticeSession();
   document.getElementById('practice-summary').hidden = true;
   document.getElementById('practice-question').hidden = false;
@@ -6142,14 +6243,14 @@ document.getElementById('practice-text').addEventListener('input', e => {
 });
 document.getElementById('practice-text-check').addEventListener('click', checkPracticeText);
 
-// Свайпы влево/вправо по экрану практики листают вопросы
+// Свайпы влево/вправо по экрану практики листают вопросы в любом состоянии:
+// с итога назад — последний вопрос, с итога вперёд — первый.
 (function attachPracticeSwipe() {
   const zone = document.getElementById('practice-body');
   let sx = 0, sy = 0, active = false, axis = null;
   zone.addEventListener('pointerdown', e => {
     if (!practice.open) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if (!document.getElementById('practice-summary').hidden) return;
     if (e.target.closest('button, textarea, input, a, summary, audio, .practice-player, .practice-track')) return;
     sx = e.clientX; sy = e.clientY; active = true; axis = null;
   });
@@ -6171,6 +6272,11 @@ document.getElementById('practice-text-check').addEventListener('click', checkPr
     if (!wasX) return;
     if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy)) return;
     practice.swipedAt = Date.now();
+    const onSummary = !document.getElementById('practice-summary').hidden;
+    if (onSummary) {
+      leavePracticeSummary(dx < 0 ? 0 : practice.order[practice.order.length - 1]);
+      return;
+    }
     if (dx < 0) nextPracticeQuestion();
     else prevPracticeQuestion();
   });
