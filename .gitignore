@@ -37,5 +37,6 @@ player.html/
 venv/
 .idea/
 .vscode/
+tests/node_modules/
 Thumbs.db
 desktop.ini

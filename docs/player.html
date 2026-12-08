@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="63bd7a9cd0">
+<meta name="ss-build" content="6232f949e1">
 <title>Lessons</title>
 <style>
   :root {
@@ -202,63 +202,306 @@
   .done-btn.primary { background: var(--accent); border-color: var(--accent);
     color: var(--accent-ink); font-weight: 600; }
   .done-btn[hidden] { display: none; }
-  /* Practice: вопросы после урока */
+  /* Practice: вопросы после урока. Оформление то же, что у плеера:
+     тёмная тёплая палитра, оранжевый акцент, круглые кнопки и точки прогресса. */
   .practice {
     position: fixed; inset: 0; z-index: 60; display: none; flex-direction: column;
     background: var(--bg); color: var(--text);
-    padding: calc(12px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));
+    padding: calc(10px + env(safe-area-inset-top)) 16px calc(14px + env(safe-area-inset-bottom));
   }
   .practice.open { display: flex; }
   .practice[hidden] { display: none; }
-  .practice-head { display: flex; align-items: center; gap: 10px; }
-  .practice-x {
-    width: 38px; height: 38px; border-radius: 10px; border: 1px solid var(--line);
-    background: var(--card); color: var(--text); font-size: 22px; line-height: 1; cursor: pointer;
+  .practice-head { display: flex; align-items: center; gap: 10px; min-height: 40px; }
+  .practice-headmid {
+    flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column;
+    align-items: center; gap: 6px;
   }
-  .practice-title { font-size: 12px; color: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
+  /* Значок Practice слева — декоративный, на месте логотипа SS в плеере */
+  .practice-logo {
+    flex: 0 0 auto; width: 36px; height: 36px; display: grid; place-items: center;
+    border-radius: 10px; background: var(--accent); color: var(--accent-ink);
+    user-select: none;
+  }
+  .practice-logo svg { width: 19px; height: 19px; }
+  /* Стрелка назад справа — выход из практики */
+  .practice-back {
+    flex: 0 0 auto; width: 40px; height: 40px; display: grid; place-items: center;
+    border: 1px solid var(--line); border-radius: 12px; background: var(--card);
+    color: var(--text); font: inherit; cursor: pointer; padding: 0;
+  }
+  .practice-back svg { width: 20px; height: 20px; }
+  .practice-back:active { background: var(--line); }
+  /* Название урока и бейдж типа вопроса — в одну строку, как заголовок плеера */
+  .practice-title-line {
+    display: flex; align-items: center; gap: 7px;
+    max-width: 100%; min-width: 0;
+  }
+  .practice-name {
+    min-width: 0; flex: 0 1 auto; overflow: hidden;
+    background: none; border: 0; padding: 2px 0; margin: 0;
+    color: inherit; font: inherit; font-size: 14px; font-weight: 600;
+    white-space: nowrap; cursor: default; text-align: left;
+  }
+  .practice-name .mover { margin: 0 auto; }
+  /* Точки вопросов — как точки повторов в плеере */
+  .practice-dots { display: flex; align-items: center; gap: 6px; min-height: 6px; }
+  .practice-dots i {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--line);
+    transition: background .2s ease;
+  }
+  .practice-dots i.full { background: #4ecdc4; }
+  .practice-dots i.partial { background: #e8a04c; }
+  .practice-dots i.none { background: #e05a4f; }
+  .practice-dots i.current { outline: 1px solid var(--muted); outline-offset: 2px; }
   .practice-body {
     flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
-    display: flex; flex-direction: column; gap: 14px; padding-top: 16px;
+    display: flex; flex-direction: column; gap: 18px; padding: 16px 2px 8px;
+    scrollbar-width: none; -ms-overflow-style: none;
   }
-  .practice-q { font-size: 22px; font-weight: 600; line-height: 1.35; }
+  .practice-body::-webkit-scrollbar { width: 0; height: 0; }
+  #practice-question {
+    display: flex; flex-direction: column; gap: 20px;
+    flex: 1 1 auto; min-height: 0;
+  }
+  /* Вопрос стоит по центру свободной зоны, кнопки ответа — внизу, как Play в плеере */
+  .pq-center {
+    flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px; padding: 10px 0;
+  }
+  .practice-qwrap {
+    width: 100%; display: flex; flex-direction: column;
+    align-items: center; gap: 12px; text-align: center;
+  }
   .practice-type {
-    display: inline-block; margin-right: 8px; padding: 2px 8px; border-radius: 8px;
-    border: 1px solid var(--line); color: var(--muted); font-size: 11px;
-    font-weight: 600; letter-spacing: .05em; text-transform: uppercase; vertical-align: middle;
+    flex: 0 0 auto; display: inline-block; padding: 3px 10px; border-radius: 999px;
+    border: 1px solid var(--line); color: var(--muted);
+    font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
   }
-  .practice-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-  .practice-btn {
-    border: 1px solid var(--line); background: var(--card); color: var(--text);
-    border-radius: 12px; padding: 11px 16px; font: inherit; font-size: 14px; cursor: pointer;
-    min-height: 44px;
+  .practice-q {
+    max-width: 100%; font-size: 26px; font-weight: 600; line-height: 1.35;
+    overflow-wrap: anywhere; cursor: pointer;
+    user-select: none; -webkit-user-select: none;
+    transition: font-size .2s ease, color .2s ease;
   }
-  .practice-btn:disabled { opacity: .4; cursor: default; }
-  .practice-btn.primary { background: var(--accent); border-color: var(--accent);
-    color: var(--accent-ink); font-weight: 600; }
-  .practice-btn.rec { border-color: #e05a4f; color: #e05a4f; }
-  .practice-rec { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-  .practice-quiet { font-size: 12px; color: var(--muted); line-height: 1.4; }
-  .practice-audio { width: 100%; height: 40px; }
-  .practice-feedback {
+  .practice-q:active { color: var(--accent); }
+  .practice-q.playing { color: var(--accent); }
+  /* Переключатель «Type instead / Speak instead» — маленькая кнопка под вопросом */
+  .practice-mode-toggle { min-height: 32px; padding: 5px 12px; font-size: 12px; }
+  /* После проверки вопрос сворачивается, чтобы не оттеснять обратную связь */
+  #practice-question.is-checked .pq-center { flex: 0 0 auto; padding: 0; gap: 0; }
+  #practice-question.is-checked .practice-q { font-size: 16px; font-weight: 500; color: var(--muted); cursor: default; }
+  #practice-question.is-checked .practice-qwrap { gap: 8px; }
+  #practice-question.is-checked .practice-mode-toggle { display: none; }
+  #practice-question.is-checked .practice-rec-zone { display: none; }
+  .practice-rec-zone {
+    flex: 0 0 auto; display: flex; flex-direction: column; align-items: center;
+    gap: 12px; padding-bottom: 4px;
+  }
+  /* Текстовый ответ: вместо микрофона — поле ввода и кнопка проверки */
+  .practice-textwrap { width: 100%; display: flex; flex-direction: column; gap: 10px; }
+  .practice-textwrap[hidden] { display: none; }
+  .practice-textarea {
+    width: 100%; min-height: 92px; resize: none;
     border: 1px solid var(--line); border-radius: 14px; background: var(--card);
-    padding: 14px; display: flex; flex-direction: column; gap: 10px;
+    color: var(--text); font: inherit; font-size: 15px; line-height: 1.45;
+    padding: 12px 14px; box-sizing: border-box;
   }
-  .practice-feedback[hidden] { display: none; }
-  .practice-feedback h3 { margin: 0; font-size: 15px; }
-  .practice-feedback ul { margin: 0; padding-left: 20px; font-size: 14px; line-height: 1.5; }
-  .practice-feedback li { margin: 2px 0; }
-  .practice-badge { display: inline-block; padding: 3px 10px; border-radius: 999px;
-    font-size: 12px; font-weight: 700; border: 1px solid currentColor; }
+  .practice-textarea:focus { outline: none; border-color: var(--accent); }
+  .practice-textarea::placeholder { color: var(--muted); }
+  /* Большая круглая кнопка записи — в ритме круглой кнопки Play */
+  .practice-mic {
+    width: 88px; height: 88px; border-radius: 50%; padding: 0;
+    border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink);
+    display: grid; place-items: center; cursor: pointer;
+    transition: background .2s ease, border-color .2s ease, transform .15s ease;
+  }
+  .practice-mic svg { width: 34px; height: 34px; }
+  .practice-mic:active { transform: scale(.95); }
+  .practice-mic:disabled { opacity: .45; cursor: default; }
+  .practice.recording .practice-mic {
+    background: #e05a4f; border-color: #e05a4f; color: #fff;
+    animation: practice-pulse 1.7s ease-out infinite;
+  }
+  @keyframes practice-pulse {
+    0% { box-shadow: 0 0 0 0 rgba(224, 90, 79, .5); }
+    75% { box-shadow: 0 0 0 18px rgba(224, 90, 79, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(224, 90, 79, 0); }
+  }
+  .practice-rec-status {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    flex-wrap: wrap; min-height: 18px; text-align: center;
+    font-size: 13px; color: var(--muted); line-height: 1.4;
+  }
+  .practice-rec-status.warn { color: #e8a04c; }
+  .rec-dot {
+    width: 9px; height: 9px; border-radius: 50%; background: #e05a4f;
+    animation: rec-blink 1.1s ease-in-out infinite;
+  }
+  @keyframes rec-blink { 0%, 100% { opacity: 1; } 50% { opacity: .2; } }
+  .practice-timer {
+    font-size: 15px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums;
+  }
+  /* Прослушивание записи: своя компактная полоса в стиле плеера */
+  .practice-player {
+    width: 100%; max-width: 420px; display: flex; align-items: center; gap: 12px;
+    border: 1px solid var(--line); border-radius: 999px; background: var(--card);
+    padding: 7px 14px 7px 7px;
+  }
+  .practice-playbtn {
+    flex: 0 0 auto; width: 40px; height: 40px; border-radius: 50%; padding: 0;
+    border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink);
+    display: grid; place-items: center; cursor: pointer;
+  }
+  .practice-playbtn svg { width: 18px; height: 18px; }
+  .practice-track {
+    flex: 1 1 auto; height: 24px; display: flex; align-items: center; cursor: pointer;
+    touch-action: none;
+  }
+  .practice-rail { flex: 1 1 auto; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  .practice-fill { width: 0; height: 100%; border-radius: 2px; background: var(--accent); }
+  .practice-time {
+    flex: 0 0 auto; font-size: 12px; color: var(--muted);
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .practice-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; justify-content: center; }
+  .practice-pill {
+    border: 1px solid var(--line); background: transparent; color: var(--text);
+    border-radius: 999px; padding: 10px 18px; font: inherit; font-size: 14px;
+    min-height: 42px; cursor: pointer;
+  }
+  .practice-pill:active { background: var(--card); }
+  .practice-pill:disabled { opacity: .4; cursor: default; }
+  .practice-pill.primary {
+    background: var(--accent); border-color: var(--accent);
+    color: var(--accent-ink); font-weight: 600;
+  }
+  .practice-pill.ghost { border-color: transparent; color: var(--muted); }
+  .practice-pill.small { padding: 7px 12px; font-size: 13px; min-height: 36px; }
+  .practice-pill.with-ico { display: inline-flex; align-items: center; gap: 7px; }
+  .practice-pill.with-ico svg { width: 16px; height: 16px; }
+  .practice-links { display: flex; gap: 8px; flex-wrap: wrap; }
+  /* Карточка обратной связи — в духе карточки «урок выполнен» */
+  .practice-card {
+    border: 1px solid var(--line); border-radius: 16px; background: var(--card);
+    padding: 16px; display: flex; flex-direction: column; gap: 12px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .22);
+    animation: practice-rise .2s ease;
+  }
+  @keyframes practice-rise {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: none; }
+  }
+  .practice-cardhead { display: flex; align-items: center; gap: 10px; }
+  .practice-step {
+    margin-left: auto; white-space: nowrap;
+    font-size: 11px; color: var(--muted); letter-spacing: .06em; text-transform: uppercase;
+  }
+  .practice-badge {
+    display: inline-block; padding: 4px 12px; border-radius: 999px;
+    font-size: 12px; font-weight: 700; border: 1px solid currentColor;
+  }
   .practice-badge.full { color: #4ecdc4; }
   .practice-badge.partial { color: #e8a04c; }
   .practice-badge.none { color: #e05a4f; }
-  .practice-said { font-size: 13px; color: var(--muted); line-height: 1.45; }
-  .practice-said b { color: var(--text); }
-  .practice-grammar { font-size: 14px; line-height: 1.5; }
-  .practice-grammar b { color: var(--accent); }
-  .practice-quiets { font-size: 12px; color: var(--muted); }
-  .practice-links { display: flex; gap: 8px; flex-wrap: wrap; }
-  .practice-links .practice-btn { min-height: 38px; padding: 8px 12px; font-size: 13px; }
+  .practice-sect { display: flex; flex-direction: column; gap: 6px; }
+  .practice-h {
+    margin: 0; font-size: 11px; font-weight: 600; color: var(--muted);
+    letter-spacing: .08em; text-transform: uppercase;
+  }
+  .practice-said { font-size: 15px; line-height: 1.5; }
+  .practice-said mark {
+    background: rgba(224, 90, 79, .26); color: #ffd9d4;
+    border-bottom: 1px solid #e05a4f; border-radius: 3px; padding: 0 2px;
+  }
+  .practice-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+  .practice-list li { position: relative; padding-left: 18px; font-size: 14px; line-height: 1.45; }
+  .practice-list li::before {
+    content: ''; position: absolute; left: 2px; top: .5em;
+    width: 6px; height: 6px; border-radius: 50%; background: var(--line);
+  }
+  .practice-list.full li::before { background: #4ecdc4; }
+  .practice-list.missing li::before { background: #e05a4f; }
+  .practice-grammar { display: flex; flex-direction: column; gap: 8px; font-size: 14px; line-height: 1.5; }
+  .practice-grammar .g { display: flex; flex-direction: column; gap: 2px; }
+  .practice-grammar .fix { color: #4ecdc4; }
+  .practice-grammar .fix::before { content: '→ '; color: var(--muted); }
+  .practice-model { font-size: 15px; line-height: 1.5; }
+  /* Строка «Hear a model answer»: кнопка прослушивания и шеврон раскрытия текста */
+  .practice-modelrow { display: flex; align-items: center; gap: 8px; }
+  .practice-modelrow .practice-pill { flex: 0 1 auto; }
+  .practice-model-toggle {
+    flex: 0 0 auto; width: 36px; height: 36px; padding: 0; border-radius: 50%;
+    border: 1px solid var(--line); background: transparent; color: var(--muted);
+    font: inherit; font-size: 12px; cursor: pointer; display: grid; place-items: center;
+  }
+  .practice-model-toggle:active { background: var(--bg); }
+  .practice-model-toggle.open { transform: rotate(180deg); }
+  .practice-model-text {
+    font-size: 14px; line-height: 1.5; color: var(--text);
+    padding-top: 8px; white-space: pre-wrap;
+  }
+  .practice-tip { font-size: 13px; color: var(--muted); line-height: 1.45; }
+  /* Эталонные пункты: раскрывающийся блок, чтобы не удлинять карточку */
+  .practice-exp { border-top: 1px solid var(--line); padding-top: 10px; }
+  .practice-exp summary {
+    list-style: none; cursor: pointer; font-size: 13px; color: var(--accent);
+    display: flex; align-items: center; gap: 6px; min-height: 24px;
+  }
+  .practice-exp summary::-webkit-details-marker { display: none; }
+  .practice-exp summary::after { content: '▾'; font-size: 11px; margin-left: auto; }
+  .practice-exp[open] summary::after { transform: rotate(180deg); }
+  .practice-exp .practice-list { padding-top: 8px; }
+  .practice-cardactions {
+    display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+    padding-top: 10px; border-top: 1px solid var(--line);
+  }
+  .practice-cardactions .spacer { flex: 1 1 auto; }
+  /* Сводка */
+  .practice-summary { display: flex; flex-direction: column; align-items: center; gap: 16px; }
+  .practice-hero { font-size: 26px; font-weight: 700; text-align: center; }
+  .practice-sumtext { font-size: 13px; color: var(--muted); text-align: center; line-height: 1.5; }
+  .practice-stats { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+  .practice-stat {
+    min-width: 88px; display: flex; flex-direction: column; align-items: center; gap: 3px;
+    border: 1px solid var(--line); border-radius: 14px; background: var(--card); padding: 12px 14px;
+  }
+  .practice-stat b { font-size: 22px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .practice-stat span {
+    font-size: 11px; color: var(--muted); letter-spacing: .06em; text-transform: uppercase;
+  }
+  .practice-stat.full b { color: #4ecdc4; }
+  .practice-stat.partial b { color: #e8a04c; }
+  .practice-stat.none b { color: #e05a4f; }
+  .practice-sumlist, .practice-hist { width: 100%; display: flex; flex-direction: column; gap: 8px; }
+  .practice-hist-title {
+    font-size: 11px; font-weight: 600; color: var(--muted);
+    letter-spacing: .08em; text-transform: uppercase; padding-top: 6px;
+  }
+  .practice-sumrow {
+    border: 1px solid var(--line); border-radius: 12px; background: var(--card);
+    overflow: hidden; text-align: left;
+  }
+  .practice-sumrow > button {
+    width: 100%; min-height: 44px; display: flex; align-items: center; gap: 10px;
+    padding: 12px 14px; background: none; border: 0; color: var(--text);
+    font: inherit; font-size: 14px; text-align: left; cursor: pointer;
+  }
+  .practice-sumrow .dot {
+    flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: var(--line);
+  }
+  .practice-sumrow .dot.full { background: #4ecdc4; }
+  .practice-sumrow .dot.partial { background: #e8a04c; }
+  .practice-sumrow .dot.none { background: #e05a4f; }
+  .practice-sumrow .q { flex: 1 1 auto; min-width: 0; }
+  .practice-sumrow .q small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .practice-sumrow .chev { flex: 0 0 auto; color: var(--muted); font-size: 12px; transition: transform .2s ease; }
+  .practice-sumrow.open .chev { transform: rotate(180deg); }
+  .practice-sumrow .detail { display: none; padding: 0 14px 12px; flex-direction: column; gap: 10px; }
+  .practice-sumrow.open .detail { display: flex; }
+  .practice-sumrow .detail .practice-said { font-size: 14px; }
+  .done-hint { margin-top: 8px; font-size: 12px; color: var(--accent); }
+  .set-link { color: var(--accent); text-decoration: none; }
+  .set-link:active { text-decoration: underline; }
   /* Настройки длиннее шторки: прокручиваем их, а не тянем шторку вниз */
   #settings-sheet .settings {
     flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
@@ -402,12 +645,29 @@
   }
   .lessons::-webkit-scrollbar { width: 0; height: 0; }
   .lesson {
-    display: flex; align-items: center; gap: 4px;
-    border-bottom: 1px solid var(--line); padding: 2px 4px;
+    position: relative; overflow: hidden;
+    border-bottom: 1px solid var(--line);
   }
   .lesson:last-child { border-bottom: 0; }
+  /* Внутренний слой едет при свайпе и открывает действие под строкой */
+  .lesson-inner {
+    position: relative; z-index: 1; display: flex; align-items: center; gap: 4px;
+    padding: 2px 4px; background: var(--card); touch-action: pan-y;
+    transition: transform .18s ease; will-change: transform;
+  }
+  .lesson-inner.dragging { transition: none; }
+  /* Действие под строкой: слева «в корзину», справа «вернуть» */
+  .lesson-action {
+    position: absolute; top: 0; bottom: 0; width: 112px;
+    display: flex; align-items: center; gap: 8px; padding: 0 16px;
+    color: #fff; font-size: 10px; font-weight: 700;
+    letter-spacing: .08em; text-transform: uppercase; pointer-events: none;
+  }
+  .lesson-action svg { width: 17px; height: 17px; }
+  .lesson-action.trash { left: 0; justify-content: flex-start; background: #c94f45; }
+  .lesson-action.restore { right: 0; justify-content: flex-end; background: #2f8f83; }
   /* Название и счётчик — одна строка: счётчик прилеплен к названию справа.
-     Строка тянется на всю ширину, поэтому метаданные и корзина остаются справа. */
+     Строка тянется на всю ширину, поэтому метаданные и значок остаются справа. */
   .lesson-line {
     flex: 1 1 auto; min-width: 0; display: flex; align-items: center; cursor: pointer;
   }
@@ -425,24 +685,33 @@
   }
   /* Бирюзовый «new» — в тон теме, но заметно отличается от счётчика */
   .lesson-plays.is-new { color: #4ecdc4; font-weight: 700; letter-spacing: .02em; }
-  /* Длительность и число фраз: мелким серым справа от названия, перед корзиной */
+  /* Длительность и число фраз: мелким серым справа от названия */
   .lesson-meta {
     flex: 0 0 auto; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums;
     white-space: nowrap; margin-left: 6px; opacity: .8;
   }
-  .lesson-del, .lesson-star, .lesson-back, .lesson-kill {
+  .lesson-star, .lesson-kill, .lesson-practice {
     flex: 0 0 auto; width: 36px; height: 36px; display: grid; place-items: center;
     border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer;
   }
-  .lesson-del:active, .lesson-star:active, .lesson-back:active, .lesson-kill:active {
+  .lesson-star:active, .lesson-kill:active, .lesson-practice:active {
     background: var(--line); color: var(--text);
   }
-  .lesson-del svg, .lesson-star svg, .lesson-back svg, .lesson-kill svg { width: 18px; height: 18px; }
+  .lesson-star svg, .lesson-kill svg, .lesson-practice svg { width: 18px; height: 18px; }
   .lesson-star.on { color: var(--accent); }
   .lesson-star.on svg { fill: currentColor; }
   .lesson-kill { color: #e05c5c; }
   .lesson-kill:disabled { opacity: .35; cursor: default; }
   .lesson-kill:disabled:active { background: transparent; }
+  /* Значок Practice: цвет = состояние последней попытки */
+  .lesson-practice.disabled { opacity: .3; cursor: default; }
+  .lesson-practice.disabled:active { background: transparent; color: var(--muted); }
+  .lesson-practice.new { color: var(--text); }
+  .lesson-practice.green { color: #4ecdc4; }
+  .lesson-practice.yellow { color: #e8a04c; }
+  .lesson-practice.red { color: #e05a4f; }
+  .lesson-practice.loading { animation: lesson-pulse 1s ease-in-out infinite; }
+  @keyframes lesson-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
   .empty { color: var(--muted); font-size: 13px; text-align: center; padding: 22px 0; }
   .sheet-foot { padding-top: 12px; display: flex; gap: 8px; }
   .add-btn {
@@ -451,8 +720,6 @@
     font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
   }
   .add-btn:active { opacity: .85; }
-  #practice-open { flex: 0 1 auto; padding-left: 16px; padding-right: 16px;
-    background: transparent; color: var(--accent); }
   .sync-btn {
     border: 1px solid var(--line); background: transparent; color: var(--text);
     border-radius: 12px; padding: 13px 16px; font: inherit; font-size: 14px; cursor: pointer;
@@ -607,13 +874,16 @@
         </div>
         <div class="set-row">
           <button class="chip" id="ai-keys-save">Save keys</button>
+          <button class="chip" id="ai-keys-test">Test keys</button>
           <button class="chip" id="ai-keys-forget">Forget keys</button>
         </div>
+        <div class="set-hint" id="ai-keys-status">Keys are stored only in this browser</div>
+        <div class="set-hint">Get keys: <a class="set-link" href="https://console.groq.com/keys" target="_blank" rel="noopener">Groq</a> · <a class="set-link" href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener">DeepSeek</a></div>
         <div class="set-row">
           <button class="chip" id="practice-soft" aria-pressed="true">Soft feedback</button>
           <button class="chip" id="practice-strict" aria-pressed="false">Strict feedback</button>
         </div>
-        <div class="set-hint" id="ai-keys-status">Keys are stored only in this browser</div>
+        <div class="set-hint" id="practice-mode-hint"></div>
       </div>
 
       <div class="set-group">
@@ -648,6 +918,7 @@
   <div class="done-card" id="done-card" role="dialog" aria-label="Lesson completed">
     <div class="done-title">Lesson completed</div>
     <div class="done-sub" id="done-count"></div>
+    <div class="done-hint" id="done-practice-hint" hidden>New: answer questions about this lesson out loud.</div>
     <div class="done-actions">
       <button class="done-btn primary" id="done-practice" hidden>Practice</button>
       <button class="done-btn" id="done-close">Close</button>
@@ -658,34 +929,72 @@
 <!-- Practice: вопросы по уроку, ответы голосом и обратная связь -->
 <div class="practice" id="practice" hidden role="dialog" aria-modal="true" aria-label="Practice">
   <div class="practice-head">
-    <button class="practice-x" id="practice-close" aria-label="Close practice">×</button>
-    <span class="practice-title" id="practice-progress">Practice</span>
+    <span class="practice-logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>
+    </span>
+    <div class="practice-headmid">
+      <div class="practice-title-line">
+        <span class="practice-type" id="practice-type"></span>
+        <button class="practice-name" id="practice-name" tabindex="-1" aria-label="Lesson title"><span class="mover" id="practice-name-mover"></span></button>
+      </div>
+      <div class="practice-dots" id="practice-dots" aria-hidden="true"></div>
+    </div>
+    <button class="practice-back" id="practice-back" aria-label="Back to lesson" title="Back to lesson">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+    </button>
   </div>
   <div class="practice-body" id="practice-body" tabindex="-1">
     <div id="practice-question">
-      <div class="practice-q"><span class="practice-type" id="practice-type"></span><span id="practice-qtext"></span></div>
-      <div class="practice-actions">
-        <button class="practice-btn" id="practice-replay">Replay question</button>
+      <div class="pq-center">
+        <div class="practice-qwrap">
+          <div class="practice-q" id="practice-qtext" role="button" tabindex="0" aria-label="Question. Tap to hear it again"></div>
+        </div>
+        <button class="practice-pill ghost practice-mode-toggle" id="practice-mode-toggle">Type instead</button>
       </div>
-      <div class="practice-rec">
-        <button class="practice-btn primary" id="practice-record">Record answer</button>
-        <button class="practice-btn rec" id="practice-stop" hidden>Stop</button>
-        <span class="practice-quiet" id="practice-rec-status" aria-live="polite"></span>
+      <div class="practice-rec-zone">
+        <button class="practice-mic" id="practice-record" aria-label="Record answer">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>
+        </button>
+        <div class="practice-textwrap" id="practice-textwrap" hidden>
+          <textarea class="practice-textarea" id="practice-text" rows="3" placeholder="Your answer"></textarea>
+          <button class="practice-pill primary" id="practice-text-check">Check answer</button>
+        </div>
+        <div class="practice-rec-status" id="practice-rec-status" aria-live="polite">
+          <span class="rec-dot" id="practice-rec-dot" hidden></span>
+          <span class="practice-timer" id="practice-rec-timer" hidden>0:00</span>
+          <span id="practice-rec-text">Tap the microphone and answer out loud</span>
+        </div>
+        <div class="practice-actions">
+          <button class="practice-pill" id="practice-pause" hidden>Pause</button>
+        </div>
+        <div class="practice-player" id="practice-player" hidden>
+          <button class="practice-playbtn" id="practice-play" aria-label="Play answer">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+          </button>
+          <div class="practice-track" id="practice-track">
+            <div class="practice-rail"><div class="practice-fill" id="practice-fill"></div></div>
+          </div>
+          <span class="practice-time" id="practice-time">0:00</span>
+        </div>
+        <audio class="practice-audio" id="practice-audio" playsinline hidden></audio>
+        <div class="practice-actions" id="practice-check-row" hidden>
+          <button class="practice-pill primary" id="practice-check" disabled>Check answer</button>
+        </div>
       </div>
-      <audio class="practice-audio" id="practice-audio" controls hidden></audio>
-      <div class="practice-actions">
-        <button class="practice-btn" id="practice-again" hidden>Record again</button>
-        <button class="practice-btn primary" id="practice-check" disabled>Check answer</button>
-      </div>
-      <div class="practice-feedback" id="practice-feedback" aria-live="polite" hidden></div>
+      <div id="practice-feedback" hidden aria-live="polite"></div>
     </div>
     <div id="practice-summary" hidden>
-      <div class="practice-q">Practice complete</div>
-      <div class="practice-quiet" id="practice-summary-text"></div>
-      <div class="practice-feedback" id="practice-summary-list"></div>
-      <div class="practice-actions">
-        <button class="practice-btn primary" id="practice-done">Close</button>
-        <button class="practice-btn" id="practice-restart">Practice again</button>
+      <div class="practice-summary">
+        <div class="practice-hero">Practice complete</div>
+        <div class="practice-sumtext" id="practice-summary-text"></div>
+        <div class="practice-stats" id="practice-summary-stats"></div>
+        <div class="practice-sumlist" id="practice-summary-list"></div>
+        <div class="practice-actions">
+          <button class="practice-pill" id="practice-weak" hidden>Retry weak</button>
+          <button class="practice-pill" id="practice-restart">Practice again</button>
+          <button class="practice-pill primary" id="practice-done">Close</button>
+        </div>
+        <div class="practice-hist" id="practice-history" hidden></div>
       </div>
     </div>
   </div>
@@ -714,7 +1023,6 @@
     </div>
     <div class="lessons" id="lessons"></div>
     <div class="sheet-foot">
-      <button class="add-btn" id="practice-open" hidden>Practice</button>
       <button class="add-btn" id="add">Add</button>
       <button class="sync-btn" id="sync" title="Load lessons uploaded from the computer" aria-label="Sync lessons">
         <svg class="ico-sync" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
@@ -794,11 +1102,17 @@ const PRACTICE_DEFAULTS = {
     + 'with a correction. Do not praise unless the answer is genuinely strong. Finish with '
     + 'one precise recommendation.',
 };
+const PRACTICE_HINT_STORE = 'ss-player:practice-hint';
+const PRACTICE_MIN_MS = 1500;      // короче — случайное нажатие, а не ответ
+const PRACTICE_SILENCE_MS = 6000;  // столько тишины — и подсказываем про микрофон
+const PRACTICE_MAX_MS = 60000;     // длиннее минуты не записываем
 const PRACTICE_SCHEMA = '\n\nReturn only a JSON object with this exact shape:\n'
   + '{"coverage":"full|partial|none","covered":["short point"],"missing":["short point"],'
-  + '"grammar":[{"issue":"what is wrong","fix":"how to say it correctly"}],'
+  + '"grammar":[{"quote":"exact words from the transcript","issue":"what is wrong",'
+  + '"fix":"how to say it correctly"}],'
   + '"better":"a natural model answer in 1-3 sentences","tip":"one short piece of advice"}\n'
-  + 'Use English only. Keep every string short. Do not add markdown.';
+  + 'Use English only. Keep every string short. Do not add markdown. '
+  + 'The quote must be copied exactly from the student transcript.';
 
 // Текущий урок: данные фраз и звук
 let DATA = { title: '', key: '', duration: 0, phrases: [] };
@@ -1917,19 +2231,37 @@ pAudio.preload = 'auto';
 const practice = {
   open: false,
   item: null,
-  index: 0,
-  results: [],
+  order: [],        // номера вопросов в текущем проходе (для «только слабых»)
+  index: 0,         // позиция в order
+  results: [],      // {index, coverage, transcript, ...}
   blob: null,
   blobUrl: '',
   recording: false,
+  paused: false,
   stream: null,
   recorder: null,
   chunks: [],
   timer: null,
   startedAt: 0,
+  elapsed: 0,       // накопленное время записи, мс (без пауз)
+  audioCtx: null,
+  analyser: null,
+  lastSoundAt: 0,
+  preload: null,
+  phraseAudio: null,
+  phraseTimer: null,
+  modelAudio: null,
+  modelId: '',
+  saved: false,
   busy: false,
   discard: false,
   micPending: false,
+  textMode: false,  // ответ текстом вместо записи голоса
+  drafts: {},       // черновики текстовых ответов по номеру вопроса
+  swipedAt: 0,      // недавний свайп: тап по вопросу после него не переигрывает аудио
+  playingId: '',    // какой вопрос сейчас звучит (для паузы по повторному тапу)
+  resumed: false,   // сессия восстановлена с прошлого раза
+  dirty: false,     // появились новые ответы после восстановления
 };
 
 function hasPractice() {
@@ -1940,13 +2272,182 @@ function syncPracticeButtons() {
   const show = hasPractice();
   const doneBtn = document.getElementById('done-practice');
   if (doneBtn) doneBtn.hidden = !show;
-  const sheetBtn = document.getElementById('practice-open');
-  if (sheetBtn) sheetBtn.hidden = !show || trashMode;
+  // Один раз показываем, что в уроке есть вопросы с проверкой речи
+  const hint = document.getElementById('done-practice-hint');
+  if (hint) {
+    let seen = false;
+    try { seen = localStorage.getItem(PRACTICE_HINT_STORE) === '1'; } catch (e) {}
+    hint.hidden = !show || seen;
+  }
+}
+
+function practiceQ() {
+  if (!currentQuiz || !currentQuiz.questions) return null;
+  return currentQuiz.questions[practice.order[practice.index]] || null;
+}
+
+function questionsTotal() {
+  return practice.order.length;
+}
+
+// --- Незавершённая сессия: сохраняем прогресс, чтобы можно было продолжить ---
+function practiceSessionStoreKey() {
+  return 'ss-player:practice-session:' + (DATA.key || '');
+}
+
+function savePracticeSession() {
+  if (!DATA.key || !practice.open) return;
+  try {
+    const data = {
+      at: Date.now(),
+      quizStamp: currentQuiz && currentQuiz.stamp ? String(currentQuiz.stamp) : '',
+      order: practice.order.slice(),
+      index: practice.index,
+      results: practice.results.slice(),
+      drafts: practice.drafts,
+      textMode: !!practice.textMode,
+    };
+    localStorage.setItem(practiceSessionStoreKey(), JSON.stringify(data));
+  } catch (e) {}
+}
+
+function clearPracticeSession() {
+  try { localStorage.removeItem(practiceSessionStoreKey()); } catch (e) {}
+}
+
+function loadPracticeSession() {
+  if (!DATA.key || !currentQuiz) return null;
+  let data = null;
+  try {
+    data = JSON.parse(localStorage.getItem(practiceSessionStoreKey()) || 'null');
+  } catch (e) { return null; }
+  if (!data || !Array.isArray(data.order) || !Array.isArray(data.results)) return null;
+  if (!data.results.length) return null;
+  // Вопросы пересозданы — старый прогресс к ним не относится
+  const stamp = currentQuiz.stamp ? String(currentQuiz.stamp) : '';
+  if (data.quizStamp && stamp && String(data.quizStamp) !== stamp) {
+    clearPracticeSession();
+    return null;
+  }
+  const total = currentQuiz.questions.length;
+  const order = data.order.filter(i => Number.isInteger(i) && i >= 0 && i < total);
+  if (!order.length) return null;
+  const results = data.results.filter(r => r && order.indexOf(r.index) >= 0);
+  if (!results.length) return null;
+  const index = Math.min(Math.max(0, Number(data.index) || 0), order.length - 1);
+  const drafts = {};
+  if (data.drafts && typeof data.drafts === 'object') {
+    Object.keys(data.drafts).forEach(k => {
+      const n = Number(k);
+      if (Number.isInteger(n) && n >= 0 && n < total) drafts[n] = String(data.drafts[k] || '');
+    });
+  }
+  return { order: order, index: index, results: results, drafts: drafts,
+           textMode: !!data.textMode };
+}
+
+// Все ли вопросы текущего прохода отвечены
+function practiceAllAnswered() {
+  if (!practice.order.length) return false;
+  return practice.order.every(qi => practice.results.some(r => r.index === qi));
+}
+
+// --- Статус Practice в списке уроков -------------------------------------
+function practiceHistoryFor(key) {
+  try {
+    const list = JSON.parse(localStorage.getItem('ss-player:practice:' + key) || '[]');
+    return Array.isArray(list) ? list : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function lessonHasQuiz(item) {
+  if (!item) return false;
+  if (item.quiz) return true;
+  try { return localStorage.getItem('ss-player:hasquiz:' + item.key) === '1'; } catch (e) { return false; }
+}
+
+// Наличие вопросов запоминаем и в памяти, и в IndexedDB, и в localStorage
+function markQuizKnown(item, known, stamp) {
+  if (!item || !item.key) return;
+  const newStamp = known ? String(stamp || '') : '';
+  const changed = !!item.quiz !== !!known
+    || (known && String(item.quizStamp || '') !== newStamp);
+  item.quiz = !!known;
+  if (known) item.quizStamp = newStamp;
+  try { localStorage.setItem('ss-player:hasquiz:' + item.key, known ? '1' : '0'); } catch (e) {}
+  if (changed) {
+    try { dbPatch(item.key, { quiz: !!known, quizStamp: newStamp }).catch(() => {}); } catch (e) {}
+    if (sheet.classList.contains('shown')) refreshLessons();
+  }
+}
+
+// Цвет значка: disabled / new / green / yellow / red
+function practiceStatusOf(item) {
+  if (!lessonHasQuiz(item)) return 'disabled';
+  const hist = practiceHistoryFor(item.key);
+  if (!hist.length) return 'new';
+  const last = hist[0] || {};
+  const stamp = String(item.quizStamp || '');
+  if (stamp && last.quizStamp && String(last.quizStamp) !== stamp) return 'new';
+  if (last.complete === false) return 'yellow';
+  const results = Array.isArray(last.results) ? last.results : [];
+  const total = Number(last.total) || results.length;
+  if (!total || results.length < total) return 'yellow';
+  const c = practiceCounts(results);
+  const score = (c.full + c.partial * 0.5) / total;
+  if (score >= 0.8) return 'green';
+  if (score >= 0.5) return 'yellow';
+  return 'red';
+}
+
+const PRACTICE_STATUS_TEXT = {
+  disabled: 'No practice for this lesson',
+  new: 'Practice: not started',
+  green: 'Practice: done well',
+  yellow: 'Practice: unfinished',
+  red: 'Practice: needs work',
+};
+
+// Запуск практики прямо из строки списка: открыть урок, дождаться вопросов
+async function startPracticeForLesson(key, btn) {
+  const item = lessons.find(x => x.key === key);
+  if (!item) return;
+  if (!lessonHasQuiz(item)) {
+    note('No practice for this lesson. Prepare questions on the computer.');
+    return;
+  }
+  if (btn) {
+    btn.classList.add('loading');
+    btn.disabled = true;
+  }
+  try {
+    if (DATA.key !== key) await openLesson(key);
+    const quiz = await loadQuizForLesson(item);
+    if (!quiz) {
+      note('Practice questions could not be loaded.');
+      return;
+    }
+    closeSheet();
+    openPractice();
+  } finally {
+    if (btn) {
+      btn.classList.remove('loading');
+      btn.disabled = false;
+    }
+  }
 }
 
 function quizStem(item) {
   return String((item && item.file) || (item && item.key) || DATA.key || '')
     .replace(/\.lesson$/i, '');
+}
+
+// Версия quiz: при новом stamp меняется URL, и телефон не берёт старые mp3 из кэша
+function quizAssetQuery() {
+  const stamp = currentQuiz && currentQuiz.stamp ? String(currentQuiz.stamp) : '';
+  return stamp ? '?v=' + encodeURIComponent(stamp) : '';
 }
 
 // Путь по сайту: каждый сегмент кодируется отдельно, чтобы слэш не стал %2F
@@ -1972,19 +2473,27 @@ async function fetchSite(path, query) {
 }
 
 // Вопросы подгружаются в фоне при открытии урока. Нет файла — практики нет.
+// Возвращает quiz или null; наличие вопросов запоминается для значка в списке.
 async function loadQuizForLesson(item) {
   const key = item && item.key;
-  if (!key) return;
+  if (!key) return null;
   try {
-    const r = await fetchSite('quiz/' + quizStem(item) + '.json');
-    if (!r.ok) return;
+    const v = item.quizStamp ? '?v=' + encodeURIComponent(String(item.quizStamp)) : '';
+    const r = await fetchSite('quiz/' + quizStem(item) + '.json', v);
+    if (!r.ok) {
+      if (r.status === 404) markQuizKnown(item, false, '');
+      return null;
+    }
     const data = await r.json();
-    if (!data || !Array.isArray(data.questions) || !data.questions.length) return;
-    if (!DATA.key || DATA.key !== key) return;
+    if (!data || !Array.isArray(data.questions) || !data.questions.length) return null;
+    markQuizKnown(item, true, data.stamp);
+    if (!DATA.key || DATA.key !== key) return null;
     currentQuiz = data;
     syncPracticeButtons();
+    return data;
   } catch (e) {
     // 404 или нет сети — просто не показываем практику
+    return null;
   }
 }
 
@@ -2030,6 +2539,12 @@ function paintPracticeMode() {
     strict.classList.toggle('on', mode === 'strict');
     strict.setAttribute('aria-pressed', mode === 'strict' ? 'true' : 'false');
   }
+  const hint = document.getElementById('practice-mode-hint');
+  if (hint) {
+    hint.textContent = mode === 'strict'
+      ? 'Strict: every gap, up to four grammar fixes, and a score at the end.'
+      : 'Soft: encouraging feedback, only the most important gaps.';
+  }
 }
 
 function refreshAiKeysUI() {
@@ -2047,6 +2562,41 @@ function refreshAiKeysUI() {
   paintPracticeMode();
 }
 
+async function probeAiKey(url, key) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 12000);
+  try {
+    const r = await fetch(url, {
+      headers: { 'Authorization': 'Bearer ' + key },
+      signal: ctrl.signal,
+    });
+    if (r.ok) return 'OK';
+    if (r.status === 401) return 'key rejected';
+    return 'error ' + r.status;
+  } catch (e) {
+    return 'could not verify';
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+// Проверка ключей по кнопке: короткий запрос к API, без расхода токенов на ответы
+async function testAiKeys() {
+  const status = document.getElementById('ai-keys-status');
+  const g = document.getElementById('groq-key').value.trim();
+  const d = document.getElementById('deepseek-key').value.trim();
+  if (!g || !d) {
+    if (status) status.textContent = 'Enter both keys first';
+    return;
+  }
+  if (status) status.textContent = 'Testing keys…';
+  const results = await Promise.all([
+    probeAiKey('https://api.groq.com/openai/v1/models', g),
+    probeAiKey('https://api.deepseek.com/models', d),
+  ]);
+  if (status) status.textContent = 'Groq: ' + results[0] + ' · DeepSeek: ' + results[1];
+}
+
 function openPractice() {
   if (!hasPractice()) return;
   hideDonePopup();
@@ -2054,24 +2604,73 @@ function openPractice() {
   keepAwake();
   practice.open = true;
   practice.item = lessons.find(x => x.key === DATA.key) || null;
-  practice.index = 0;
-  practice.results = [];
+  const saved = loadPracticeSession();
+  practice.order = saved ? saved.order : currentQuiz.questions.map((_, i) => i);
+  practice.index = saved ? saved.index : 0;
+  practice.results = saved ? saved.results : [];
   practice.busy = false;
+  practice.saved = false;
+  practice.drafts = saved ? saved.drafts : {};
+  practice.textMode = saved ? saved.textMode : false;
+  practice.swipedAt = 0;
+  practice.playingId = '';
+  practice.resumed = !!saved;
+  practice.dirty = false;
+  const mover = document.getElementById('practice-name-mover');
+  if (mover) mover.textContent = (currentQuiz && currentQuiz.title) || DATA.title || '';
   practiceEl.hidden = false;
-  requestAnimationFrame(() => practiceEl.classList.add('open'));
+  requestAnimationFrame(() => {
+    practiceEl.classList.add('open');
+    startPracticeNameMarquee();
+  });
   document.getElementById('practice-question').hidden = false;
   document.getElementById('practice-summary').hidden = true;
   document.getElementById('practice-feedback').hidden = true;
+  // Хинт «в уроке есть вопросы» больше не нужен
+  try { localStorage.setItem(PRACTICE_HINT_STORE, '1'); } catch (e) {}
   loadPracticePrompts();
+  // Всё уже отвечено (закрыли на последнем вопросе) — сразу показываем итог
+  if (saved && practiceAllAnswered()) {
+    showPracticeSummary();
+    try { practiceBodyEl.focus({ preventScroll: true }); } catch (e) {}
+    return;
+  }
   renderPracticeQuestion();
+  if (saved) {
+    const r = practice.results.find(x => x.index === practice.order[practice.index]);
+    if (r) renderSavedFeedback(practiceQ(), r);
+  }
+  if (saved && !practice.textMode) setRecStatus('Continued from your last attempt', false);
   try { practiceBodyEl.focus({ preventScroll: true }); } catch (e) {}
+  practiceBodyEl.scrollTop = 0;
 }
 
 function closePractice() {
   if (!practice.open) return;
   stopPracticeRecording(true);
+  stopPracticePhrase();
+  stopPracticeModel();
+  stopPracticeNameMarquee();
   pAudio.pause();
   try { pAudio.removeAttribute('src'); } catch (e) {}
+  const answerAudio = document.getElementById('practice-audio');
+  answerAudio.pause();
+  try { answerAudio.removeAttribute('src'); } catch (e) {}
+  // Закрыли на середине: сохраняем прогресс, чтобы можно было продолжить.
+  // Если отвечены все вопросы — это завершённая попытка, даже без экрана итога.
+  if (!practice.saved && practice.results.length) {
+    if (practiceAllAnswered()) {
+      const full = practice.order.length === (currentQuiz ? currentQuiz.questions.length : 0);
+      savePracticeHistory(full);
+      clearPracticeSession();
+    } else {
+      // Восстановленную сессию без новых ответов не дублируем в истории
+      if (!practice.resumed || practice.dirty) savePracticeHistory(false);
+      savePracticeSession();
+    }
+  } else if (!practice.saved) {
+    clearPracticeSession();
+  }
   if (practice.blobUrl) { URL.revokeObjectURL(practice.blobUrl); practice.blobUrl = ''; }
   practice.blob = null;
   practice.open = false;
@@ -2082,30 +2681,141 @@ function closePractice() {
 }
 
 function renderPracticeQuestion() {
-  const q = currentQuiz.questions[practice.index];
+  const q = practiceQ();
   if (!q) { showPracticeSummary(); return; }
+  stopPracticePhrase();
+  stopPracticeModel();
+  pAudio.pause();
   const old = document.getElementById('practice-audio');
   old.pause();
   old.hidden = true;
   old.removeAttribute('src');
-  document.getElementById('practice-question').hidden = false;
+  document.getElementById('practice-player').hidden = true;
+  const box = document.getElementById('practice-question');
+  box.hidden = false;
+  box.classList.remove('is-checked');
   document.getElementById('practice-summary').hidden = true;
-  document.getElementById('practice-type').textContent =
-    q.type ? q.type.charAt(0).toUpperCase() + q.type.slice(1) : 'Question';
+  const fb = document.getElementById('practice-feedback');
+  fb.hidden = true;
+  fb.innerHTML = '';
+  const type = document.getElementById('practice-type');
+  if (type) {
+    if (q.type) {
+      type.hidden = false;
+      type.textContent = q.type.charAt(0).toUpperCase() + q.type.slice(1);
+    } else {
+      type.hidden = true;
+      type.textContent = '';
+    }
+  }
   document.getElementById('practice-qtext').textContent = q.text;
-  document.getElementById('practice-progress').textContent =
-    'Question ' + (practice.index + 1) + ' / ' + currentQuiz.questions.length;
   resetPracticeRecording();
+  applyPracticeInputMode();
+  renderPracticeDots();
   playQuestion();
+  preloadNextQuestion();
+  practiceBodyEl.scrollTop = 0;
+}
+
+// --- Название урока в шапке: как в плеере, с прокруткой длинных названий ---
+let practiceNameSeq = 0;
+
+function stopPracticeNameMarquee() {
+  practiceNameSeq += 1;
+  const el = document.getElementById('practice-name');
+  if (el) {
+    marqReset(el);
+    el.classList.remove('can-scroll');
+  }
+}
+
+function startPracticeNameMarquee() {
+  const el = document.getElementById('practice-name');
+  if (!el) return;
+  const seq = ++practiceNameSeq;
+  const alive = () => seq === practiceNameSeq && practice.open;
+  marqReset(el);
+  el.classList.remove('can-scroll');
+  requestAnimationFrame(() => {
+    if (alive()) marqLoop(el, alive, { gap: MARQ.gapTitle });
+  });
+}
+
+// --- Ответ текстом вместо голоса ---
+function applyPracticeInputMode() {
+  const text = !!practice.textMode;
+  const mic = document.getElementById('practice-record');
+  const wrap = document.getElementById('practice-textwrap');
+  const toggle = document.getElementById('practice-mode-toggle');
+  if (mic) mic.hidden = text;
+  if (wrap) wrap.hidden = !text;
+  if (toggle) toggle.textContent = text ? 'Speak instead' : 'Type instead';
+  if (text) {
+    const ta = document.getElementById('practice-text');
+    const qi = practice.order[practice.index];
+    if (ta && ta.value !== (practice.drafts[qi] || '')) ta.value = practice.drafts[qi] || '';
+    const check = document.getElementById('practice-text-check');
+    if (check) check.disabled = false;
+    setRecStatus('Type your answer, then check it', false);
+  } else if (!practice.recording) {
+    setRecStatus('Tap the microphone and answer out loud', false);
+  }
+}
+
+function setPracticeTextMode(on) {
+  if (practice.recording) stopPracticeRecording(true);
+  practice.textMode = !!on;
+  applyPracticeInputMode();
+  savePracticeSession();
+  if (practice.textMode) {
+    const ta = document.getElementById('practice-text');
+    if (ta) setTimeout(() => { try { ta.focus(); } catch (e) {} }, 0);
+  }
 }
 
 function playQuestion() {
-  const q = currentQuiz && currentQuiz.questions[practice.index];
+  const q = practiceQ();
   if (!q) return;
-  const path = 'quiz/' + quizStem(practice.item) + '/' + (q.audio || ('q' + (practice.index + 1) + '.mp3'));
+  const id = q.id || ('q' + (practice.order[practice.index] + 1));
+  // Повторный тап по тексту — пауза, а не перезапуск с начала
+  if (practice.playingId === id && !pAudio.paused) {
+    pAudio.pause();
+    return;
+  }
+  practice.playingId = id;
+  const num = practice.order[practice.index] + 1;
+  const path = 'quiz/' + quizStem(practice.item) + '/' + (q.audio || ('q' + num + '.mp3'));
   pAudio.pause();
-  pAudio.src = siteUrl(path);
+  pAudio.src = siteUrl(path) + quizAssetQuery();
   pAudio.play().catch(() => speakQuestion(q.text));
+}
+
+// Следующий вопрос качается заранее, пока пользователь отвечает
+function preloadNextQuestion() {
+  try {
+    const pos = practice.index + 1;
+    if (pos >= practice.order.length) return;
+    const q = currentQuiz.questions[practice.order[pos]];
+    if (!q) return;
+    if (!practice.preload) practice.preload = new Audio();
+    practice.preload.preload = 'auto';
+    practice.preload.src = siteUrl('quiz/' + quizStem(practice.item) + '/' +
+      (q.audio || ('q' + (practice.order[pos] + 1) + '.mp3'))) + quizAssetQuery();
+  } catch (e) {}
+}
+
+// Точки вопросов в шапке: цвет — результат, обводка — текущий вопрос
+function renderPracticeDots() {
+  const box = document.getElementById('practice-dots');
+  if (!box) return;
+  box.innerHTML = '';
+  practice.order.forEach((qi, pos) => {
+    const r = practice.results.find(x => x.index === qi);
+    const dot = document.createElement('i');
+    if (r) dot.classList.add(r.coverage);
+    if (pos === practice.index && practice.open) dot.classList.add('current');
+    box.appendChild(dot);
+  });
 }
 
 function speakQuestion(text) {
@@ -2119,55 +2829,219 @@ function speakQuestion(text) {
   } catch (e) {}
 }
 
+function setQuestionPlaying(on) {
+  const el = document.getElementById('practice-qtext');
+  if (el) el.classList.toggle('playing', !!on);
+}
+
+pAudio.addEventListener('play', () => setQuestionPlaying(true));
+pAudio.addEventListener('pause', () => setQuestionPlaying(false));
+pAudio.addEventListener('ended', () => {
+  practice.playingId = '';
+  setQuestionPlaying(false);
+});
 pAudio.addEventListener('error', () => {
-  const q = currentQuiz && currentQuiz.questions[practice.index];
+  setQuestionPlaying(false);
+  const q = practiceQ();
   if (q && practice.open) speakQuestion(q.text);
 });
 
+// --- Компактный плеер записи ответа ---
+const PRACTICE_PLAY_ICON = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
+const PRACTICE_PAUSE_ICON = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
+
+function practiceAudioEl() {
+  return document.getElementById('practice-audio');
+}
+
+function syncPracticePlayer() {
+  const au = practiceAudioEl();
+  const fill = document.getElementById('practice-fill');
+  const time = document.getElementById('practice-time');
+  const btn = document.getElementById('practice-play');
+  if (!au || !fill || !time) return;
+  let dur = 0;
+  try { dur = isFinite(au.duration) && au.duration > 0 ? au.duration : 0; } catch (e) {}
+  if (!dur) dur = (practice.elapsed || 0) / 1000;
+  const cur = au.currentTime || 0;
+  fill.style.width = (dur > 0 ? Math.min(100, cur / dur * 100) : 0) + '%';
+  time.textContent = fmtTime(cur * 1000) + ' / ' + fmtTime(dur * 1000);
+  if (btn) btn.innerHTML = au.paused ? PRACTICE_PLAY_ICON : PRACTICE_PAUSE_ICON;
+}
+
+function togglePracticePlayback() {
+  const au = practiceAudioEl();
+  if (!au || !au.src) return;
+  if (au.paused) au.play().catch(() => {});
+  else au.pause();
+}
+
+function seekPracticeRecording(e) {
+  const au = practiceAudioEl();
+  if (!au || !au.src) return;
+  const rect = e.currentTarget.getBoundingClientRect();
+  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  let dur = 0;
+  try { dur = isFinite(au.duration) && au.duration > 0 ? au.duration : 0; } catch (err) {}
+  if (!dur) dur = (practice.elapsed || 0) / 1000;
+  if (dur > 0) {
+    try { au.currentTime = ratio * dur; } catch (err) {}
+  }
+  syncPracticePlayer();
+}
+
+document.getElementById('practice-play').addEventListener('click', togglePracticePlayback);
+document.getElementById('practice-track').addEventListener('click', seekPracticeRecording);
+document.getElementById('practice-audio').addEventListener('timeupdate', syncPracticePlayer);
+document.getElementById('practice-audio').addEventListener('loadedmetadata', syncPracticePlayer);
+document.getElementById('practice-audio').addEventListener('play', syncPracticePlayer);
+document.getElementById('practice-audio').addEventListener('pause', syncPracticePlayer);
+document.getElementById('practice-audio').addEventListener('ended', syncPracticePlayer);
+
+const PRACTICE_MIC_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>';
+const PRACTICE_STOP_ICON = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>';
+
+function setMicIcon(recording) {
+  const btn = document.getElementById('practice-record');
+  if (!btn) return;
+  btn.innerHTML = recording ? PRACTICE_STOP_ICON : PRACTICE_MIC_ICON;
+  btn.setAttribute('aria-label', recording ? 'Stop recording' : 'Record answer');
+}
+
+function setRecStatus(text, warn) {
+  const el = document.getElementById('practice-rec-text');
+  if (el && el.textContent !== text) el.textContent = text;
+  const box = document.getElementById('practice-rec-status');
+  if (box) box.classList.toggle('warn', !!warn);
+}
+
 function setPracticeBusy(on) {
   practice.busy = !!on;
-  ['practice-check', 'practice-record', 'practice-again', 'practice-replay'].forEach(id => {
+  ['practice-check', 'practice-record', 'practice-pause', 'practice-text-check'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.disabled = !!on;
   });
   if (!on) {
     const check = document.getElementById('practice-check');
     if (check) check.disabled = !practice.blob;
+    const textCheck = document.getElementById('practice-text-check');
+    if (textCheck) textCheck.disabled = false;
   }
 }
 
 function resetPracticeRecording() {
   stopPracticeRecording(true);
   practice.blob = null;
+  practice.elapsed = 0;
+  practice.paused = false;
   if (practice.blobUrl) { URL.revokeObjectURL(practice.blobUrl); practice.blobUrl = ''; }
   const au = document.getElementById('practice-audio');
   au.pause();
   au.hidden = true;
   au.removeAttribute('src');
+  const player = document.getElementById('practice-player');
+  if (player) player.hidden = true;
+  const fill = document.getElementById('practice-fill');
+  if (fill) fill.style.width = '0%';
+  const ptime = document.getElementById('practice-time');
+  if (ptime) ptime.textContent = '0:00';
+  practiceEl.classList.remove('recording', 'paused');
+  setMicIcon(false);
+  setRecStatus('Tap the microphone and answer out loud', false);
   const rec = document.getElementById('practice-record');
-  const stopBtn = document.getElementById('practice-stop');
-  const again = document.getElementById('practice-again');
-  const check = document.getElementById('practice-check');
-  const status = document.getElementById('practice-rec-status');
+  const pause = document.getElementById('practice-pause');
+  const checkRow = document.getElementById('practice-check-row');
   if (rec) rec.hidden = false;
-  if (stopBtn) stopBtn.hidden = true;
-  if (again) again.hidden = true;
-  if (check) check.disabled = true;
-  if (status) status.textContent = '';
+  if (pause) { pause.hidden = true; pause.textContent = 'Pause'; pause.disabled = false; }
+  document.getElementById('practice-rec-dot').hidden = true;
+  document.getElementById('practice-rec-timer').hidden = true;
+  if (checkRow) checkRow.hidden = true;
   setPracticeBusy(false);
+}
+
+function practiceElapsedMs() {
+  let ms = practice.elapsed || 0;
+  if (practice.recording && !practice.paused) ms += Date.now() - practice.startedAt;
+  return ms;
+}
+
+function fmtTime(ms) {
+  const s = Math.floor(ms / 1000);
+  return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+}
+
+// Анализ громкости: подсказываем, если микрофон молчит слишком долго
+function setupPracticeAnalyser(stream) {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) throw new Error('no audio context');
+    practice.audioCtx = new AC();
+    const src = practice.audioCtx.createMediaStreamSource(stream);
+    const an = practice.audioCtx.createAnalyser();
+    an.fftSize = 1024;
+    src.connect(an);
+    practice.analyser = an;
+    practice.lastSoundAt = Date.now();
+  } catch (e) {
+    practice.audioCtx = null;
+    practice.analyser = null;
+  }
+}
+
+function teardownPracticeAnalyser() {
+  if (practice.audioCtx) {
+    try { practice.audioCtx.close(); } catch (e) {}
+  }
+  practice.audioCtx = null;
+  practice.analyser = null;
+}
+
+function micHasSound() {
+  if (!practice.analyser) return true;
+  try {
+    const buf = new Uint8Array(practice.analyser.fftSize);
+    practice.analyser.getByteTimeDomainData(buf);
+    let peak = 0;
+    for (let i = 0; i < buf.length; i++) {
+      const v = Math.abs(buf[i] - 128);
+      if (v > peak) peak = v;
+    }
+    return peak > 4;
+  } catch (e) {
+    return true;
+  }
+}
+
+function startPracticeTimer() {
+  clearInterval(practice.timer);
+  practice.timer = setInterval(() => {
+    if (!practice.recording || practice.paused) return;
+    const ms = practiceElapsedMs();
+    // Долгий монолог не нужен: останавливаем и оставляем запись на проверку
+    if (ms >= PRACTICE_MAX_MS) {
+      stopPracticeRecording(false);
+      return;
+    }
+    const timer = document.getElementById('practice-rec-timer');
+    if (timer) timer.textContent = fmtTime(ms);
+    if (micHasSound()) practice.lastSoundAt = Date.now();
+    const quiet = Date.now() - practice.lastSoundAt > PRACTICE_SILENCE_MS;
+    setRecStatus(quiet
+      ? 'No sound detected — is the microphone working?'
+      : 'Recording', quiet);
+  }, 250);
 }
 
 async function startPracticeRecording() {
   if (practice.busy || practice.recording || practice.micPending) return;
-  const status = document.getElementById('practice-rec-status');
   const recBtn = document.getElementById('practice-record');
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
-    if (status) status.textContent = 'Recording is not supported in this browser.';
+    setRecStatus('Recording is not supported in this browser.', true);
     return;
   }
   practice.micPending = true;
   if (recBtn) recBtn.disabled = true;
-  if (status) status.textContent = 'Requesting microphone…';
+  setRecStatus('Requesting microphone…', false);
   try {
     // Если браузер не показал запрос и не ответил, не ждём вечно
     const stream = await Promise.race([
@@ -2190,27 +3064,54 @@ async function startPracticeRecording() {
     rec.addEventListener('stop', onPracticeRecordingStop);
     rec.start();
     practice.recording = true;
+    practice.paused = false;
+    practice.elapsed = 0;
     practice.startedAt = Date.now();
-    document.getElementById('practice-record').hidden = true;
-    document.getElementById('practice-stop').hidden = false;
-    document.getElementById('practice-again').hidden = true;
-    document.getElementById('practice-check').disabled = true;
+    practiceEl.classList.add('recording');
+    setupPracticeAnalyser(stream);
+    practice.lastSoundAt = Date.now();
+    // Красная пульсирующая кнопка-стоп и мигающая точка статуса
+    setMicIcon(true);
+    document.getElementById('practice-rec-dot').hidden = false;
+    const timer = document.getElementById('practice-rec-timer');
+    timer.hidden = false;
+    timer.textContent = '0:00';
+    const pause = document.getElementById('practice-pause');
+    pause.hidden = false;
+    pause.textContent = 'Pause';
+    document.getElementById('practice-check-row').hidden = true;
     document.getElementById('practice-audio').hidden = true;
-    clearInterval(practice.timer);
-    practice.timer = setInterval(() => {
-      const s = Math.floor((Date.now() - practice.startedAt) / 1000);
-      if (status) status.textContent = 'Recording… ' + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
-    }, 250);
-    if (status) status.textContent = 'Recording… 0:00';
+    document.getElementById('practice-player').hidden = true;
+    setRecStatus('Recording', false);
+    startPracticeTimer();
   } catch (e) {
-    if (status) {
-      status.textContent = e && e.message === 'microphone timeout'
-        ? 'Microphone did not respond. Check the browser permission and try again.'
-        : 'Microphone access was not allowed.';
-    }
+    setRecStatus(e && e.message === 'microphone timeout'
+      ? 'Microphone did not respond. Check the browser permission and try again.'
+      : 'Microphone access was not allowed.', true);
   } finally {
     practice.micPending = false;
     if (recBtn) recBtn.disabled = false;
+  }
+}
+
+function togglePracticePause() {
+  if (!practice.recording || !practice.recorder) return;
+  const btn = document.getElementById('practice-pause');
+  if (practice.paused) {
+    try { practice.recorder.resume(); } catch (e) {}
+    practice.paused = false;
+    practice.startedAt = Date.now();
+    practice.lastSoundAt = Date.now();
+    practiceEl.classList.remove('paused');
+    if (btn) btn.textContent = 'Pause';
+    setRecStatus('Recording', false);
+  } else {
+    practice.elapsed += Date.now() - practice.startedAt;
+    try { practice.recorder.pause(); } catch (e) {}
+    practice.paused = true;
+    practiceEl.classList.add('paused');
+    if (btn) btn.textContent = 'Resume';
+    setRecStatus('Paused — tap Resume to continue', true);
   }
 }
 
@@ -2218,10 +3119,14 @@ function stopPracticeRecording(discard) {
   clearInterval(practice.timer);
   practice.timer = null;
   practice.discard = !!discard;
+  if (practice.recording && !practice.paused) practice.elapsed += Date.now() - practice.startedAt;
   if (practice.recorder && practice.recording) {
     try { practice.recorder.stop(); } catch (e) {}
   }
   practice.recording = false;
+  practice.paused = false;
+  practiceEl.classList.remove('recording', 'paused');
+  teardownPracticeAnalyser();
   if (practice.stream) {
     try { practice.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
     practice.stream = null;
@@ -2239,9 +3144,11 @@ function onPracticeRecordingStop() {
   const type = (rec && rec.mimeType) || 'audio/webm';
   const blob = new Blob(practice.chunks, { type: type });
   practice.chunks = [];
-  const status = document.getElementById('practice-rec-status');
-  if (!blob.size) {
-    if (status) status.textContent = 'Nothing was recorded. Try again.';
+  const duration = practiceElapsedMs();
+  // Случайное нажатие или обрывок: не отправляем в Groq, просим записать заново
+  if (!blob.size || duration < PRACTICE_MIN_MS) {
+    resetPracticeRecording();
+    setRecStatus('Recorded too short — hold the microphone and say a full answer', true);
     return;
   }
   practice.blob = blob;
@@ -2249,16 +3156,19 @@ function onPracticeRecordingStop() {
   practice.blobUrl = URL.createObjectURL(blob);
   const au = document.getElementById('practice-audio');
   au.src = practice.blobUrl;
-  au.hidden = false;
-  document.getElementById('practice-record').hidden = true;
-  document.getElementById('practice-stop').hidden = true;
-  document.getElementById('practice-again').hidden = false;
+  au.hidden = true;
+  document.getElementById('practice-player').hidden = false;
+  syncPracticePlayer();
+  setMicIcon(false);
+  document.getElementById('practice-pause').hidden = true;
+  document.getElementById('practice-rec-dot').hidden = true;
+  const timer = document.getElementById('practice-rec-timer');
+  timer.hidden = false;
+  timer.textContent = fmtTime(duration);
+  document.getElementById('practice-check-row').hidden = false;
   document.getElementById('practice-check').disabled = false;
-  const s = Math.max(1, Math.round((Date.now() - practice.startedAt) / 1000));
-  if (status) {
-    status.textContent = 'Recorded ' + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')
-      + '. Listen, then check or record again.';
-  }
+  setRecStatus('Recorded ' + fmtTime(duration)
+    + ' — listen, then check or record again', false);
 }
 
 async function apiError(res, who) {
@@ -2273,6 +3183,36 @@ async function apiError(res, who) {
   return who + ': error ' + res.status + (msg ? ' — ' + msg : '');
 }
 
+function fetchWithTimeout(url, opts, ms) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms || 30000);
+  const options = Object.assign({}, opts || {}, { signal: ctrl.signal });
+  return fetch(url, options).finally(() => clearTimeout(timer));
+}
+
+// Короткий обрыв сети или 429/5xx не должен ломать проверку: одна повторная попытка
+async function fetchAi(url, opts, who, ms) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetchWithTimeout(url, opts, ms || 30000);
+      if (res.ok) return res;
+      if (res.status === 429 || res.status >= 500) {
+        lastErr = new Error(await apiError(res, who));
+        await new Promise(ok => setTimeout(ok, 700 + attempt * 700));
+        continue;
+      }
+      return res;
+    } catch (e) {
+      lastErr = (e && e.name === 'AbortError')
+        ? new Error(who + ': the request timed out.')
+        : e;
+      if (attempt === 0) await new Promise(ok => setTimeout(ok, 700));
+    }
+  }
+  throw lastErr || new Error(who + ': the request failed.');
+}
+
 async function recognizeSpeech(blob) {
   const keys = aiKeys();
   const ext = blob.type.indexOf('mp4') >= 0 ? 'm4a'
@@ -2283,26 +3223,29 @@ async function recognizeSpeech(blob) {
   fd.append('language', 'en');
   fd.append('response_format', 'json');
   fd.append('temperature', '0');
-  const r = await fetch(GROQ_URL, {
+  const r = await fetchAi(GROQ_URL, {
     method: 'POST',
     headers: { 'Authorization': 'Bearer ' + keys.groq },
     body: fd,
-  });
+  }, 'Groq', 60000);
   if (!r.ok) throw new Error(await apiError(r, 'Groq'));
   const data = await r.json();
   return String((data && data.text) || '').trim();
 }
 
-async function evaluateAnswer(q, transcript) {
+async function evaluateAnswer(q, transcript, typed) {
   const keys = aiKeys();
   const prompts = await loadPracticePrompts();
   const prompt = prompts[practiceMode()] || PRACTICE_DEFAULTS.soft;
   const points = (q.points || []).map(p => '- ' + p).join('\n');
+  const answerLabel = typed
+    ? 'Student\'s written answer:'
+    : 'Student\'s spoken answer (speech transcript):';
   const user = 'Lesson: ' + (currentQuiz.title || DATA.title || '')
     + '\n\nQuestion: ' + q.text
     + '\n\nExpected answer points:\n' + points
-    + '\n\nStudent\'s spoken answer (speech transcript):\n' + transcript;
-  const r = await fetch(DEEPSEEK_URL, {
+    + '\n\n' + answerLabel + '\n' + transcript;
+  const r = await fetchAi(DEEPSEEK_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + keys.deepseek },
     body: JSON.stringify({
@@ -2314,7 +3257,7 @@ async function evaluateAnswer(q, transcript) {
         { role: 'user', content: user },
       ],
     }),
-  });
+  }, 'DeepSeek', 30000);
   if (!r.ok) throw new Error(await apiError(r, 'DeepSeek'));
   const data = await r.json();
   let text = '';
@@ -2334,193 +3277,458 @@ function cleanCoverage(v) {
   return v === 'full' || v === 'partial' || v === 'none' ? v : 'partial';
 }
 
-function appendPracticeList(parent, title, items) {
+function appendPracticeList(parent, title, items, cls) {
   if (!Array.isArray(items) || !items.length) return;
+  const box = document.createElement('div');
+  box.className = 'practice-sect';
   const h = document.createElement('h3');
+  h.className = 'practice-h';
   h.textContent = title;
-  parent.appendChild(h);
+  box.appendChild(h);
   const ul = document.createElement('ul');
+  ul.className = 'practice-list' + (cls ? ' ' + cls : '');
   items.slice(0, 6).forEach(t => {
     const li = document.createElement('li');
     li.textContent = String(t);
     ul.appendChild(li);
   });
-  parent.appendChild(ul);
+  box.appendChild(ul);
+  parent.appendChild(box);
+}
+
+// Транскрипт с подсветкой мест, на которые указала грамматика (quote из ответа DeepSeek)
+function buildTranscript(text, grammar) {
+  const frag = document.createDocumentFragment();
+  const ranges = [];
+  (Array.isArray(grammar) ? grammar : []).forEach(g => {
+    if (!g || typeof g !== 'object') return;
+    const quote = String(g.quote || '').trim();
+    if (quote.length < 2) return;
+    const at = text.toLowerCase().indexOf(quote.toLowerCase());
+    if (at >= 0) ranges.push([at, at + quote.length]);
+  });
+  ranges.sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  ranges.forEach(r => {
+    const last = merged[merged.length - 1];
+    if (last && r[0] < last[1]) last[1] = Math.max(last[1], r[1]);
+    else merged.push(r.slice());
+  });
+  let pos = 0;
+  merged.forEach(pair => {
+    if (pair[0] > pos) frag.appendChild(document.createTextNode(text.slice(pos, pair[0])));
+    const mark = document.createElement('mark');
+    mark.textContent = text.slice(pair[0], pair[1]);
+    frag.appendChild(mark);
+    pos = pair[1];
+  });
+  if (pos < text.length) frag.appendChild(document.createTextNode(text.slice(pos)));
+  return frag;
 }
 
 function appendPhraseLinks(parent, q) {
   const nums = (q.phrases || []).filter(n => Number.isInteger(n) && n >= 1 && n <= DATA.phrases.length);
   if (!nums.length) return;
-  const h = document.createElement('h3');
-  h.textContent = 'Replay the phrase';
-  parent.appendChild(h);
   const box = document.createElement('div');
-  box.className = 'practice-links';
+  box.className = 'practice-sect';
+  const h = document.createElement('h3');
+  h.className = 'practice-h';
+  h.textContent = 'Replay the phrase';
+  box.appendChild(h);
+  const row = document.createElement('div');
+  row.className = 'practice-links';
   nums.forEach(n => {
     const b = document.createElement('button');
-    b.className = 'practice-btn';
+    b.className = 'practice-pill small';
     b.textContent = 'Phrase ' + n;
     b.addEventListener('click', () => replayPracticePhrase(n));
-    box.appendChild(b);
+    row.appendChild(b);
   });
+  box.appendChild(row);
   parent.appendChild(box);
 }
 
-function appendNextButton(parent) {
-  const box = document.createElement('div');
-  box.className = 'practice-actions';
-  const b = document.createElement('button');
-  b.className = 'practice-btn primary';
-  b.textContent = practice.index + 1 < currentQuiz.questions.length ? 'Next question' : 'Finish';
-  b.addEventListener('click', () => {
-    practice.index += 1;
-    if (practice.index < currentQuiz.questions.length) renderPracticeQuestion();
-    else showPracticeSummary();
-  });
-  box.appendChild(b);
-  parent.appendChild(box);
+// --- Озвученный эталонный ответ (генерируется на компьютере) ---
+const PRACTICE_SPEAKER_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>';
+const PRACTICE_STOP_SMALL_ICON = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>';
+
+function stopPracticeModel() {
+  if (practice.modelAudio) {
+    try { practice.modelAudio.pause(); } catch (e) {}
+  }
+  practice.modelId = '';
+  const btn = document.getElementById('practice-model-play');
+  if (btn) {
+    btn.innerHTML = PRACTICE_SPEAKER_ICON + '<span>Hear a model answer</span>';
+  }
 }
 
-function showPracticeFeedback(q, transcript, res) {
-  const coverage = cleanCoverage(res.coverage);
+function playPracticeModel(q, btn) {
+  if (!q || !q.model) return;
+  const audio = practice.modelAudio || (practice.modelAudio = new Audio());
+  // Повторный тап по играющей кнопке — остановка
+  if (practice.modelId === q.id && !audio.paused) {
+    stopPracticeModel();
+    return;
+  }
+  stopPracticeModel();
+  practice.modelId = q.id;
+  btn.innerHTML = PRACTICE_STOP_SMALL_ICON + '<span>Stop</span>';
+  audio.onended = () => stopPracticeModel();
+  audio.onerror = () => { stopPracticeModel(); speakQuestion(q.model); };
+  if (q.model_audio) {
+    audio.src = siteUrl('quiz/' + quizStem(practice.item) + '/' + q.model_audio)
+      + quizAssetQuery();
+    audio.play().catch(() => { stopPracticeModel(); speakQuestion(q.model); });
+  } else {
+    // Старые квизы без озвучки: читаем системным голосом
+    stopPracticeModel();
+    speakQuestion(q.model);
+  }
+}
+
+function appendModelAnswer(parent, q) {
+  if (!q || !q.model) return;
+  const sect = document.createElement('div');
+  sect.className = 'practice-sect';
+  const h = document.createElement('h3');
+  h.className = 'practice-h';
+  h.textContent = 'Model answer';
+  sect.appendChild(h);
+  const row = document.createElement('div');
+  row.className = 'practice-modelrow';
+  const btn = document.createElement('button');
+  btn.className = 'practice-pill small with-ico';
+  btn.id = 'practice-model-play';
+  btn.innerHTML = PRACTICE_SPEAKER_ICON + '<span>Hear a model answer</span>';
+  btn.addEventListener('click', () => playPracticeModel(q, btn));
+  row.appendChild(btn);
+  // Шеврон раскрывает текст эталона — без автозапуска озвучки
+  const toggle = document.createElement('button');
+  toggle.className = 'practice-model-toggle';
+  toggle.setAttribute('aria-label', 'Show model answer text');
+  toggle.setAttribute('aria-expanded', 'false');
+  toggle.textContent = '▾';
+  const text = document.createElement('div');
+  text.className = 'practice-model-text';
+  text.hidden = true;
+  text.textContent = String(q.model);
+  toggle.addEventListener('click', () => {
+    const open = text.hidden;
+    text.hidden = !open;
+    toggle.classList.toggle('open', open);
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  row.appendChild(toggle);
+  sect.appendChild(row);
+  sect.appendChild(text);
+  parent.appendChild(sect);
+}
+
+// Кнопки в конце карточки: пересдача и переход дальше
+function appendCardActions(parent, onRetry) {
+  const actions = document.createElement('div');
+  actions.className = 'practice-cardactions';
+  const retry = document.createElement('button');
+  retry.className = 'practice-pill ghost';
+  retry.textContent = 'Try again';
+  retry.addEventListener('click', onRetry || retryPracticeAnswer);
+  actions.appendChild(retry);
+  const spacer = document.createElement('div');
+  spacer.className = 'spacer';
+  actions.appendChild(spacer);
+  const next = document.createElement('button');
+  next.className = 'practice-pill primary';
+  next.textContent = practice.index + 1 < questionsTotal() ? 'Next question' : 'Finish';
+  next.addEventListener('click', nextPracticeQuestion);
+  actions.appendChild(next);
+  parent.appendChild(actions);
+}
+
+function retryPracticeAnswer() {
   const fb = document.getElementById('practice-feedback');
-  fb.hidden = false;
+  fb.hidden = true;
   fb.innerHTML = '';
+  document.getElementById('practice-question').classList.remove('is-checked');
+  resetPracticeRecording();
+  applyPracticeInputMode();
+  // Автоматическую запись не запускаем: пользователь сам нажмёт микрофон
+}
+
+function nextPracticeQuestion() { gotoPractice(practice.index + 1); }
+function prevPracticeQuestion() { gotoPractice(practice.index - 1); }
+
+// Переход к вопросу по позиции. Отвеченный вопрос показывает свой результат,
+// свайп влево с последнего вопроса всегда открывает итог.
+function gotoPractice(pos) {
+  if (!practice.open) return;
+  if (pos < 0) return;
+  if (pos >= questionsTotal()) { showPracticeSummary(); return; }
+  practice.index = pos;
+  renderPracticeQuestion();
+  const qi = practice.order[pos];
+  const r = practice.results.find(x => x.index === qi);
+  if (r) renderSavedFeedback(practiceQ(), r);
+  savePracticeSession();
+}
+
+function renderSavedFeedback(q, r) {
+  if (!q || !r) return;
+  const box = document.getElementById('practice-feedback');
+  box.hidden = false;
+  box.innerHTML = '';
+  box.appendChild(buildFeedbackCard(q, r.transcript || '', r, !!r.typed));
+  document.getElementById('practice-question').classList.add('is-checked');
+}
+
+function showPracticeFeedback(q, transcript, res, typed) {
+  const coverage = cleanCoverage(res.coverage);
+  const box = document.getElementById('practice-feedback');
+  box.hidden = false;
+  box.innerHTML = '';
+  box.appendChild(buildFeedbackCard(q, transcript, res, typed));
+  // Вопрос сворачивается, чтобы фидбек не тонул в прокрутке
+  document.getElementById('practice-question').classList.add('is-checked');
+  // Новая попытка заменяет прошлый результат по этому вопросу
+  practice.results = practice.results.filter(r => r.index !== practice.order[practice.index]);
+  practice.results.push({
+    index: practice.order[practice.index],
+    coverage: coverage,
+    transcript: transcript,
+    covered: res.covered,
+    missing: res.missing,
+    grammar: res.grammar,
+    better: res.better,
+    tip: res.tip,
+    typed: !!typed,
+  });
+  renderPracticeDots();
+  practice.dirty = true;
+  savePracticeSession();
+  try { box.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) {}
+}
+
+// Карточка результата: используется и для нового ответа, и для возврата к вопросу
+function buildFeedbackCard(q, transcript, res, typed) {
+  const coverage = cleanCoverage(res.coverage);
+  const card = document.createElement('div');
+  card.className = 'practice-card';
+  const head = document.createElement('div');
+  head.className = 'practice-cardhead';
   const badge = document.createElement('span');
   badge.className = 'practice-badge ' + coverage;
   badge.textContent = coverage === 'full' ? 'Covered'
     : coverage === 'partial' ? 'Partly covered' : 'Not covered';
-  fb.appendChild(badge);
+  head.appendChild(badge);
+  card.appendChild(head);
   const said = document.createElement('div');
-  said.className = 'practice-said';
-  const label = document.createElement('b');
-  label.textContent = 'You said: ';
-  said.appendChild(label);
-  said.appendChild(document.createTextNode(transcript));
-  fb.appendChild(said);
-  appendPracticeList(fb, 'Covered', res.covered);
-  appendPracticeList(fb, 'Missing', res.missing);
+  said.className = 'practice-sect';
+  const saidH = document.createElement('h3');
+  saidH.className = 'practice-h';
+  saidH.textContent = typed ? 'Your answer' : 'You said';
+  said.appendChild(saidH);
+  const saidText = document.createElement('div');
+  saidText.className = 'practice-said';
+  saidText.appendChild(buildTranscript(transcript, res.grammar));
+  said.appendChild(saidText);
+  card.appendChild(said);
+  appendPracticeList(card, 'Covered', res.covered, 'full');
+  appendPracticeList(card, 'Missing', res.missing, 'missing');
+  // Эталон, озвученный на компьютере голосом урока
+  appendModelAnswer(card, q);
   if (Array.isArray(res.grammar) && res.grammar.length) {
+    const sect = document.createElement('div');
+    sect.className = 'practice-sect';
     const h = document.createElement('h3');
+    h.className = 'practice-h';
     h.textContent = 'Grammar';
-    fb.appendChild(h);
-    const box = document.createElement('div');
-    box.className = 'practice-grammar';
+    sect.appendChild(h);
+    const list = document.createElement('div');
+    list.className = 'practice-grammar';
     res.grammar.slice(0, 4).forEach(g => {
       if (!g) return;
-      const p = document.createElement('div');
+      const row = document.createElement('div');
+      row.className = 'g';
       if (typeof g === 'string') {
-        p.textContent = g;
+        row.textContent = g;
       } else {
-        const b = document.createElement('b');
-        b.textContent = String(g.issue || '');
-        p.appendChild(b);
-        if (g.fix) p.appendChild(document.createTextNode(' → ' + String(g.fix)));
+        const issue = document.createElement('div');
+        issue.className = 'issue';
+        issue.textContent = String(g.issue || '');
+        row.appendChild(issue);
+        if (g.fix) {
+          const fix = document.createElement('div');
+          fix.className = 'fix';
+          fix.textContent = String(g.fix);
+          row.appendChild(fix);
+        }
       }
-      box.appendChild(p);
+      list.appendChild(row);
     });
-    fb.appendChild(box);
+    sect.appendChild(list);
+    card.appendChild(sect);
   }
   if (res.better) {
+    const sect = document.createElement('div');
+    sect.className = 'practice-sect';
     const h = document.createElement('h3');
+    h.className = 'practice-h';
     h.textContent = 'Say it better';
-    fb.appendChild(h);
+    sect.appendChild(h);
     const p = document.createElement('div');
-    p.className = 'practice-grammar';
+    p.className = 'practice-model';
     p.textContent = String(res.better);
-    fb.appendChild(p);
+    sect.appendChild(p);
+    card.appendChild(sect);
   }
   if (res.tip) {
     const p = document.createElement('div');
-    p.className = 'practice-quiets';
+    p.className = 'practice-tip';
     p.textContent = 'Tip: ' + String(res.tip);
-    fb.appendChild(p);
+    card.appendChild(p);
   }
-  appendPhraseLinks(fb, q);
-  practice.results.push({ index: practice.index, coverage: coverage, transcript: transcript });
-  appendNextButton(fb);
+  // Эталонные пункты из quiz.json — можно сверить с «Missing»
+  if (Array.isArray(q.points) && q.points.length) {
+    const details = document.createElement('details');
+    details.className = 'practice-exp';
+    const sum = document.createElement('summary');
+    sum.textContent = 'Expected answer';
+    details.appendChild(sum);
+    const ul = document.createElement('ul');
+    ul.className = 'practice-list';
+    q.points.forEach(p => {
+      const li = document.createElement('li');
+      li.textContent = String(p);
+      ul.appendChild(li);
+    });
+    details.appendChild(ul);
+    card.appendChild(details);
+  }
+  appendPhraseLinks(card, q);
+  appendCardActions(card);
+  return card;
 }
 
-function showSelfCheck(reason) {
-  const q = currentQuiz.questions[practice.index];
-  const fb = document.getElementById('practice-feedback');
-  fb.hidden = false;
-  fb.innerHTML = '';
+function showSelfCheck(reason, withSettings) {
+  const q = practiceQ();
+  const box = document.getElementById('practice-feedback');
+  const card = document.createElement('div');
+  card.className = 'practice-card';
   const p = document.createElement('div');
-  p.className = 'practice-quiet';
+  p.className = 'practice-tip';
   p.textContent = reason || 'Compare your answer with the expected points:';
-  fb.appendChild(p);
-  appendPracticeList(fb, 'Expected points', q.points);
-  const box = document.createElement('div');
-  box.className = 'practice-actions';
+  card.appendChild(p);
+  appendPracticeList(card, 'Expected points', q.points);
+  appendModelAnswer(card, q);
+  const actions = document.createElement('div');
+  actions.className = 'practice-actions';
   [['full', 'I covered it'], ['partial', 'Partly'], ['none', 'Not really']].forEach(pair => {
     const b = document.createElement('button');
-    b.className = 'practice-btn';
+    b.className = 'practice-pill';
     b.textContent = pair[1];
-    b.addEventListener('click', () => {
-      practice.results.push({ index: practice.index, coverage: pair[0], transcript: '', selfCheck: true });
-      const fb2 = document.getElementById('practice-feedback');
-      fb2.innerHTML = '';
-      const badge = document.createElement('span');
-      badge.className = 'practice-badge ' + pair[0];
-      badge.textContent = pair[0] === 'full' ? 'Covered'
-        : pair[0] === 'partial' ? 'Partly covered' : 'Not covered';
-      fb2.appendChild(badge);
-      appendPhraseLinks(fb2, q);
-      appendNextButton(fb2);
-    });
-    box.appendChild(b);
+    b.addEventListener('click', () => pickSelfCheck(pair[0]));
+    actions.appendChild(b);
   });
-  fb.appendChild(box);
+  card.appendChild(actions);
+  if (withSettings) {
+    const row = document.createElement('div');
+    row.className = 'practice-actions';
+    const keys = document.createElement('button');
+    keys.className = 'practice-pill ghost';
+    keys.textContent = 'Add keys in Settings';
+    keys.addEventListener('click', () => { closePractice(); openSettings(); });
+    row.appendChild(keys);
+    card.appendChild(row);
+  }
+  box.hidden = false;
+  box.innerHTML = '';
+  box.appendChild(card);
+}
+
+function pickSelfCheck(coverage) {
+  const q = practiceQ();
+  const box = document.getElementById('practice-feedback');
+  practice.results = practice.results.filter(r => r.index !== practice.order[practice.index]);
+  practice.results.push({
+    index: practice.order[practice.index],
+    coverage: coverage,
+    transcript: '',
+    selfCheck: true,
+  });
+  renderPracticeDots();
+  document.getElementById('practice-question').classList.add('is-checked');
+  const card = document.createElement('div');
+  card.className = 'practice-card';
+  const head = document.createElement('div');
+  head.className = 'practice-cardhead';
+  const badge = document.createElement('span');
+  badge.className = 'practice-badge ' + coverage;
+  badge.textContent = coverage === 'full' ? 'Covered'
+    : coverage === 'partial' ? 'Partly covered' : 'Not covered';
+  head.appendChild(badge);
+  card.appendChild(head);
+  appendPhraseLinks(card, q);
+  appendCardActions(card);
+  box.hidden = false;
+  box.innerHTML = '';
+  box.appendChild(card);
+  practice.dirty = true;
+  savePracticeSession();
 }
 
 function showPracticeError(e) {
-  const fb = document.getElementById('practice-feedback');
-  fb.hidden = false;
-  fb.innerHTML = '';
+  const box = document.getElementById('practice-feedback');
+  const card = document.createElement('div');
+  card.className = 'practice-card';
   const p = document.createElement('div');
-  p.className = 'practice-quiet';
+  p.className = 'practice-tip';
   p.textContent = String((e && e.message) || e);
-  fb.appendChild(p);
-  const box = document.createElement('div');
-  box.className = 'practice-actions';
+  card.appendChild(p);
+  const actions = document.createElement('div');
+  actions.className = 'practice-actions';
   const again = document.createElement('button');
-  again.className = 'practice-btn';
+  again.className = 'practice-pill';
   again.textContent = 'Try again';
-  again.addEventListener('click', () => checkPracticeAnswer());
+  again.addEventListener('click', checkPracticeAnswer);
   const self = document.createElement('button');
-  self.className = 'practice-btn';
+  self.className = 'practice-pill';
   self.textContent = 'Check myself';
   self.addEventListener('click', () => showSelfCheck(
     'Automatic check is unavailable. Compare your answer with the expected points:'));
-  box.appendChild(again);
-  box.appendChild(self);
-  fb.appendChild(box);
+  actions.appendChild(again);
+  actions.appendChild(self);
+  card.appendChild(actions);
+  box.hidden = false;
+  box.innerHTML = '';
+  box.appendChild(card);
 }
 
 async function checkPracticeAnswer() {
   if (!practice.blob || practice.busy) return;
-  if (practice.results.some(r => r.index === practice.index)) return;
-  const q = currentQuiz.questions[practice.index];
+  const q = practiceQ();
+  if (!q) return;
   const keys = aiKeys();
-  const fb = document.getElementById('practice-feedback');
-  fb.hidden = false;
-  fb.innerHTML = '';
-  const status = document.createElement('div');
-  status.className = 'practice-quiet';
-  fb.appendChild(status);
+  const box = document.getElementById('practice-feedback');
+  box.hidden = false;
+  box.innerHTML = '';
   if (!keys.groq || !keys.deepseek) {
     showSelfCheck('Add Groq and DeepSeek keys in Settings to get automatic feedback. '
-      + 'For now, compare your answer with the expected points:');
+      + 'For now, compare your answer with the expected points:', true);
     return;
   }
-  status.textContent = 'Recognizing your answer…';
+  const card = document.createElement('div');
+  card.className = 'practice-card';
+  const line = document.createElement('div');
+  line.className = 'practice-tip';
+  line.textContent = 'Recognizing your answer…';
+  card.appendChild(line);
+  box.appendChild(card);
   setPracticeBusy(true);
   try {
     const transcript = await recognizeSpeech(practice.blob);
     if (!transcript) throw new Error('Speech recognition returned an empty text. Try recording again.');
-    status.textContent = 'Checking meaning and grammar…';
-    const result = await evaluateAnswer(q, transcript);
+    line.textContent = 'Checking meaning and grammar…';
+    const result = await evaluateAnswer(q, transcript, false);
     setPracticeBusy(false);
     showPracticeFeedback(q, transcript, result);
   } catch (e) {
@@ -2529,53 +3737,350 @@ async function checkPracticeAnswer() {
   }
 }
 
+// Ответ текстом: сразу в DeepSeek, без распознавания речи
+async function checkPracticeText() {
+  if (practice.busy) return;
+  const q = practiceQ();
+  if (!q) return;
+  const ta = document.getElementById('practice-text');
+  const text = ((ta && ta.value) || '').trim();
+  if (!text) {
+    setRecStatus('Type your answer first', true);
+    try { ta.focus(); } catch (e) {}
+    return;
+  }
+  const keys = aiKeys();
+  const box = document.getElementById('practice-feedback');
+  box.hidden = false;
+  box.innerHTML = '';
+  if (!keys.deepseek) {
+    showSelfCheck('Add a DeepSeek key in Settings to get automatic feedback. '
+      + 'For now, compare your answer with the expected points:', true);
+    return;
+  }
+  const card = document.createElement('div');
+  card.className = 'practice-card';
+  const line = document.createElement('div');
+  line.className = 'practice-tip';
+  line.textContent = 'Checking meaning and grammar…';
+  card.appendChild(line);
+  box.appendChild(card);
+  setPracticeBusy(true);
+  try {
+    const result = await evaluateAnswer(q, text, true);
+    setPracticeBusy(false);
+    showPracticeFeedback(q, text, result, true);
+  } catch (e) {
+    setPracticeBusy(false);
+    showPracticeError(e);
+  }
+}
+
+// Перепрослушать фразу урока, не выходя из практики: берём её отрезок из аудио урока
 function replayPracticePhrase(n) {
-  closePractice();
-  stop();
-  state.i = Math.max(0, Math.min(DATA.phrases.length - 1, n - 1));
-  state.rep = 0;
-  state.loop = true;
-  savePos();
-  render();
-  updateStatus();
-  playCurrent();
+  const p = DATA.phrases[n - 1];
+  if (!p || !audioUrl) {
+    // Старое поведение: уходим в плеер на эту фразу
+    closePractice();
+    stop();
+    state.i = Math.max(0, Math.min(DATA.phrases.length - 1, n - 1));
+    state.rep = 0;
+    state.loop = true;
+    savePos();
+    render();
+    updateStatus();
+    playCurrent();
+    return;
+  }
+  pAudio.pause();
+  const from = p.t0 || 0;
+  const to = p.t1 && p.t1 > from ? p.t1 : from + 4;
+  if (!practice.phraseAudio) practice.phraseAudio = new Audio();
+  const a = practice.phraseAudio;
+  a.src = audioUrl;
+  try { a.currentTime = from; } catch (e) {}
+  a.play().catch(() => {});
+  clearInterval(practice.phraseTimer);
+  practice.phraseTimer = setInterval(() => {
+    if (a.paused || a.currentTime >= to - 0.03) {
+      a.pause();
+      clearInterval(practice.phraseTimer);
+      practice.phraseTimer = null;
+    }
+  }, 80);
+}
+
+function stopPracticePhrase() {
+  clearInterval(practice.phraseTimer);
+  practice.phraseTimer = null;
+  if (practice.phraseAudio) {
+    try { practice.phraseAudio.pause(); } catch (e) {}
+  }
+}
+
+function practiceCounts(results) {
+  const c = { full: 0, partial: 0, none: 0 };
+  (results || []).forEach(r => {
+    if (c[r.coverage] !== undefined) c[r.coverage] += 1;
+  });
+  return c;
 }
 
 function showPracticeSummary() {
   stopPracticeRecording(true);
+  stopPracticePhrase();
+  stopPracticeModel();
   pAudio.pause();
   document.getElementById('practice-question').hidden = true;
   document.getElementById('practice-summary').hidden = false;
-  document.getElementById('practice-progress').textContent = 'Practice';
-  const total = practice.results.length;
-  const full = practice.results.filter(r => r.coverage === 'full').length;
-  const partial = practice.results.filter(r => r.coverage === 'partial').length;
-  document.getElementById('practice-summary-text').textContent =
-    full + ' covered, ' + partial + ' partly covered, ' + (total - full - partial) + ' not covered.';
+  document.getElementById('practice-dots').innerHTML = '';
+  const total = questionsTotal();
+  const answered = practice.results.length;
+  const c = practiceCounts(practice.results);
+  const stats = document.getElementById('practice-summary-stats');
+  stats.innerHTML = '';
+  [['full', 'covered', c.full], ['partial', 'partly', c.partial], ['none', 'missed', c.none]]
+    .forEach(pair => {
+      const tile = document.createElement('div');
+      tile.className = 'practice-stat ' + pair[0];
+      const b = document.createElement('b');
+      b.textContent = String(pair[2]);
+      const s = document.createElement('span');
+      s.textContent = pair[1];
+      tile.appendChild(b);
+      tile.appendChild(s);
+      stats.appendChild(tile);
+    });
+  let text = 'Answered ' + answered + ' of ' + total + ' questions.';
+  if (practiceMode() === 'strict') {
+    const score = total ? Math.round((c.full + c.partial * 0.5) / total * 100) : 0;
+    text += ' Score: ' + score + '%.';
+  }
+  document.getElementById('practice-summary-text').textContent = text;
+  // Список вопросов: краткая строка, детали раскрываются тапом
   const list = document.getElementById('practice-summary-list');
   list.innerHTML = '';
   currentQuiz.questions.forEach((q, i) => {
     const r = practice.results.find(x => x.index === i);
+    const coverage = r ? r.coverage : '';
     const row = document.createElement('div');
-    row.className = 'practice-grammar';
-    const b = document.createElement('b');
-    b.textContent = (i + 1) + '. ';
-    row.appendChild(b);
-    row.appendChild(document.createTextNode(q.text + ' — ' + (r ? r.coverage : 'not answered')));
+    row.className = 'practice-sumrow';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    const dot = document.createElement('span');
+    dot.className = 'dot ' + coverage;
+    btn.appendChild(dot);
+    const qbox = document.createElement('span');
+    qbox.className = 'q';
+    qbox.textContent = (i + 1) + '. ' + q.text;
+    const small = document.createElement('small');
+    small.textContent = coverage === 'full' ? 'Covered'
+      : coverage === 'partial' ? 'Partly covered'
+      : coverage === 'none' ? 'Not covered' : 'Not answered';
+    qbox.appendChild(small);
+    btn.appendChild(qbox);
+    const chev = document.createElement('span');
+    chev.className = 'chev';
+    chev.textContent = '▾';
+    btn.appendChild(chev);
+    const detail = document.createElement('div');
+    detail.className = 'detail';
+    appendResultDetails(detail, r, q);
+    btn.addEventListener('click', () => row.classList.toggle('open'));
+    row.appendChild(btn);
+    row.appendChild(detail);
     list.appendChild(row);
   });
-  savePracticeHistory();
+  // «Добить» только те вопросы, где не всё покрыто
+  const weak = practice.results.filter(r => r.coverage !== 'full').length;
+  const weakBtn = document.getElementById('practice-weak');
+  weakBtn.hidden = !weak;
+  weakBtn.textContent = 'Retry weak (' + weak + ')';
+  // История: сначала показываем прошлые попытки, потом сохраняем текущую
+  renderPracticeHistory();
+  savePracticeHistory(true);
+  practice.saved = true;
+  clearPracticeSession();
+  clearTimeout(practiceDraftTimer);
   try { practiceBodyEl.focus({ preventScroll: true }); } catch (e) {}
+  practiceBodyEl.scrollTop = 0;
 }
 
-function savePracticeHistory() {
+// Детали результата: транскрипт с подсветкой, пропуски, грамматика, совет
+function appendResultDetails(box, r, q) {
+  if (!r) {
+    const p = document.createElement('div');
+    p.className = 'practice-tip';
+    p.textContent = 'No answer for this question.';
+    box.appendChild(p);
+    return;
+  }
+  if (r.selfCheck) {
+    const p = document.createElement('div');
+    p.className = 'practice-tip';
+    p.textContent = 'Checked by yourself.';
+    box.appendChild(p);
+  }
+  if (r.transcript) {
+    const h = document.createElement('div');
+    h.className = 'practice-h';
+    h.textContent = r.typed ? 'You wrote' : 'You said';
+    box.appendChild(h);
+    const said = document.createElement('div');
+    said.className = 'practice-said';
+    said.appendChild(buildTranscript(r.transcript, r.grammar));
+    box.appendChild(said);
+  }
+  if (Array.isArray(r.missing) && r.missing.length) {
+    appendPracticeList(box, 'Missing', r.missing, 'missing');
+  }
+  // Для промахов в итоге показываем эталон: так понятнее, что сказать в следующий раз
+  if (q && q.model && r.coverage !== 'full') {
+    const h = document.createElement('div');
+    h.className = 'practice-h';
+    h.textContent = 'Model answer';
+    box.appendChild(h);
+    const p = document.createElement('div');
+    p.className = 'practice-model';
+    p.textContent = String(q.model);
+    box.appendChild(p);
+  }
+  if (Array.isArray(r.grammar) && r.grammar.length) {
+    const g = document.createElement('div');
+    g.className = 'practice-grammar';
+    r.grammar.slice(0, 4).forEach(item => {
+      if (!item || typeof item !== 'object') return;
+      const row = document.createElement('div');
+      row.className = 'g';
+      const issue = document.createElement('div');
+      issue.textContent = String(item.issue || '');
+      row.appendChild(issue);
+      if (item.fix) {
+        const fix = document.createElement('div');
+        fix.className = 'fix';
+        fix.textContent = String(item.fix);
+        row.appendChild(fix);
+      }
+      g.appendChild(row);
+    });
+    box.appendChild(g);
+  }
+  if (r.tip) {
+    const p = document.createElement('div');
+    p.className = 'practice-tip';
+    p.textContent = 'Tip: ' + String(r.tip);
+    box.appendChild(p);
+  }
+}
+
+function retryWeakPractice() {
+  const weak = practice.order.filter(qi => {
+    const r = practice.results.find(x => x.index === qi);
+    return !r || r.coverage !== 'full';
+  });
+  if (!weak.length) return;
+  practice.order = weak;
+  practice.index = 0;
+  practice.results = practice.results.filter(r => weak.indexOf(r.index) < 0);
+  practice.saved = false;
+  practice.dirty = false;
+  document.getElementById('practice-summary').hidden = true;
+  document.getElementById('practice-question').hidden = false;
+  renderPracticeQuestion();
+  savePracticeSession();
+}
+
+function restartPractice() {
+  practice.order = currentQuiz.questions.map((_, i) => i);
+  practice.index = 0;
+  practice.results = [];
+  practice.drafts = {};
+  practice.saved = false;
+  practice.dirty = false;
+  clearPracticeSession();
+  document.getElementById('practice-summary').hidden = true;
+  document.getElementById('practice-question').hidden = false;
+  document.getElementById('practice-question').classList.remove('is-checked');
+  document.getElementById('practice-feedback').hidden = true;
+  document.getElementById('practice-feedback').innerHTML = '';
+  renderPracticeQuestion();
+}
+
+function savePracticeHistory(complete) {
   if (!DATA.key || !practice.results.length) return;
   try {
     const storeKey = 'ss-player:practice:' + DATA.key;
     const hist = JSON.parse(localStorage.getItem(storeKey) || '[]');
-    hist.unshift({ at: Date.now(), results: practice.results.slice() });
+    hist.unshift({
+      at: Date.now(),
+      total: currentQuiz ? currentQuiz.questions.length : questionsTotal(),
+      quizStamp: currentQuiz && currentQuiz.stamp ? String(currentQuiz.stamp) : '',
+      complete: !!complete,
+      results: practice.results.slice(),
+    });
     localStorage.setItem(storeKey, JSON.stringify(hist.slice(0, 10)));
   } catch (e) {}
+}
+
+function practiceHistTime(ms) {
+  try {
+    return new Date(ms).toLocaleString('en-GB', {
+      day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+    });
+  } catch (e) {
+    return '';
+  }
+}
+
+// Прошлые попытки на этом телефоне: дата, счётчики и раскрываемые детали
+function renderPracticeHistory() {
+  const box = document.getElementById('practice-history');
+  if (!box) return;
+  let hist = [];
+  try { hist = JSON.parse(localStorage.getItem('ss-player:practice:' + DATA.key) || '[]'); } catch (e) {}
+  box.innerHTML = '';
+  if (!Array.isArray(hist) || !hist.length) { box.hidden = true; return; }
+  box.hidden = false;
+  const title = document.createElement('div');
+  title.className = 'practice-hist-title';
+  title.textContent = 'Previous attempts';
+  box.appendChild(title);
+  hist.slice(0, 10).forEach(entry => {
+    const c = practiceCounts(entry.results);
+    const row = document.createElement('div');
+    row.className = 'practice-sumrow';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    const dot = document.createElement('span');
+    dot.className = 'dot ' + (c.full && !c.partial && !c.none ? 'full' : (c.none ? 'none' : 'partial'));
+    btn.appendChild(dot);
+    const qbox = document.createElement('span');
+    qbox.className = 'q';
+    qbox.textContent = practiceHistTime(entry.at);
+    const small = document.createElement('small');
+    small.textContent = (entry.complete === false ? 'Unfinished · ' : '')
+      + c.full + ' covered · ' + c.partial + ' partly · ' + c.none + ' missed';
+    qbox.appendChild(small);
+    btn.appendChild(qbox);
+    const chev = document.createElement('span');
+    chev.className = 'chev';
+    chev.textContent = '▾';
+    btn.appendChild(chev);
+    const detail = document.createElement('div');
+    detail.className = 'detail';
+    (entry.results || []).forEach(r => {
+      const q = currentQuiz.questions[r.index];
+      const line = document.createElement('div');
+      line.className = 'practice-h';
+      line.textContent = (r.index + 1) + '. ' + (q ? q.text : 'Question') + ' — ' + r.coverage;
+      detail.appendChild(line);
+      appendResultDetails(detail, r);
+    });
+    btn.addEventListener('click', () => row.classList.toggle('open'));
+    row.appendChild(btn);
+    row.appendChild(detail);
+    box.appendChild(row);
+  });
 }
 
 // Фраза прослушана до конца: отмечаем и, если это была последняя недостающая,
@@ -2612,6 +4117,7 @@ const ICON = {
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>',
   skull: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a8 8 0 0 0-8 8c0 2.6 1.2 4.4 3 5.6V19a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3.4c1.8-1.2 3-3 3-5.6a8 8 0 0 0-8-8z"/><circle cx="9" cy="11" r="1.4"/><circle cx="15" cy="11" r="1.4"/><path d="M10 20v-2M14 20v-2"/></svg>',
   mark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg>',
+  practice: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>',
 };
 
 // Фокус внутрь открытой шторки и возврат к кнопке при закрытии —
@@ -2788,14 +4294,10 @@ function switchToBin() {
   }, 160);
 }
 
+// Горизонтальные свайпы строк обрабатываются в attachLessonRow, поэтому
+// шторка реагирует только на вертикальное закрытие.
 sheetDrag(sheet, sheet.querySelector('.sheet-body'), document.getElementById('sheet-grab'),
-  closeSheet,
-  () => { if (trashMode) switchToLessons(); },
-  () => {
-    if (trashMode) return;
-    if (!lessons.some(isTrashed)) { note('Bin is empty'); return; }
-    switchToBin();
-  });
+  closeSheet);
 sheetDrag(document.getElementById('marks-sheet'),
   document.querySelector('#marks-sheet .sheet-body'),
   document.getElementById('marks-grab'), closeMarks);
@@ -3324,6 +4826,102 @@ window.addEventListener('resize', () => {
   }, 300);
 });
 
+// Свайп строки: вправо — в корзину, влево в корзине — вернуть.
+// Долгое нажатие — резервный способ без свайпа (доступность).
+function attachLessonRow(inner, key, inBin) {
+  const MAX = 112;
+  let startX = 0, startY = 0, dx = 0, active = false, axis = null, moved = false;
+  let pressTimer = null;
+  let suppressUntil = 0;
+
+  const reset = () => {
+    inner.style.transform = '';
+    inner.classList.remove('dragging');
+    active = false;
+    axis = null;
+    moved = false;
+    dx = 0;
+  };
+
+  const openFallback = () => {
+    pressTimer = null;
+    if (!active) return;
+    active = false;
+    inner.classList.remove('dragging');
+    inner.style.transform = '';
+    suppressUntil = Date.now() + 500;
+    const item = lessons.find(x => x.key === key);
+    const title = (item && item.title) || key;
+    if (inBin) {
+      if (confirm('Restore "' + title + '" to lessons?')) restoreLesson(key);
+    } else {
+      if (confirm('Move "' + title + '" to the bin?')) trashLesson(key);
+    }
+  };
+
+  const onMove = (x, y, ev) => {
+    if (!active) return;
+    if (!axis) {
+      const adx = Math.abs(x - startX), ady = Math.abs(y - startY);
+      if (adx < 6 && ady < 6) return;
+      axis = adx > ady * 1.2 ? 'x' : 'y';
+      if (axis === 'y') {
+        clearTimeout(pressTimer);
+        pressTimer = null;
+        reset();
+        return;
+      }
+    }
+    moved = true;
+    clearTimeout(pressTimer);
+    pressTimer = null;
+    dx = inBin ? Math.min(0, x - startX) : Math.max(0, x - startX);
+    dx = Math.max(-MAX, Math.min(MAX, dx));
+    if (ev && ev.cancelable) ev.preventDefault();
+    inner.style.transform = 'translateX(' + dx + 'px)';
+  };
+
+  const onEnd = () => {
+    clearTimeout(pressTimer);
+    pressTimer = null;
+    if (!active) { reset(); return; }
+    const threshold = 72;
+    const fire = inBin ? dx < -threshold : dx > threshold;
+    if (moved) suppressUntil = Date.now() + 400;
+    if (fire) {
+      inner.style.transform = 'translateX(' + (inBin ? -MAX : MAX) + 'px)';
+      active = false;
+      axis = null;
+      setTimeout(() => {
+        if (inBin) restoreLesson(key); else trashLesson(key);
+      }, 120);
+      return;
+    }
+    reset();
+  };
+
+  inner.addEventListener('pointerdown', e => {
+    if (e.target.closest('.lesson-practice, .lesson-star, .lesson-kill')) return;
+    if (e.button !== undefined && e.button !== 0) return;
+    startX = e.clientX; startY = e.clientY; dx = 0;
+    active = true; axis = null; moved = false;
+    inner.classList.add('dragging');
+    try { inner.setPointerCapture(e.pointerId); } catch (err) {}
+    clearTimeout(pressTimer);
+    pressTimer = setTimeout(openFallback, 550);
+  });
+  inner.addEventListener('pointermove', e => onMove(e.clientX, e.clientY, e));
+  inner.addEventListener('pointerup', onEnd);
+  inner.addEventListener('pointercancel', onEnd);
+  // Клик после свайпа или долгого нажатия не должен открывать урок
+  inner.addEventListener('click', e => {
+    if (Date.now() < suppressUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+}
+
 function refreshLessons() {
   const titleEl = document.getElementById('sheet-title');
   const favBtn = document.getElementById('fav-filter');
@@ -3351,10 +4949,11 @@ function refreshLessons() {
   sortBtn.title = sortMode === 'plays'
     ? 'Sort: by plays (fewest first)'
     : 'Sort: by date added (newest first)';
-  trashBtn.hidden = trashMode;
+  // Кнопка корзины — переключатель «Уроки ↔ Корзина»
+  trashBtn.hidden = false;
   trashBtn.classList.toggle('on', trashMode);
-  trashBtn.disabled = !trashed.length;
-  trashBtn.title = trashed.length ? 'Trash' : 'Bin is empty';
+  trashBtn.disabled = !trashMode && !trashed.length;
+  trashBtn.title = trashMode ? 'Back to lessons' : (trashed.length ? 'Trash' : 'Bin is empty');
   trashBtn.setAttribute('aria-label', trashBtn.title);
   killAllBtn.hidden = !trashMode;
   killAllBtn.disabled = !trashed.length;
@@ -3389,6 +4988,10 @@ function refreshLessons() {
     const row = document.createElement('div');
     row.className = 'lesson' + (item.key === DATA.key ? ' current' : '');
 
+    const action = document.createElement('div');
+    const inner = document.createElement('div');
+    inner.className = 'lesson-inner';
+
     const name = document.createElement('button');
     name.className = 'lesson-name';
     const nm = document.createElement('span');
@@ -3397,13 +5000,9 @@ function refreshLessons() {
     name.appendChild(nm);
 
     if (trashMode) {
-      // Слева — вернуть в «Уроки», справа — череп (удалить насовсем)
-      const back = document.createElement('button');
-      back.className = 'lesson-back';
-      back.innerHTML = ICON.back;
-      back.title = 'Restore to lessons';
-      back.setAttribute('aria-label', back.title);
-      back.addEventListener('click', () => restoreLesson(item.key));
+      // Вернуть можно свайпом влево; череп — насовсем
+      action.className = 'lesson-action restore';
+      action.innerHTML = ICON.back + '<span>Restore</span>';
 
       const kill = document.createElement('button');
       kill.className = 'lesson-kill';
@@ -3418,10 +5017,12 @@ function refreshLessons() {
       line.className = 'lesson-line';
       line.appendChild(name);
       line.addEventListener('click', () => pickLesson(item.key));
-      row.appendChild(back);
-      row.appendChild(line);
-      row.appendChild(kill);
+      inner.appendChild(line);
+      inner.appendChild(kill);
     } else {
+      action.className = 'lesson-action trash';
+      action.innerHTML = ICON.trash + '<span>Bin</span>';
+
       const star = document.createElement('button');
       star.className = 'lesson-star' + (isFav(item) ? ' on' : '');
       star.innerHTML = ICON.star;
@@ -3429,13 +5030,6 @@ function refreshLessons() {
       star.setAttribute('aria-label', star.title);
       star.setAttribute('aria-pressed', isFav(item) ? 'true' : 'false');
       star.addEventListener('click', () => toggleLessonFav(item.key));
-
-      const del = document.createElement('button');
-      del.className = 'lesson-del';
-      del.innerHTML = ICON.trash;
-      del.title = 'Move to trash';
-      del.setAttribute('aria-label', 'Move to trash');
-      del.addEventListener('click', () => trashLesson(item.key));
 
       // Счётчик прослушиваний — степенью сразу после названия (Money² или new).
       // Внутри одной строки с названием: у короткого названия цифра прилегает
@@ -3450,15 +5044,36 @@ function refreshLessons() {
       line.appendChild(name);
       line.appendChild(cnt);
       line.addEventListener('click', () => pickLesson(item.key));
-      row.appendChild(star);
-      row.appendChild(line);
-      // Длительность и число фраз — мелким серым перед корзиной
+      // Длительность и число фраз — мелким серым
       const meta = document.createElement('span');
       meta.className = 'lesson-meta';
       meta.textContent = lessonMeta(item);
-      row.appendChild(meta);
-      row.appendChild(del);
+
+      // Значок Practice: цвет = состояние последней попытки
+      const status = practiceStatusOf(item);
+      const pr = document.createElement('button');
+      pr.className = 'lesson-practice ' + status;
+      pr.innerHTML = ICON.practice;
+      pr.title = PRACTICE_STATUS_TEXT[status] || 'Practice';
+      pr.setAttribute('aria-label', pr.title);
+      if (status === 'disabled') pr.setAttribute('aria-disabled', 'true');
+      pr.addEventListener('click', e => {
+        e.stopPropagation();
+        if (status === 'disabled') {
+          note(PRACTICE_STATUS_TEXT.disabled);
+          return;
+        }
+        startPracticeForLesson(item.key, pr);
+      });
+
+      inner.appendChild(star);
+      inner.appendChild(line);
+      inner.appendChild(meta);
+      inner.appendChild(pr);
     }
+    row.appendChild(action);
+    row.appendChild(inner);
+    attachLessonRow(inner, item.key, trashMode);
     lessonsEl.appendChild(row);
   });
   startListMarquee();
@@ -3715,7 +5330,7 @@ async function syncFromManifest(manual) {
   if (syncing) return;
   syncing = true;
   setSyncState('busy');
-  let addedCount = 0, updated = 0, failed = 0;
+  let addedCount = 0, updated = 0, failed = 0, metaChanged = 0;
   try {
     const res = await fetchLesson(MANIFEST, '?t=' + Date.now());
     const manifest = await res.json();
@@ -3728,7 +5343,17 @@ async function syncFromManifest(manual) {
       const key = item.key || item.file;
       if (!key || !item.file) continue;
       const have = known.get(key);
-      if (have && have.stamp === item.stamp) continue;
+      if (have && have.stamp === item.stamp) {
+        // Файл урока не менялся, но флаги Practice могли обновиться
+        const q = !!item.quiz;
+        const qs = String(item.quiz_stamp || '');
+        if (!!have.quiz !== q || String(have.quizStamp || '') !== qs) {
+          try { await dbPatch(key, { quiz: q, quizStamp: qs }); metaChanged += 1; } catch (e) {}
+          have.quiz = q;
+          have.quizStamp = qs;
+        }
+        continue;
+      }
       todo.push({ item, key, have });
     }
     // По 3 урока одновременно: быстрее, но телефон не захлёбывается
@@ -3753,7 +5378,8 @@ async function syncFromManifest(manual) {
           // Закладки, поставленные на телефоне, могли ещё не уйти в файл
           if (have && have.data && Array.isArray(have.data.marks)) data.marks = have.data.marks;
           await dbPut({ key, title: data.title || key, data, blob, stamp: item.stamp || '',
-                        file: item.file, favorite: fav, trashed, added: addedAt });
+                        file: item.file, favorite: fav, trashed, added: addedAt,
+                        quiz: !!item.quiz, quizStamp: String(item.quiz_stamp || '') });
           if (have) updated += 1; else addedCount += 1;
         } catch (e) {
           failed += 1;
@@ -3776,7 +5402,7 @@ async function syncFromManifest(manual) {
     }
     // Избранное и закладки — из общего marks.json
     await syncMarksFromFile();
-    if (addedCount || updated || pruned) {
+    if (addedCount || updated || pruned || metaChanged) {
       await loadLessons();
       const curGone = DATA.key && !lessons.some(x => x.key === DATA.key && !isTrashed(x));
       if (!DATA.key || curGone) {
@@ -4446,10 +6072,6 @@ titleLine.addEventListener('click', () => {
 
 sheet.addEventListener('click', e => { if (e.target === sheet) closeSheet(); });
 document.getElementById('add').addEventListener('click', () => fileInput.click());
-document.getElementById('practice-open').addEventListener('click', () => {
-  closeSheet();
-  openPractice();
-});
 document.getElementById('sync').addEventListener('click', () => syncFromManifest(true));
 document.getElementById('trash-kill-all').addEventListener('click', killAllTrashed);
 
@@ -4468,12 +6090,12 @@ document.getElementById('fav-filter').addEventListener('click', () => {
 
 // Корзина: открыть/закрыть список удалённых уроков
 document.getElementById('trash-open').addEventListener('click', () => {
+  if (trashMode) { switchToLessons(); return; }
   if (!lessons.some(isTrashed)) {
     note('Bin is empty');
     return;
   }
-  trashMode = true;
-  refreshLessons();
+  switchToBin();
 });
 
 // Токен GitHub для удаления уроков и записи пометок
@@ -4489,23 +6111,93 @@ document.getElementById('gh-save').addEventListener('click', () => {
 document.getElementById('gh-check').addEventListener('click', ghCheck);
 
 // Practice: запись ответа, проверка и ключи
-document.getElementById('practice-close').addEventListener('click', closePractice);
+document.getElementById('practice-back').addEventListener('click', closePractice);
 document.getElementById('practice-done').addEventListener('click', closePractice);
-document.getElementById('practice-restart').addEventListener('click', () => {
-  practice.index = 0;
-  practice.results = [];
-  document.getElementById('practice-summary').hidden = true;
-  document.getElementById('practice-question').hidden = false;
-  renderPracticeQuestion();
+document.getElementById('practice-restart').addEventListener('click', restartPractice);
+document.getElementById('practice-weak').addEventListener('click', retryWeakPractice);
+document.getElementById('practice-record').addEventListener('click', () => {
+  if (practice.recording) stopPracticeRecording(false);
+  else startPracticeRecording();
 });
-document.getElementById('practice-record').addEventListener('click', startPracticeRecording);
-document.getElementById('practice-stop').addEventListener('click', () => stopPracticeRecording(false));
-document.getElementById('practice-again').addEventListener('click', () => {
-  resetPracticeRecording();
-  startPracticeRecording();
-});
+document.getElementById('practice-pause').addEventListener('click', togglePracticePause);
 document.getElementById('practice-check').addEventListener('click', checkPracticeAnswer);
-document.getElementById('practice-replay').addEventListener('click', playQuestion);
+// Повтор аудио вопроса — тапом по самому тексту вопроса
+const practiceQText = document.getElementById('practice-qtext');
+practiceQText.addEventListener('click', () => {
+  if (Date.now() - practice.swipedAt < 400) return;
+  playQuestion();
+});
+practiceQText.addEventListener('keydown', e => {
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); playQuestion(); }
+});
+// Ответ текстом: переключатель и проверка без распознавания речи
+document.getElementById('practice-mode-toggle').addEventListener('click', () => {
+  setPracticeTextMode(!practice.textMode);
+});
+let practiceDraftTimer = null;
+document.getElementById('practice-text').addEventListener('input', e => {
+  practice.drafts[practice.order[practice.index]] = e.target.value;
+  clearTimeout(practiceDraftTimer);
+  practiceDraftTimer = setTimeout(savePracticeSession, 500);
+});
+document.getElementById('practice-text-check').addEventListener('click', checkPracticeText);
+
+// Свайпы влево/вправо по экрану практики листают вопросы
+(function attachPracticeSwipe() {
+  const zone = document.getElementById('practice-body');
+  let sx = 0, sy = 0, active = false, axis = null;
+  zone.addEventListener('pointerdown', e => {
+    if (!practice.open) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (!document.getElementById('practice-summary').hidden) return;
+    if (e.target.closest('button, textarea, input, a, summary, audio, .practice-player, .practice-track')) return;
+    sx = e.clientX; sy = e.clientY; active = true; axis = null;
+  });
+  zone.addEventListener('pointermove', e => {
+    if (!active) return;
+    const dx = e.clientX - sx, dy = e.clientY - sy;
+    if (!axis) {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      axis = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : 'y';
+      if (axis === 'x') { try { zone.setPointerCapture(e.pointerId); } catch (err) {} }
+    }
+  });
+  zone.addEventListener('pointerup', e => {
+    if (!active) return;
+    const dx = e.clientX - sx, dy = e.clientY - sy;
+    const wasX = axis === 'x';
+    active = false;
+    axis = null;
+    if (!wasX) return;
+    if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy)) return;
+    practice.swipedAt = Date.now();
+    if (dx < 0) nextPracticeQuestion();
+    else prevPracticeQuestion();
+  });
+  zone.addEventListener('pointercancel', () => { active = false; axis = null; });
+})();
+
+// Экран погас или приложение ушло в фон — останавливаем запись,
+// но не выбрасываем уже сказанное: оно попадёт в плеер и на проверку.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && practice.open && practice.recording) {
+    stopPracticeRecording(false);
+  }
+});
+
+// Клавиатура на телефоне: поле ответа и Check answer не должны оказаться под ней
+const practiceTextEl = document.getElementById('practice-text');
+function keepPracticeInputVisible() {
+  setTimeout(() => {
+    try { practiceTextEl.scrollIntoView({ block: 'center' }); } catch (e) {}
+  }, 250);
+}
+practiceTextEl.addEventListener('focus', keepPracticeInputVisible);
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', () => {
+    if (document.activeElement === practiceTextEl) keepPracticeInputVisible();
+  });
+}
 
 document.getElementById('ai-keys-save').addEventListener('click', () => {
   const g = document.getElementById('groq-key').value.trim();
@@ -4516,6 +6208,7 @@ document.getElementById('ai-keys-save').addEventListener('click', () => {
   } catch (e) {}
   refreshAiKeysUI();
 });
+document.getElementById('ai-keys-test').addEventListener('click', testAiKeys);
 document.getElementById('ai-keys-forget').addEventListener('click', () => {
   try {
     localStorage.removeItem(GROQ_KEY_STORE);

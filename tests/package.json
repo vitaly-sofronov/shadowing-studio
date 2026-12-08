@@ -1,0 +1,10 @@
+{
+  "name": "shadowing-studio-tests",
+  "private": true,
+  "scripts": {
+    "test": "node player_practice.test.js"
+  },
+  "devDependencies": {
+    "jsdom": "^31.0.1"
+  }
+}
