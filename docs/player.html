@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="18794cf60f">
+<meta name="ss-build" content="ea20e557f2">
 <title>Lessons</title>
 <style>
   :root {
@@ -335,6 +335,8 @@
   }
   .practice-pill.ghost { border-color: transparent; color: var(--muted); }
   .practice-pill.small { padding: 7px 12px; font-size: 13px; min-height: 36px; }
+  .practice-pill.with-ico { display: inline-flex; align-items: center; gap: 7px; }
+  .practice-pill.with-ico svg { width: 16px; height: 16px; }
   .practice-links { display: flex; gap: 8px; flex-wrap: wrap; }
   /* Карточка обратной связи — в духе карточки «урок выполнен» */
   .practice-card {
@@ -587,12 +589,29 @@
   }
   .lessons::-webkit-scrollbar { width: 0; height: 0; }
   .lesson {
-    display: flex; align-items: center; gap: 4px;
-    border-bottom: 1px solid var(--line); padding: 2px 4px;
+    position: relative; overflow: hidden;
+    border-bottom: 1px solid var(--line);
   }
   .lesson:last-child { border-bottom: 0; }
+  /* Внутренний слой едет при свайпе и открывает действие под строкой */
+  .lesson-inner {
+    position: relative; z-index: 1; display: flex; align-items: center; gap: 4px;
+    padding: 2px 4px; background: var(--card); touch-action: pan-y;
+    transition: transform .18s ease; will-change: transform;
+  }
+  .lesson-inner.dragging { transition: none; }
+  /* Действие под строкой: слева «в корзину», справа «вернуть» */
+  .lesson-action {
+    position: absolute; top: 0; bottom: 0; width: 112px;
+    display: flex; align-items: center; gap: 8px; padding: 0 16px;
+    color: #fff; font-size: 10px; font-weight: 700;
+    letter-spacing: .08em; text-transform: uppercase; pointer-events: none;
+  }
+  .lesson-action svg { width: 17px; height: 17px; }
+  .lesson-action.trash { left: 0; justify-content: flex-start; background: #c94f45; }
+  .lesson-action.restore { right: 0; justify-content: flex-end; background: #2f8f83; }
   /* Название и счётчик — одна строка: счётчик прилеплен к названию справа.
-     Строка тянется на всю ширину, поэтому метаданные и корзина остаются справа. */
+     Строка тянется на всю ширину, поэтому метаданные и значок остаются справа. */
   .lesson-line {
     flex: 1 1 auto; min-width: 0; display: flex; align-items: center; cursor: pointer;
   }
@@ -610,24 +629,33 @@
   }
   /* Бирюзовый «new» — в тон теме, но заметно отличается от счётчика */
   .lesson-plays.is-new { color: #4ecdc4; font-weight: 700; letter-spacing: .02em; }
-  /* Длительность и число фраз: мелким серым справа от названия, перед корзиной */
+  /* Длительность и число фраз: мелким серым справа от названия */
   .lesson-meta {
     flex: 0 0 auto; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums;
     white-space: nowrap; margin-left: 6px; opacity: .8;
   }
-  .lesson-del, .lesson-star, .lesson-back, .lesson-kill {
+  .lesson-star, .lesson-kill, .lesson-practice {
     flex: 0 0 auto; width: 36px; height: 36px; display: grid; place-items: center;
     border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer;
   }
-  .lesson-del:active, .lesson-star:active, .lesson-back:active, .lesson-kill:active {
+  .lesson-star:active, .lesson-kill:active, .lesson-practice:active {
     background: var(--line); color: var(--text);
   }
-  .lesson-del svg, .lesson-star svg, .lesson-back svg, .lesson-kill svg { width: 18px; height: 18px; }
+  .lesson-star svg, .lesson-kill svg, .lesson-practice svg { width: 18px; height: 18px; }
   .lesson-star.on { color: var(--accent); }
   .lesson-star.on svg { fill: currentColor; }
   .lesson-kill { color: #e05c5c; }
   .lesson-kill:disabled { opacity: .35; cursor: default; }
   .lesson-kill:disabled:active { background: transparent; }
+  /* Значок Practice: цвет = состояние последней попытки */
+  .lesson-practice.disabled { opacity: .3; cursor: default; }
+  .lesson-practice.disabled:active { background: transparent; color: var(--muted); }
+  .lesson-practice.new { color: var(--text); }
+  .lesson-practice.green { color: #4ecdc4; }
+  .lesson-practice.yellow { color: #e8a04c; }
+  .lesson-practice.red { color: #e05a4f; }
+  .lesson-practice.loading { animation: lesson-pulse 1s ease-in-out infinite; }
+  @keyframes lesson-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
   .empty { color: var(--muted); font-size: 13px; text-align: center; padding: 22px 0; }
   .sheet-foot { padding-top: 12px; display: flex; gap: 8px; }
   .add-btn {
@@ -636,8 +664,6 @@
     font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
   }
   .add-btn:active { opacity: .85; }
-  #practice-open { flex: 0 1 auto; padding-left: 16px; padding-right: 16px;
-    background: transparent; color: var(--accent); }
   .sync-btn {
     border: 1px solid var(--line); background: transparent; color: var(--text);
     border-radius: 12px; padding: 13px 16px; font: inherit; font-size: 14px; cursor: pointer;
@@ -933,7 +959,6 @@
     </div>
     <div class="lessons" id="lessons"></div>
     <div class="sheet-foot">
-      <button class="add-btn" id="practice-open" hidden>Practice</button>
       <button class="add-btn" id="add">Add</button>
       <button class="sync-btn" id="sync" title="Load lessons uploaded from the computer" aria-label="Sync lessons">
         <svg class="ico-sync" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
@@ -2160,6 +2185,9 @@ const practice = {
   preload: null,
   phraseAudio: null,
   phraseTimer: null,
+  modelAudio: null,
+  modelId: '',
+  saved: false,
   busy: false,
   discard: false,
   micPending: false,
@@ -2173,8 +2201,6 @@ function syncPracticeButtons() {
   const show = hasPractice();
   const doneBtn = document.getElementById('done-practice');
   if (doneBtn) doneBtn.hidden = !show;
-  const sheetBtn = document.getElementById('practice-open');
-  if (sheetBtn) sheetBtn.hidden = !show || trashMode;
   // Один раз показываем, что в уроке есть вопросы с проверкой речи
   const hint = document.getElementById('done-practice-hint');
   if (hint) {
@@ -2195,6 +2221,93 @@ function questionsTotal() {
 
 function practiceStepLabel() {
   return 'Question ' + (practice.index + 1) + ' / ' + questionsTotal();
+}
+
+// --- Статус Practice в списке уроков -------------------------------------
+function practiceHistoryFor(key) {
+  try {
+    const list = JSON.parse(localStorage.getItem('ss-player:practice:' + key) || '[]');
+    return Array.isArray(list) ? list : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function lessonHasQuiz(item) {
+  if (!item) return false;
+  if (item.quiz) return true;
+  try { return localStorage.getItem('ss-player:hasquiz:' + item.key) === '1'; } catch (e) { return false; }
+}
+
+// Наличие вопросов запоминаем и в памяти, и в IndexedDB, и в localStorage
+function markQuizKnown(item, known, stamp) {
+  if (!item || !item.key) return;
+  const newStamp = known ? String(stamp || '') : '';
+  const changed = !!item.quiz !== !!known
+    || (known && String(item.quizStamp || '') !== newStamp);
+  item.quiz = !!known;
+  if (known) item.quizStamp = newStamp;
+  try { localStorage.setItem('ss-player:hasquiz:' + item.key, known ? '1' : '0'); } catch (e) {}
+  if (changed) {
+    try { dbPatch(item.key, { quiz: !!known, quizStamp: newStamp }).catch(() => {}); } catch (e) {}
+    if (sheet.classList.contains('shown')) refreshLessons();
+  }
+}
+
+// Цвет значка: disabled / new / green / yellow / red
+function practiceStatusOf(item) {
+  if (!lessonHasQuiz(item)) return 'disabled';
+  const hist = practiceHistoryFor(item.key);
+  if (!hist.length) return 'new';
+  const last = hist[0] || {};
+  const stamp = String(item.quizStamp || '');
+  if (stamp && last.quizStamp && String(last.quizStamp) !== stamp) return 'new';
+  if (last.complete === false) return 'yellow';
+  const results = Array.isArray(last.results) ? last.results : [];
+  const total = Number(last.total) || results.length;
+  if (!total || results.length < total) return 'yellow';
+  const c = practiceCounts(results);
+  const score = (c.full + c.partial * 0.5) / total;
+  if (score >= 0.8) return 'green';
+  if (score >= 0.5) return 'yellow';
+  return 'red';
+}
+
+const PRACTICE_STATUS_TEXT = {
+  disabled: 'No practice for this lesson',
+  new: 'Practice: not started',
+  green: 'Practice: done well',
+  yellow: 'Practice: unfinished',
+  red: 'Practice: needs work',
+};
+
+// Запуск практики прямо из строки списка: открыть урок, дождаться вопросов
+async function startPracticeForLesson(key, btn) {
+  const item = lessons.find(x => x.key === key);
+  if (!item) return;
+  if (!lessonHasQuiz(item)) {
+    note('No practice for this lesson. Prepare questions on the computer.');
+    return;
+  }
+  if (btn) {
+    btn.classList.add('loading');
+    btn.disabled = true;
+  }
+  try {
+    if (DATA.key !== key) await openLesson(key);
+    const quiz = await loadQuizForLesson(item);
+    if (!quiz) {
+      note('Practice questions could not be loaded.');
+      return;
+    }
+    closeSheet();
+    openPractice();
+  } finally {
+    if (btn) {
+      btn.classList.remove('loading');
+      btn.disabled = false;
+    }
+  }
 }
 
 function quizStem(item) {
@@ -2225,19 +2338,26 @@ async function fetchSite(path, query) {
 }
 
 // Вопросы подгружаются в фоне при открытии урока. Нет файла — практики нет.
+// Возвращает quiz или null; наличие вопросов запоминается для значка в списке.
 async function loadQuizForLesson(item) {
   const key = item && item.key;
-  if (!key) return;
+  if (!key) return null;
   try {
     const r = await fetchSite('quiz/' + quizStem(item) + '.json');
-    if (!r.ok) return;
+    if (!r.ok) {
+      if (r.status === 404) markQuizKnown(item, false, '');
+      return null;
+    }
     const data = await r.json();
-    if (!data || !Array.isArray(data.questions) || !data.questions.length) return;
-    if (!DATA.key || DATA.key !== key) return;
+    if (!data || !Array.isArray(data.questions) || !data.questions.length) return null;
+    markQuizKnown(item, true, data.stamp);
+    if (!DATA.key || DATA.key !== key) return null;
     currentQuiz = data;
     syncPracticeButtons();
+    return data;
   } catch (e) {
     // 404 или нет сети — просто не показываем практику
+    return null;
   }
 }
 
@@ -2352,6 +2472,7 @@ function openPractice() {
   practice.index = 0;
   practice.results = [];
   practice.busy = false;
+  practice.saved = false;
   practiceEl.hidden = false;
   requestAnimationFrame(() => practiceEl.classList.add('open'));
   document.getElementById('practice-question').hidden = false;
@@ -2369,11 +2490,15 @@ function closePractice() {
   if (!practice.open) return;
   stopPracticeRecording(true);
   stopPracticePhrase();
+  stopPracticeModel();
   pAudio.pause();
   try { pAudio.removeAttribute('src'); } catch (e) {}
   const answerAudio = document.getElementById('practice-audio');
   answerAudio.pause();
   try { answerAudio.removeAttribute('src'); } catch (e) {}
+  // Закрыли на середине: сохраняем как незавершённую сессию — она
+  // показывается в истории и делает значок Practice жёлтым.
+  if (practice.results.length && !practice.saved) savePracticeHistory(false);
   if (practice.blobUrl) { URL.revokeObjectURL(practice.blobUrl); practice.blobUrl = ''; }
   practice.blob = null;
   practice.open = false;
@@ -2387,6 +2512,7 @@ function renderPracticeQuestion() {
   const q = practiceQ();
   if (!q) { showPracticeSummary(); return; }
   stopPracticePhrase();
+  stopPracticeModel();
   pAudio.pause();
   const old = document.getElementById('practice-audio');
   old.pause();
@@ -2927,6 +3053,61 @@ function appendPhraseLinks(parent, q) {
   parent.appendChild(box);
 }
 
+// --- Озвученный эталонный ответ (генерируется на компьютере) ---
+const PRACTICE_SPEAKER_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>';
+const PRACTICE_STOP_SMALL_ICON = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>';
+
+function stopPracticeModel() {
+  if (practice.modelAudio) {
+    try { practice.modelAudio.pause(); } catch (e) {}
+  }
+  practice.modelId = '';
+  const btn = document.getElementById('practice-model-play');
+  if (btn) {
+    btn.innerHTML = PRACTICE_SPEAKER_ICON + '<span>Hear a model answer</span>';
+  }
+}
+
+function playPracticeModel(q, btn) {
+  if (!q || !q.model) return;
+  const audio = practice.modelAudio || (practice.modelAudio = new Audio());
+  // Повторный тап по играющей кнопке — остановка
+  if (practice.modelId === q.id && !audio.paused) {
+    stopPracticeModel();
+    return;
+  }
+  stopPracticeModel();
+  practice.modelId = q.id;
+  btn.innerHTML = PRACTICE_STOP_SMALL_ICON + '<span>Stop</span>';
+  audio.onended = () => stopPracticeModel();
+  audio.onerror = () => { stopPracticeModel(); speakQuestion(q.model); };
+  if (q.model_audio) {
+    audio.src = siteUrl('quiz/' + quizStem(practice.item) + '/' + q.model_audio);
+    audio.play().catch(() => { stopPracticeModel(); speakQuestion(q.model); });
+  } else {
+    // Старые квизы без озвучки: читаем системным голосом
+    stopPracticeModel();
+    speakQuestion(q.model);
+  }
+}
+
+function appendModelAnswer(parent, q) {
+  if (!q || !q.model) return;
+  const sect = document.createElement('div');
+  sect.className = 'practice-sect';
+  const h = document.createElement('h3');
+  h.className = 'practice-h';
+  h.textContent = 'Model answer';
+  sect.appendChild(h);
+  const btn = document.createElement('button');
+  btn.className = 'practice-pill small with-ico';
+  btn.id = 'practice-model-play';
+  btn.innerHTML = PRACTICE_SPEAKER_ICON + '<span>Hear a model answer</span>';
+  btn.addEventListener('click', () => playPracticeModel(q, btn));
+  sect.appendChild(btn);
+  parent.appendChild(sect);
+}
+
 // Кнопки в конце карточки: пересдача и переход дальше
 function appendCardActions(parent, onRetry) {
   const actions = document.createElement('div');
@@ -2992,6 +3173,8 @@ function showPracticeFeedback(q, transcript, res) {
   card.appendChild(said);
   appendPracticeList(card, 'Covered', res.covered, 'full');
   appendPracticeList(card, 'Missing', res.missing, 'missing');
+  // Эталон, озвученный на компьютере голосом урока
+  appendModelAnswer(card, q);
   if (Array.isArray(res.grammar) && res.grammar.length) {
     const sect = document.createElement('div');
     sect.className = 'practice-sect';
@@ -3093,6 +3276,7 @@ function showSelfCheck(reason, withSettings) {
   p.textContent = reason || 'Compare your answer with the expected points:';
   card.appendChild(p);
   appendPracticeList(card, 'Expected points', q.points);
+  appendModelAnswer(card, q);
   const actions = document.createElement('div');
   actions.className = 'practice-actions';
   [['full', 'I covered it'], ['partial', 'Partly'], ['none', 'Not really']].forEach(pair => {
@@ -3264,6 +3448,7 @@ function practiceCounts(results) {
 function showPracticeSummary() {
   stopPracticeRecording(true);
   stopPracticePhrase();
+  stopPracticeModel();
   pAudio.pause();
   document.getElementById('practice-question').hidden = true;
   document.getElementById('practice-summary').hidden = false;
@@ -3333,7 +3518,8 @@ function showPracticeSummary() {
   weakBtn.textContent = 'Retry weak (' + weak + ')';
   // История: сначала показываем прошлые попытки, потом сохраняем текущую
   renderPracticeHistory();
-  savePracticeHistory();
+  savePracticeHistory(true);
+  practice.saved = true;
   try { practiceBodyEl.focus({ preventScroll: true }); } catch (e) {}
   practiceBodyEl.scrollTop = 0;
 }
@@ -3403,6 +3589,7 @@ function retryWeakPractice() {
   practice.order = weak;
   practice.index = 0;
   practice.results = practice.results.filter(r => weak.indexOf(r.index) < 0);
+  practice.saved = false;
   document.getElementById('practice-summary').hidden = true;
   document.getElementById('practice-question').hidden = false;
   renderPracticeQuestion();
@@ -3412,6 +3599,7 @@ function restartPractice() {
   practice.order = currentQuiz.questions.map((_, i) => i);
   practice.index = 0;
   practice.results = [];
+  practice.saved = false;
   document.getElementById('practice-summary').hidden = true;
   document.getElementById('practice-question').hidden = false;
   document.getElementById('practice-question').classList.remove('is-checked');
@@ -3420,14 +3608,16 @@ function restartPractice() {
   renderPracticeQuestion();
 }
 
-function savePracticeHistory() {
+function savePracticeHistory(complete) {
   if (!DATA.key || !practice.results.length) return;
   try {
     const storeKey = 'ss-player:practice:' + DATA.key;
     const hist = JSON.parse(localStorage.getItem(storeKey) || '[]');
     hist.unshift({
       at: Date.now(),
-      total: questionsTotal(),
+      total: currentQuiz ? currentQuiz.questions.length : questionsTotal(),
+      quizStamp: currentQuiz && currentQuiz.stamp ? String(currentQuiz.stamp) : '',
+      complete: !!complete,
       results: practice.results.slice(),
     });
     localStorage.setItem(storeKey, JSON.stringify(hist.slice(0, 10)));
@@ -3470,7 +3660,8 @@ function renderPracticeHistory() {
     qbox.className = 'q';
     qbox.textContent = practiceHistTime(entry.at);
     const small = document.createElement('small');
-    small.textContent = c.full + ' covered · ' + c.partial + ' partly · ' + c.none + ' missed';
+    small.textContent = (entry.complete === false ? 'Unfinished · ' : '')
+      + c.full + ' covered · ' + c.partial + ' partly · ' + c.none + ' missed';
     qbox.appendChild(small);
     btn.appendChild(qbox);
     const chev = document.createElement('span');
@@ -3528,6 +3719,7 @@ const ICON = {
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>',
   skull: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a8 8 0 0 0-8 8c0 2.6 1.2 4.4 3 5.6V19a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3.4c1.8-1.2 3-3 3-5.6a8 8 0 0 0-8-8z"/><circle cx="9" cy="11" r="1.4"/><circle cx="15" cy="11" r="1.4"/><path d="M10 20v-2M14 20v-2"/></svg>',
   mark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg>',
+  practice: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>',
 };
 
 // Фокус внутрь открытой шторки и возврат к кнопке при закрытии —
@@ -3704,14 +3896,10 @@ function switchToBin() {
   }, 160);
 }
 
+// Горизонтальные свайпы строк обрабатываются в attachLessonRow, поэтому
+// шторка реагирует только на вертикальное закрытие.
 sheetDrag(sheet, sheet.querySelector('.sheet-body'), document.getElementById('sheet-grab'),
-  closeSheet,
-  () => { if (trashMode) switchToLessons(); },
-  () => {
-    if (trashMode) return;
-    if (!lessons.some(isTrashed)) { note('Bin is empty'); return; }
-    switchToBin();
-  });
+  closeSheet);
 sheetDrag(document.getElementById('marks-sheet'),
   document.querySelector('#marks-sheet .sheet-body'),
   document.getElementById('marks-grab'), closeMarks);
@@ -4240,6 +4428,102 @@ window.addEventListener('resize', () => {
   }, 300);
 });
 
+// Свайп строки: вправо — в корзину, влево в корзине — вернуть.
+// Долгое нажатие — резервный способ без свайпа (доступность).
+function attachLessonRow(inner, key, inBin) {
+  const MAX = 112;
+  let startX = 0, startY = 0, dx = 0, active = false, axis = null, moved = false;
+  let pressTimer = null;
+  let suppressUntil = 0;
+
+  const reset = () => {
+    inner.style.transform = '';
+    inner.classList.remove('dragging');
+    active = false;
+    axis = null;
+    moved = false;
+    dx = 0;
+  };
+
+  const openFallback = () => {
+    pressTimer = null;
+    if (!active) return;
+    active = false;
+    inner.classList.remove('dragging');
+    inner.style.transform = '';
+    suppressUntil = Date.now() + 500;
+    const item = lessons.find(x => x.key === key);
+    const title = (item && item.title) || key;
+    if (inBin) {
+      if (confirm('Restore "' + title + '" to lessons?')) restoreLesson(key);
+    } else {
+      if (confirm('Move "' + title + '" to the bin?')) trashLesson(key);
+    }
+  };
+
+  const onMove = (x, y, ev) => {
+    if (!active) return;
+    if (!axis) {
+      const adx = Math.abs(x - startX), ady = Math.abs(y - startY);
+      if (adx < 6 && ady < 6) return;
+      axis = adx > ady * 1.2 ? 'x' : 'y';
+      if (axis === 'y') {
+        clearTimeout(pressTimer);
+        pressTimer = null;
+        reset();
+        return;
+      }
+    }
+    moved = true;
+    clearTimeout(pressTimer);
+    pressTimer = null;
+    dx = inBin ? Math.min(0, x - startX) : Math.max(0, x - startX);
+    dx = Math.max(-MAX, Math.min(MAX, dx));
+    if (ev && ev.cancelable) ev.preventDefault();
+    inner.style.transform = 'translateX(' + dx + 'px)';
+  };
+
+  const onEnd = () => {
+    clearTimeout(pressTimer);
+    pressTimer = null;
+    if (!active) { reset(); return; }
+    const threshold = 72;
+    const fire = inBin ? dx < -threshold : dx > threshold;
+    if (moved) suppressUntil = Date.now() + 400;
+    if (fire) {
+      inner.style.transform = 'translateX(' + (inBin ? -MAX : MAX) + 'px)';
+      active = false;
+      axis = null;
+      setTimeout(() => {
+        if (inBin) restoreLesson(key); else trashLesson(key);
+      }, 120);
+      return;
+    }
+    reset();
+  };
+
+  inner.addEventListener('pointerdown', e => {
+    if (e.target.closest('.lesson-practice, .lesson-star, .lesson-kill')) return;
+    if (e.button !== undefined && e.button !== 0) return;
+    startX = e.clientX; startY = e.clientY; dx = 0;
+    active = true; axis = null; moved = false;
+    inner.classList.add('dragging');
+    try { inner.setPointerCapture(e.pointerId); } catch (err) {}
+    clearTimeout(pressTimer);
+    pressTimer = setTimeout(openFallback, 550);
+  });
+  inner.addEventListener('pointermove', e => onMove(e.clientX, e.clientY, e));
+  inner.addEventListener('pointerup', onEnd);
+  inner.addEventListener('pointercancel', onEnd);
+  // Клик после свайпа или долгого нажатия не должен открывать урок
+  inner.addEventListener('click', e => {
+    if (Date.now() < suppressUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+}
+
 function refreshLessons() {
   const titleEl = document.getElementById('sheet-title');
   const favBtn = document.getElementById('fav-filter');
@@ -4267,10 +4551,11 @@ function refreshLessons() {
   sortBtn.title = sortMode === 'plays'
     ? 'Sort: by plays (fewest first)'
     : 'Sort: by date added (newest first)';
-  trashBtn.hidden = trashMode;
+  // Кнопка корзины — переключатель «Уроки ↔ Корзина»
+  trashBtn.hidden = false;
   trashBtn.classList.toggle('on', trashMode);
-  trashBtn.disabled = !trashed.length;
-  trashBtn.title = trashed.length ? 'Trash' : 'Bin is empty';
+  trashBtn.disabled = !trashMode && !trashed.length;
+  trashBtn.title = trashMode ? 'Back to lessons' : (trashed.length ? 'Trash' : 'Bin is empty');
   trashBtn.setAttribute('aria-label', trashBtn.title);
   killAllBtn.hidden = !trashMode;
   killAllBtn.disabled = !trashed.length;
@@ -4305,6 +4590,10 @@ function refreshLessons() {
     const row = document.createElement('div');
     row.className = 'lesson' + (item.key === DATA.key ? ' current' : '');
 
+    const action = document.createElement('div');
+    const inner = document.createElement('div');
+    inner.className = 'lesson-inner';
+
     const name = document.createElement('button');
     name.className = 'lesson-name';
     const nm = document.createElement('span');
@@ -4313,13 +4602,9 @@ function refreshLessons() {
     name.appendChild(nm);
 
     if (trashMode) {
-      // Слева — вернуть в «Уроки», справа — череп (удалить насовсем)
-      const back = document.createElement('button');
-      back.className = 'lesson-back';
-      back.innerHTML = ICON.back;
-      back.title = 'Restore to lessons';
-      back.setAttribute('aria-label', back.title);
-      back.addEventListener('click', () => restoreLesson(item.key));
+      // Вернуть можно свайпом влево; череп — насовсем
+      action.className = 'lesson-action restore';
+      action.innerHTML = ICON.back + '<span>Restore</span>';
 
       const kill = document.createElement('button');
       kill.className = 'lesson-kill';
@@ -4334,10 +4619,12 @@ function refreshLessons() {
       line.className = 'lesson-line';
       line.appendChild(name);
       line.addEventListener('click', () => pickLesson(item.key));
-      row.appendChild(back);
-      row.appendChild(line);
-      row.appendChild(kill);
+      inner.appendChild(line);
+      inner.appendChild(kill);
     } else {
+      action.className = 'lesson-action trash';
+      action.innerHTML = ICON.trash + '<span>Bin</span>';
+
       const star = document.createElement('button');
       star.className = 'lesson-star' + (isFav(item) ? ' on' : '');
       star.innerHTML = ICON.star;
@@ -4345,13 +4632,6 @@ function refreshLessons() {
       star.setAttribute('aria-label', star.title);
       star.setAttribute('aria-pressed', isFav(item) ? 'true' : 'false');
       star.addEventListener('click', () => toggleLessonFav(item.key));
-
-      const del = document.createElement('button');
-      del.className = 'lesson-del';
-      del.innerHTML = ICON.trash;
-      del.title = 'Move to trash';
-      del.setAttribute('aria-label', 'Move to trash');
-      del.addEventListener('click', () => trashLesson(item.key));
 
       // Счётчик прослушиваний — степенью сразу после названия (Money² или new).
       // Внутри одной строки с названием: у короткого названия цифра прилегает
@@ -4366,15 +4646,36 @@ function refreshLessons() {
       line.appendChild(name);
       line.appendChild(cnt);
       line.addEventListener('click', () => pickLesson(item.key));
-      row.appendChild(star);
-      row.appendChild(line);
-      // Длительность и число фраз — мелким серым перед корзиной
+      // Длительность и число фраз — мелким серым
       const meta = document.createElement('span');
       meta.className = 'lesson-meta';
       meta.textContent = lessonMeta(item);
-      row.appendChild(meta);
-      row.appendChild(del);
+
+      // Значок Practice: цвет = состояние последней попытки
+      const status = practiceStatusOf(item);
+      const pr = document.createElement('button');
+      pr.className = 'lesson-practice ' + status;
+      pr.innerHTML = ICON.practice;
+      pr.title = PRACTICE_STATUS_TEXT[status] || 'Practice';
+      pr.setAttribute('aria-label', pr.title);
+      if (status === 'disabled') pr.setAttribute('aria-disabled', 'true');
+      pr.addEventListener('click', e => {
+        e.stopPropagation();
+        if (status === 'disabled') {
+          note(PRACTICE_STATUS_TEXT.disabled);
+          return;
+        }
+        startPracticeForLesson(item.key, pr);
+      });
+
+      inner.appendChild(star);
+      inner.appendChild(line);
+      inner.appendChild(meta);
+      inner.appendChild(pr);
     }
+    row.appendChild(action);
+    row.appendChild(inner);
+    attachLessonRow(inner, item.key, trashMode);
     lessonsEl.appendChild(row);
   });
   startListMarquee();
@@ -4631,7 +4932,7 @@ async function syncFromManifest(manual) {
   if (syncing) return;
   syncing = true;
   setSyncState('busy');
-  let addedCount = 0, updated = 0, failed = 0;
+  let addedCount = 0, updated = 0, failed = 0, metaChanged = 0;
   try {
     const res = await fetchLesson(MANIFEST, '?t=' + Date.now());
     const manifest = await res.json();
@@ -4644,7 +4945,17 @@ async function syncFromManifest(manual) {
       const key = item.key || item.file;
       if (!key || !item.file) continue;
       const have = known.get(key);
-      if (have && have.stamp === item.stamp) continue;
+      if (have && have.stamp === item.stamp) {
+        // Файл урока не менялся, но флаги Practice могли обновиться
+        const q = !!item.quiz;
+        const qs = String(item.quiz_stamp || '');
+        if (!!have.quiz !== q || String(have.quizStamp || '') !== qs) {
+          try { await dbPatch(key, { quiz: q, quizStamp: qs }); metaChanged += 1; } catch (e) {}
+          have.quiz = q;
+          have.quizStamp = qs;
+        }
+        continue;
+      }
       todo.push({ item, key, have });
     }
     // По 3 урока одновременно: быстрее, но телефон не захлёбывается
@@ -4669,7 +4980,8 @@ async function syncFromManifest(manual) {
           // Закладки, поставленные на телефоне, могли ещё не уйти в файл
           if (have && have.data && Array.isArray(have.data.marks)) data.marks = have.data.marks;
           await dbPut({ key, title: data.title || key, data, blob, stamp: item.stamp || '',
-                        file: item.file, favorite: fav, trashed, added: addedAt });
+                        file: item.file, favorite: fav, trashed, added: addedAt,
+                        quiz: !!item.quiz, quizStamp: String(item.quiz_stamp || '') });
           if (have) updated += 1; else addedCount += 1;
         } catch (e) {
           failed += 1;
@@ -4692,7 +5004,7 @@ async function syncFromManifest(manual) {
     }
     // Избранное и закладки — из общего marks.json
     await syncMarksFromFile();
-    if (addedCount || updated || pruned) {
+    if (addedCount || updated || pruned || metaChanged) {
       await loadLessons();
       const curGone = DATA.key && !lessons.some(x => x.key === DATA.key && !isTrashed(x));
       if (!DATA.key || curGone) {
@@ -5362,10 +5674,6 @@ titleLine.addEventListener('click', () => {
 
 sheet.addEventListener('click', e => { if (e.target === sheet) closeSheet(); });
 document.getElementById('add').addEventListener('click', () => fileInput.click());
-document.getElementById('practice-open').addEventListener('click', () => {
-  closeSheet();
-  openPractice();
-});
 document.getElementById('sync').addEventListener('click', () => syncFromManifest(true));
 document.getElementById('trash-kill-all').addEventListener('click', killAllTrashed);
 
@@ -5384,12 +5692,12 @@ document.getElementById('fav-filter').addEventListener('click', () => {
 
 // Корзина: открыть/закрыть список удалённых уроков
 document.getElementById('trash-open').addEventListener('click', () => {
+  if (trashMode) { switchToLessons(); return; }
   if (!lessons.some(isTrashed)) {
     note('Bin is empty');
     return;
   }
-  trashMode = true;
-  refreshLessons();
+  switchToBin();
 });
 
 // Токен GitHub для удаления уроков и записи пометок
