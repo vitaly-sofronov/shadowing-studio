@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="4ce34b8706">
+<meta name="ss-build" content="c72475456a">
 <title>Lessons</title>
 <style>
   :root {
@@ -286,7 +286,6 @@
     transition: font-size .2s ease, color .2s ease;
   }
   .practice-q:active { color: var(--accent); }
-  .practice-q.playing { color: var(--accent); }
   /* Переключатель «Type instead / Speak instead» — маленькая кнопка под вопросом */
   .practice-mode-toggle { min-height: 32px; padding: 5px 12px; font-size: 12px; }
   /* После проверки вопрос сворачивается, чтобы не оттеснять обратную связь */
@@ -939,19 +938,19 @@
     </span>
     <div class="practice-headmid">
       <div class="practice-title-line">
-        <span class="practice-type" id="practice-type"></span>
         <button class="practice-name" id="practice-name" tabindex="-1" aria-label="Lesson title"><span class="mover" id="practice-name-mover"></span></button>
       </div>
       <div class="practice-dots" id="practice-dots" aria-hidden="true"></div>
     </div>
-    <button class="practice-back" id="practice-back" aria-label="Back to lesson" title="Back to lesson">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+    <button class="practice-back" id="practice-back" aria-label="Leave practice" title="Leave practice">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 20V6a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v14"/><path d="M2 20h20"/><path d="M14 12h.01"/></svg>
     </button>
   </div>
   <div class="practice-body" id="practice-body" tabindex="-1">
     <div id="practice-question">
       <div class="pq-center">
         <div class="practice-qwrap">
+          <span class="practice-type" id="practice-type"></span>
           <div class="practice-q" id="practice-qtext" role="button" tabindex="0" aria-label="Question. Tap to hear it again"></div>
         </div>
         <button class="practice-pill ghost practice-mode-toggle" id="practice-mode-toggle">Type instead</button>
@@ -967,7 +966,7 @@
         <div class="practice-rec-status" id="practice-rec-status" aria-live="polite">
           <span class="rec-dot" id="practice-rec-dot" hidden></span>
           <span class="practice-timer" id="practice-rec-timer" hidden>0:00</span>
-          <span id="practice-rec-text">Tap the microphone and answer out loud</span>
+          <span id="practice-rec-text"></span>
         </div>
         <div class="practice-actions">
           <button class="practice-pill" id="practice-pause" hidden>Pause</button>
@@ -2645,9 +2644,7 @@ function openPractice() {
     const r = practice.results.find(x => x.index === practice.order[practice.index]);
     if (r) renderSavedFeedback(practiceQ(), r);
     else if (practiceAllAnswered()) renderAnsweredActions();
-    else renderResumeActions();
   }
-  if (saved && !practice.textMode) setRecStatus('Continued from your last attempt', false);
   try { practiceBodyEl.focus({ preventScroll: true }); } catch (e) {}
   practiceBodyEl.scrollTop = 0;
 }
@@ -2765,7 +2762,7 @@ function applyPracticeInputMode() {
     if (check) check.disabled = false;
     setRecStatus('Type your answer, then check it', false);
   } else if (!practice.recording) {
-    setRecStatus('Tap the microphone and answer out loud', false);
+    setRecStatus('', false);
   }
 }
 
@@ -2836,19 +2833,10 @@ function speakQuestion(text) {
   } catch (e) {}
 }
 
-function setQuestionPlaying(on) {
-  const el = document.getElementById('practice-qtext');
-  if (el) el.classList.toggle('playing', !!on);
-}
-
-pAudio.addEventListener('play', () => setQuestionPlaying(true));
-pAudio.addEventListener('pause', () => setQuestionPlaying(false));
 pAudio.addEventListener('ended', () => {
   practice.playingId = '';
-  setQuestionPlaying(false);
 });
 pAudio.addEventListener('error', () => {
-  setQuestionPlaying(false);
   const q = practiceQ();
   if (q && practice.open) speakQuestion(q.text);
 });
@@ -2954,7 +2942,7 @@ function resetPracticeRecording() {
   if (ptime) ptime.textContent = '0:00';
   practiceEl.classList.remove('recording', 'paused');
   setMicIcon(false);
-  setRecStatus('Tap the microphone and answer out loud', false);
+  setRecStatus('', false);
   const rec = document.getElementById('practice-record');
   const pause = document.getElementById('practice-pause');
   const checkRow = document.getElementById('practice-check-row');
@@ -3505,30 +3493,7 @@ function gotoPractice(pos) {
   if (r) renderSavedFeedback(practiceQ(), r);
   // Вопрос уже отвечен — сразу показываем кнопки «Try again / Next»
   else if (practiceAllAnswered()) renderAnsweredActions();
-  else if (practice.resumed) renderResumeActions();
   savePracticeSession();
-}
-
-// Продолжаем с прошлого раза: можно вернуться к последнему ответу или начать заново
-function renderResumeActions() {
-  const box = document.getElementById('practice-feedback');
-  box.hidden = false;
-  box.innerHTML = '';
-  const card = document.createElement('div');
-  card.className = 'practice-card';
-  const p = document.createElement('div');
-  p.className = 'practice-tip';
-  p.textContent = 'Continued from your last attempt. Swipe to review answered questions.';
-  card.appendChild(p);
-  const actions = document.createElement('div');
-  actions.className = 'practice-cardactions';
-  const restart = document.createElement('button');
-  restart.className = 'practice-pill ghost';
-  restart.textContent = 'Start over';
-  restart.addEventListener('click', restartPractice);
-  actions.appendChild(restart);
-  card.appendChild(actions);
-  box.appendChild(card);
 }
 
 // Все вопросы отвечены, но текущий открыт заново: даём перейти дальше или пересдать
