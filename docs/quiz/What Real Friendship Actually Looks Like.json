@@ -1,0 +1,81 @@
+{
+ "version": 2,
+ "lesson": "What Real Friendship Actually Looks Like",
+ "title": "What Real Friendship Actually Looks Like",
+ "stamp": 1796818959,
+ "n": 34,
+ "engine": "edge",
+ "voice": "en-GB-RyanNeural",
+ "questions": [
+  {
+   "id": "q1",
+   "type": "gist",
+   "text": "What is the main message of this conversation about real friendship?",
+   "audio": "q1.mp3",
+   "points": [
+    "Real friendship doesn't depend on how often you see each other",
+    "It grows through small, ordinary things repeated over time",
+    "You should be yourself and stay in touch quietly"
+   ],
+   "phrases": [
+    4,
+    13,
+    14,
+    15
+   ],
+   "model": "The main message is that real friendship has little to do with how often you see each other. It grows through small everyday things, like a quick message or listening when things go wrong. In the end, what matters is being yourself and staying in touch quietly.",
+   "model_audio": "a1.mp3"
+  },
+  {
+   "id": "q2",
+   "type": "detail",
+   "text": "According to the speakers, what kinds of small actions help a friendship grow?",
+   "audio": "q2.mp3",
+   "points": [
+    "A quick message",
+    "A lift to the airport",
+    "Listening when things go wrong"
+   ],
+   "phrases": [
+    14,
+    15
+   ],
+   "model": "They mention things like a quick message, a lift to the airport, and listening when things go wrong. Small things like these, repeated over years, build something you can rely on.",
+   "model_audio": "a2.mp3"
+  },
+  {
+   "id": "q3",
+   "type": "detail",
+   "text": "What does the speaker say real friendship comes down to in the end?",
+   "audio": "q3.mp3",
+   "points": [
+    "One simple thing",
+    "Whether you can be yourself",
+    "Not how often you see each other"
+   ],
+   "phrases": [
+    4,
+    6
+   ],
+   "model": "In the end, it comes down to one simple thing: whether you can be yourself. It has very little to do with how often you see each other.",
+   "model_audio": "a3.mp3"
+  },
+  {
+   "id": "q4",
+   "type": "inference",
+   "text": "Why does one speaker worry that distance is not always fine?",
+   "audio": "q4.mp3",
+   "points": [
+    "People change over time",
+    "If nobody pays attention, friends drift apart",
+    "You may not notice it happening"
+   ],
+   "phrases": [
+    10,
+    12
+   ],
+   "model": "The speaker worries because people change, and if nobody's paying attention, friends can drift apart without noticing. So distance isn't always fine, even if it often works out.",
+   "model_audio": "a4.mp3"
+  }
+ ]
+}
