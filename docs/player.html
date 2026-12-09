@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="6232f949e1">
+<meta name="ss-build" content="7718a2fede">
 <title>Lessons</title>
 <style>
   :root {
@@ -257,6 +257,8 @@
     flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
     display: flex; flex-direction: column; gap: 18px; padding: 16px 2px 8px;
     scrollbar-width: none; -ms-overflow-style: none;
+    /* Вертикальная прокрутка остаётся браузеру, горизонтальные жесты — свайпу */
+    touch-action: pan-y;
   }
   .practice-body::-webkit-scrollbar { width: 0; height: 0; }
   #practice-question {
@@ -284,7 +286,6 @@
     transition: font-size .2s ease, color .2s ease;
   }
   .practice-q:active { color: var(--accent); }
-  .practice-q.playing { color: var(--accent); }
   /* Переключатель «Type instead / Speak instead» — маленькая кнопка под вопросом */
   .practice-mode-toggle { min-height: 32px; padding: 5px 12px; font-size: 12px; }
   /* После проверки вопрос сворачивается, чтобы не оттеснять обратную связь */
@@ -379,7 +380,8 @@
   .practice-pill.small { padding: 7px 12px; font-size: 13px; min-height: 36px; }
   .practice-pill.with-ico { display: inline-flex; align-items: center; gap: 7px; }
   .practice-pill.with-ico svg { width: 16px; height: 16px; }
-  .practice-links { display: flex; gap: 8px; flex-wrap: wrap; }
+  .practice-phrases { display: flex; flex-direction: column; gap: 8px; }
+  .practice-phrase .practice-model-text { padding-top: 6px; }
   /* Карточка обратной связи — в духе карточки «урок выполнен» */
   .practice-card {
     border: 1px solid var(--line); border-radius: 16px; background: var(--card);
@@ -499,6 +501,8 @@
   .practice-sumrow .detail { display: none; padding: 0 14px 12px; flex-direction: column; gap: 10px; }
   .practice-sumrow.open .detail { display: flex; }
   .practice-sumrow .detail .practice-said { font-size: 14px; }
+  .practice-sumrow .detail .practice-cardactions { padding: 0; }
+  .practice-sumrow .detail .practice-pill { min-height: 34px; padding: 6px 12px; font-size: 13px; }
   .done-hint { margin-top: 8px; font-size: 12px; color: var(--accent); }
   .set-link { color: var(--accent); text-decoration: none; }
   .set-link:active { text-decoration: underline; }
@@ -934,19 +938,19 @@
     </span>
     <div class="practice-headmid">
       <div class="practice-title-line">
-        <span class="practice-type" id="practice-type"></span>
         <button class="practice-name" id="practice-name" tabindex="-1" aria-label="Lesson title"><span class="mover" id="practice-name-mover"></span></button>
       </div>
       <div class="practice-dots" id="practice-dots" aria-hidden="true"></div>
     </div>
-    <button class="practice-back" id="practice-back" aria-label="Back to lesson" title="Back to lesson">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+    <button class="practice-back" id="practice-back" aria-label="Leave practice" title="Leave practice">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 20V6a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v14"/><path d="M2 20h20"/><path d="M14 12h.01"/></svg>
     </button>
   </div>
   <div class="practice-body" id="practice-body" tabindex="-1">
     <div id="practice-question">
       <div class="pq-center">
         <div class="practice-qwrap">
+          <span class="practice-type" id="practice-type"></span>
           <div class="practice-q" id="practice-qtext" role="button" tabindex="0" aria-label="Question. Tap to hear it again"></div>
         </div>
         <button class="practice-pill ghost practice-mode-toggle" id="practice-mode-toggle">Type instead</button>
@@ -962,7 +966,7 @@
         <div class="practice-rec-status" id="practice-rec-status" aria-live="polite">
           <span class="rec-dot" id="practice-rec-dot" hidden></span>
           <span class="practice-timer" id="practice-rec-timer" hidden>0:00</span>
-          <span id="practice-rec-text">Tap the microphone and answer out loud</span>
+          <span id="practice-rec-text"></span>
         </div>
         <div class="practice-actions">
           <button class="practice-pill" id="practice-pause" hidden>Pause</button>
@@ -1117,6 +1121,13 @@ const PRACTICE_SCHEMA = '\n\nReturn only a JSON object with this exact shape:\n'
 // Текущий урок: данные фраз и звук
 let DATA = { title: '', key: '', duration: 0, phrases: [] };
 let audioUrl = null;
+// Фоновый трек для экрана блокировки: повторы и паузы уже вклеены в звук.
+let bgUrl = null;
+let bgBlob = null;
+const bgAudio = new Audio();
+bgAudio.preload = 'auto';
+let backgroundMode = false;
+let continuousMode = false;
 // Вопросы Practice для текущего урока (null — практики нет)
 let currentQuiz = null;
 let practicePrompts = null;
@@ -1530,6 +1541,7 @@ function clearPhraseTimer() {
 }
 function schedulePhraseEnd() {
   clearPhraseTimer();
+  if (backgroundMode || continuousMode) return;
   if (!state.playing || state.phase !== 'speech') return;
   const end = phraseEndTime();
   const rate = audio.playbackRate || 1;
@@ -1621,9 +1633,245 @@ function silenceAt() {
 function stop() {
   clearPhraseTimer();
   audio.pause();
+  if (backgroundMode) { bgAudio.pause(); backgroundMode = false; }
+  continuousMode = false;
   state.phase = 'speech';
   setPlaying(false);
 }
+
+// --- Экран заблокирован: играем фоновый трек -------------------------------
+// В нём повторы и паузы уже вклеены в звук, поэтому JS в фоне не нужен.
+// Если фонового трека нет (старый урок) — просто играем чистый звук подряд.
+
+let bgMarked = null;
+
+function bgEntries() {
+  const bg = DATA && DATA.background;
+  return bg && Array.isArray(bg.entries) ? bg.entries : [];
+}
+
+function bgEntryFor(i, rep) {
+  const n = rep + 1;
+  return bgEntries().find(e => e.i === i && e.rep === n) || null;
+}
+
+// Запись фонового трека, в которую попадает время t
+function bgEntryAt(t) {
+  const list = bgEntries();
+  let prev = null;
+  for (const e of list) {
+    if (t >= e.t0 && t < e.t2) return e;
+    if (e.t0 <= t) prev = e;
+  }
+  return prev || list[0] || null;
+}
+
+// Отмечаем фразы, которые фоновый трек уже проиграл до конца паузы
+function markBackgroundHeard(t) {
+  if (!bgMarked) bgMarked = new Set();
+  bgEntries().forEach(e => {
+    if (e.t2 <= t + 0.05 && !bgMarked.has(e.i)) {
+      bgMarked.add(e.i);
+      markHeard(e.i);
+    }
+  });
+}
+
+function canUseBackgroundAudio() {
+  if (!DATA.background || !bgUrl || !bgEntries().length) return false;
+  if (!bgAudio.canPlayType) return true;
+  const mime = DATA.background.mime || 'audio/ogg; codecs=opus';
+  return bgAudio.canPlayType(mime) !== '';
+}
+
+// Запасной режим: играем чистый звук подряд, без остановок на концах фраз
+function enterContinuousMode() {
+  if (continuousMode) return;
+  continuousMode = true;
+  clearPhraseTimer();
+  const p = phrase();
+  if (state.phase === 'pause' && p) {
+    const n = firstPlayable(state.i + 1);
+    if (n >= 0) {
+      state.i = n;
+      state.rep = 0;
+      savePos();
+      try { audio.currentTime = DATA.phrases[n].t0 || 0; } catch (e) {}
+    }
+  }
+  state.phase = 'speech';
+  audio.playbackRate = state.speed;
+  audio.play().catch(() => {});
+}
+
+function leaveContinuousMode() {
+  if (!continuousMode) return;
+  continuousMode = false;
+  const t = audio.currentTime || 0;
+  for (let k = DATA.phrases.length - 1; k >= 0; k--) {
+    if (playable(k) && t >= (DATA.phrases[k].t0 || 0)) {
+      state.i = k;
+      state.rep = 0;
+      savePos();
+      break;
+    }
+  }
+  state.phase = 'speech';
+  render();
+  resetProgress();
+  updateStatus();
+  if (state.playing && !audio.ended) {
+    audio.play().then(() => { setPlaying(true); schedulePhraseEnd(); }).catch(() => {});
+  } else if (audio.ended) {
+    state.playing = false;
+    setPlaying(false);
+  }
+}
+
+// Фоновый трек не заиграл — возвращаемся на чистый звук и играем подряд
+function fallbackFromBackground() {
+  const t = bgAudio.currentTime || 0;
+  const e = bgEntryAt(t);
+  backgroundMode = false;
+  try { bgAudio.pause(); } catch (err) {}
+  if (e) {
+    const p = DATA.phrases[e.i];
+    state.i = e.i;
+    state.rep = Math.max(0, e.rep - 1);
+    const off = Math.max(0, Math.min(t - e.t0, Math.max(0, e.t1 - e.t0)));
+    try { audio.currentTime = ((p && p.t0) || 0) + off; } catch (err) {}
+  }
+  enterContinuousMode();
+}
+
+function enterBackgroundAudio() {
+  if (backgroundMode || continuousMode || !state.playing) return;
+  if (practice.open) return;
+  // В ознакомлении, петле и при ручном режиме паузы фоновый трек не подходит
+  if (state.preview || state.loop || !state.auto) {
+    enterContinuousMode();
+    return;
+  }
+  if (!canUseBackgroundAudio()) {
+    enterContinuousMode();
+    return;
+  }
+  const p = phrase();
+  const entry = bgEntryFor(state.i, state.rep);
+  if (!p || !entry) {
+    enterContinuousMode();
+    return;
+  }
+  let t = entry.t0;
+  if (state.phase === 'speech') {
+    const off = Math.max(0, Math.min((audio.currentTime || 0) - (p.t0 || 0), entry.t1 - entry.t0));
+    t = entry.t0 + off;
+  } else {
+    t = entry.t1;   // начало вклеенной паузы
+  }
+  clearPhraseTimer();
+  audio.pause();
+  backgroundMode = true;
+  bgMarked = new Set();
+  state.phase = 'speech';
+  const start = () => {
+    const dur = bgAudio.duration;
+    const at = isFinite(dur) && dur > 0 ? Math.min(t, Math.max(0, dur - 0.05)) : t;
+    try { bgAudio.currentTime = at; } catch (e) {}
+    bgAudio.playbackRate = state.speed || 1;
+    bgAudio.play().then(() => {
+      setPlaying(true);
+    }).catch(() => {
+      fallbackFromBackground();
+    });
+  };
+  if (bgAudio.readyState >= 1) start();
+  else {
+    bgAudio.addEventListener('loadedmetadata', start, { once: true });
+    setTimeout(() => {
+      if (backgroundMode && bgAudio.readyState >= 1) start();
+      else if (backgroundMode) fallbackFromBackground();
+    }, 1500);
+  }
+}
+
+function leaveBackgroundAudio() {
+  if (!backgroundMode) return;
+  const t = bgAudio.currentTime || 0;
+  const wasPlaying = state.playing;
+  backgroundMode = false;
+  try { bgAudio.pause(); } catch (e) {}
+  markBackgroundHeard(t);
+  const e = bgEntryAt(t);
+  if (!e) {
+    state.playing = false;
+    setPlaying(false);
+    return;
+  }
+  const p = DATA.phrases[e.i] || phrase();
+  state.i = e.i;
+  state.rep = Math.max(0, e.rep - 1);
+  state.phase = 'speech';
+  const off = Math.max(0, Math.min(t - e.t0, Math.max(0, e.t1 - e.t0)));
+  try { audio.currentTime = ((p && p.t0) || 0) + off; } catch (err) {}
+  audio.playbackRate = state.speed;
+  savePos();
+  updateMediaPosition();
+  render();
+  resetProgress();
+  updateStatus();
+  if (wasPlaying && !bgAudio.ended) {
+    audio.play().then(() => { setPlaying(true); schedulePhraseEnd(); }).catch(() => {});
+  } else {
+    state.playing = false;
+    setPlaying(false);
+  }
+}
+
+function bgJump(delta) {
+  const e = bgEntryAt(bgAudio.currentTime || 0);
+  if (!e) return;
+  const target = e.i + delta;
+  const list = bgEntries();
+  const first = list.find(x => x.i === target) || null;
+  if (!first) return;
+  try { bgAudio.currentTime = first.t0; } catch (err) {}
+  state.i = first.i;
+  state.rep = Math.max(0, first.rep - 1);
+  savePos();
+}
+
+// Фоновый трек: отмечаем прогресс и завершаем урок, когда он доиграл
+bgAudio.addEventListener('timeupdate', () => {
+  if (!backgroundMode) return;
+  const t = bgAudio.currentTime || 0;
+  markBackgroundHeard(t);
+  updateMediaPosition();
+  const e = bgEntryAt(t);
+  if (e && (e.i !== state.i || e.rep - 1 !== state.rep)) {
+    state.i = e.i;
+    state.rep = Math.max(0, e.rep - 1);
+    savePos();
+  }
+});
+bgAudio.addEventListener('ended', () => {
+  if (!backgroundMode) return;
+  markBackgroundHeard(Infinity);
+  state.playing = false;
+  setPlaying(false);
+});
+bgAudio.addEventListener('error', () => {
+  if (backgroundMode) fallbackFromBackground();
+});
+
+// Возвращаемся из фона: находим место по фоновому треку и продолжаем обычный режим
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') enterBackgroundAudio();
+  else {
+    leaveBackgroundAudio();
+    leaveContinuousMode();
+  }
+});
 
 // Место, на котором закрыли плеер: урок и номер фразы
 function savePos() {
@@ -2097,7 +2345,13 @@ function lessonFromZip(files) {
     const t2 = Number(p.t2);
     if (isFinite(t2) && t2 > p.t1) p.t2 = t2; else delete p.t2;
   });
-  return { data, blob: new Blob([sound], { type: 'audio/mpeg' }) };
+  // Фоновый трек (Opus/MP3 с уже вклеенными повторами и паузами)
+  const bg = data.background;
+  let bgBlob = null;
+  if (bg && bg.audio && files[bg.audio]) {
+    bgBlob = new Blob([files[bg.audio]], { type: bg.mime || 'audio/ogg' });
+  }
+  return { data, blob: new Blob([sound], { type: 'audio/mpeg' }), bgBlob };
 }
 
 // --- Меню уроков ---
@@ -2639,8 +2893,8 @@ function openPractice() {
   if (saved) {
     const r = practice.results.find(x => x.index === practice.order[practice.index]);
     if (r) renderSavedFeedback(practiceQ(), r);
+    else if (practiceAllAnswered()) renderAnsweredActions();
   }
-  if (saved && !practice.textMode) setRecStatus('Continued from your last attempt', false);
   try { practiceBodyEl.focus({ preventScroll: true }); } catch (e) {}
   practiceBodyEl.scrollTop = 0;
 }
@@ -2758,7 +3012,7 @@ function applyPracticeInputMode() {
     if (check) check.disabled = false;
     setRecStatus('Type your answer, then check it', false);
   } else if (!practice.recording) {
-    setRecStatus('Tap the microphone and answer out loud', false);
+    setRecStatus('', false);
   }
 }
 
@@ -2829,19 +3083,10 @@ function speakQuestion(text) {
   } catch (e) {}
 }
 
-function setQuestionPlaying(on) {
-  const el = document.getElementById('practice-qtext');
-  if (el) el.classList.toggle('playing', !!on);
-}
-
-pAudio.addEventListener('play', () => setQuestionPlaying(true));
-pAudio.addEventListener('pause', () => setQuestionPlaying(false));
 pAudio.addEventListener('ended', () => {
   practice.playingId = '';
-  setQuestionPlaying(false);
 });
 pAudio.addEventListener('error', () => {
-  setQuestionPlaying(false);
   const q = practiceQ();
   if (q && practice.open) speakQuestion(q.text);
 });
@@ -2947,7 +3192,7 @@ function resetPracticeRecording() {
   if (ptime) ptime.textContent = '0:00';
   practiceEl.classList.remove('recording', 'paused');
   setMicIcon(false);
-  setRecStatus('Tap the microphone and answer out loud', false);
+  setRecStatus('', false);
   const rec = document.getElementById('practice-record');
   const pause = document.getElementById('practice-pause');
   const checkRow = document.getElementById('practice-check-row');
@@ -3335,16 +3580,41 @@ function appendPhraseLinks(parent, q) {
   h.className = 'practice-h';
   h.textContent = 'Replay the phrase';
   box.appendChild(h);
-  const row = document.createElement('div');
-  row.className = 'practice-links';
+  const list = document.createElement('div');
+  list.className = 'practice-phrases';
   nums.forEach(n => {
+    const p = DATA.phrases[n - 1] || {};
+    const item = document.createElement('div');
+    item.className = 'practice-phrase';
+    const row = document.createElement('div');
+    row.className = 'practice-modelrow';
     const b = document.createElement('button');
     b.className = 'practice-pill small';
     b.textContent = 'Phrase ' + n;
     b.addEventListener('click', () => replayPracticePhrase(n));
     row.appendChild(b);
+    // Шеврон раскрывает текст фразы — без автозапуска озвучки
+    const toggle = document.createElement('button');
+    toggle.className = 'practice-model-toggle';
+    toggle.setAttribute('aria-label', 'Show phrase text');
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.textContent = '▾';
+    const text = document.createElement('div');
+    text.className = 'practice-model-text practice-phrase-text';
+    text.hidden = true;
+    text.textContent = String(p.en || '');
+    toggle.addEventListener('click', () => {
+      const open = text.hidden;
+      text.hidden = !open;
+      toggle.classList.toggle('open', open);
+      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+    row.appendChild(toggle);
+    item.appendChild(row);
+    item.appendChild(text);
+    list.appendChild(item);
   });
-  box.appendChild(row);
+  box.appendChild(list);
   parent.appendChild(box);
 }
 
@@ -3464,12 +3734,44 @@ function gotoPractice(pos) {
   if (!practice.open) return;
   if (pos < 0) return;
   if (pos >= questionsTotal()) { showPracticeSummary(); return; }
+  // Уходим с вопроса, не дослушав его аудио
+  pAudio.pause();
   practice.index = pos;
   renderPracticeQuestion();
   const qi = practice.order[pos];
   const r = practice.results.find(x => x.index === qi);
   if (r) renderSavedFeedback(practiceQ(), r);
+  // Вопрос уже отвечен — сразу показываем кнопки «Try again / Next»
+  else if (practiceAllAnswered()) renderAnsweredActions();
   savePracticeSession();
+}
+
+// Все вопросы отвечены, но текущий открыт заново: даём перейти дальше или пересдать
+function renderAnsweredActions() {
+  const box = document.getElementById('practice-feedback');
+  box.hidden = false;
+  box.innerHTML = '';
+  const card = document.createElement('div');
+  card.className = 'practice-card';
+  const p = document.createElement('div');
+  p.className = 'practice-tip';
+  p.textContent = 'All questions are answered. Swipe to review them or finish.';
+  card.appendChild(p);
+  appendCardActions(card);
+  box.appendChild(card);
+}
+
+// Из итога возвращаемся к вопросам: назад — на последний, вперёд — на первый.
+// pos — номер вопроса в уроке (как в списке итога).
+function leavePracticeSummary(pos) {
+  if (!practice.open) return;
+  if (document.getElementById('practice-summary').hidden) return;
+  document.getElementById('practice-summary').hidden = true;
+  document.getElementById('practice-question').hidden = false;
+  practice.saved = false;
+  // Возвращаемся к вопросам этой попытки, а не к полному списку
+  const at = practice.order.indexOf(pos);
+  gotoPractice(at < 0 ? 0 : at);
 }
 
 function renderSavedFeedback(q, r) {
@@ -3886,6 +4188,13 @@ function showPracticeSummary() {
     const detail = document.createElement('div');
     detail.className = 'detail';
     appendResultDetails(detail, r, q);
+    // Из итога можно вернуться к любому вопросу и пересдать его
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'practice-pill ghost';
+    open.textContent = r ? 'Open question' : 'Answer question';
+    open.addEventListener('click', () => leavePracticeSummary(i));
+    detail.appendChild(open);
     btn.addEventListener('click', () => row.classList.toggle('open'));
     row.appendChild(btn);
     row.appendChild(detail);
@@ -3984,6 +4293,7 @@ function retryWeakPractice() {
   practice.results = practice.results.filter(r => weak.indexOf(r.index) < 0);
   practice.saved = false;
   practice.dirty = false;
+  practice.resumed = false;
   document.getElementById('practice-summary').hidden = true;
   document.getElementById('practice-question').hidden = false;
   renderPracticeQuestion();
@@ -3997,6 +4307,7 @@ function restartPractice() {
   practice.drafts = {};
   practice.saved = false;
   practice.dirty = false;
+  practice.resumed = false;
   clearPracticeSession();
   document.getElementById('practice-summary').hidden = true;
   document.getElementById('practice-question').hidden = false;
@@ -5092,11 +5403,23 @@ async function openLesson(key) {
   if (!item) return;
   stop();
   if (audioUrl) { URL.revokeObjectURL(audioUrl); audioUrl = null; }
+  if (bgUrl) { URL.revokeObjectURL(bgUrl); bgUrl = null; }
+  bgAudio.pause();
+  try { bgAudio.removeAttribute('src'); } catch (e) {}
+  backgroundMode = false;
+  continuousMode = false;
   DATA = item.data;
   currentQuiz = null;
   syncPracticeButtons();
   audioUrl = URL.createObjectURL(item.blob);
   audio.src = audioUrl;
+  // Фоновый трек готовим заранее: на заблокированном экране ждать загрузку нельзя
+  bgBlob = item.bgBlob || null;
+  if (bgBlob) {
+    bgUrl = URL.createObjectURL(bgBlob);
+    bgAudio.src = bgUrl;
+    try { bgAudio.load(); } catch (e) {}
+  }
   loadMarks();
   loadHeard();              // прогресс прослушивания переживает закрытие плеера
   state.preview = false;    // режим ознакомления не запоминаем
@@ -5125,6 +5448,12 @@ async function openLesson(key) {
 function clearCurrent() {
   stop();
   if (audioUrl) { URL.revokeObjectURL(audioUrl); audioUrl = null; }
+  if (bgUrl) { URL.revokeObjectURL(bgUrl); bgUrl = null; }
+  bgAudio.pause();
+  try { bgAudio.removeAttribute('src'); } catch (e) {}
+  bgBlob = null;
+  backgroundMode = false;
+  continuousMode = false;
   audio.removeAttribute('src');
   DATA = { title: '', key: '', duration: 0, phrases: [] };
   currentQuiz = null;
@@ -5239,10 +5568,10 @@ async function importFiles(files) {
   const errors = [];
   for (const f of files) {
     try {
-      const { data, blob } = await parseLesson(f);
+      const { data, blob, bgBlob } = await parseLesson(f);
       const key = data.key || f.name.replace(/[.]lesson$/i, '');
       data.key = key;
-      await dbPut({ key, title: data.title || key, data, blob, file: f.name,
+      await dbPut({ key, title: data.title || key, data, blob, bgBlob, file: f.name,
                     favorite: !!data.favorite, trashed: false, added: Date.now() });
       ok += 1;
     } catch (e) {
@@ -5369,7 +5698,7 @@ async function syncFromManifest(manual) {
           // пересборки урока телефон мог сохранить старую копию под новым stamp.
           const stampQuery = '?s=' + encodeURIComponent(item.stamp || String(Date.now()));
           const r = await fetchLesson(item.file, stampQuery);
-          const { data, blob } = lessonFromZip(await readZip(await r.arrayBuffer()));
+          const { data, blob, bgBlob } = lessonFromZip(await readZip(await r.arrayBuffer()));
           data.key = key;
           // Пометки, сделанные на этом устройстве, важнее старых из файла
           const fav = have && typeof have.favorite === 'boolean' ? have.favorite : !!data.favorite;
@@ -5377,7 +5706,7 @@ async function syncFromManifest(manual) {
           const addedAt = have && have.added ? have.added : Date.now();
           // Закладки, поставленные на телефоне, могли ещё не уйти в файл
           if (have && have.data && Array.isArray(have.data.marks)) data.marks = have.data.marks;
-          await dbPut({ key, title: data.title || key, data, blob, stamp: item.stamp || '',
+          await dbPut({ key, title: data.title || key, data, blob, bgBlob, stamp: item.stamp || '',
                         file: item.file, favorite: fav, trashed, added: addedAt,
                         quiz: !!item.quiz, quizStamp: String(item.quiz_stamp || '') });
           if (have) updated += 1; else addedCount += 1;
@@ -5796,6 +6125,7 @@ async function ghDeleteLesson(item) {
 // или следующая фраза. Схема: (фраза → пауза) × повторы → следующая фраза.
 let lastPhraseEndAt = -1e9;
 function onPhraseEnd() {
+  if (backgroundMode || continuousMode) return;
   // Конец фразы ловят сразу три механизма (timeupdate, rAF и таймер).
   // Без этой защиты запоздавшее событие могло вызвать переход дважды.
   const now = performance.now();
@@ -5867,6 +6197,7 @@ function afterPause() {
 }
 
 audio.addEventListener('timeupdate', () => {
+  if (backgroundMode || continuousMode) return;
   updateStatus();
   if (!state.playing || state.phase !== 'speech') return;
   // Таймер — основной переход, это страховка притормозившего браузера.
@@ -5899,6 +6230,10 @@ audio.addEventListener('ended', () => {
 // setTimeout, а не requestAnimationFrame: при заблокированном экране кадры
 // не рисуются, и на rAF урок замирал бы на паузе.
 function pauseTick() {
+  if (backgroundMode || continuousMode) {
+    setTimeout(pauseTick, 500);
+    return;
+  }
   if (state.playing && state.phase === 'pause') {
     updateStatus();
     if (performance.now() >= state.pauseUntil) {
@@ -5914,7 +6249,7 @@ setTimeout(pauseTick, 50);
 // каждый кадр перерисовывать незачем, а на телефоне это экономит батарею.
 let lastDraw = 0;
 function smoothTick(ts) {
-  if (state.playing && state.phase === 'speech' && ts - lastDraw > 60) {
+  if (!backgroundMode && !continuousMode && state.playing && state.phase === 'speech' && ts - lastDraw > 60) {
     lastDraw = ts;
     updateStatus();
   }
@@ -6142,15 +6477,15 @@ document.getElementById('practice-text').addEventListener('input', e => {
 });
 document.getElementById('practice-text-check').addEventListener('click', checkPracticeText);
 
-// Свайпы влево/вправо по экрану практики листают вопросы
+// Свайпы влево/вправо по экрану практики листают вопросы в любом состоянии:
+// с итога назад — последний вопрос, с итога вперёд — первый.
 (function attachPracticeSwipe() {
   const zone = document.getElementById('practice-body');
   let sx = 0, sy = 0, active = false, axis = null;
   zone.addEventListener('pointerdown', e => {
     if (!practice.open) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if (!document.getElementById('practice-summary').hidden) return;
-    if (e.target.closest('button, textarea, input, a, summary, audio, .practice-player, .practice-track')) return;
+    if (e.target.closest('textarea, input, a, audio, .practice-player, .practice-track')) return;
     sx = e.clientX; sy = e.clientY; active = true; axis = null;
   });
   zone.addEventListener('pointermove', e => {
@@ -6171,10 +6506,22 @@ document.getElementById('practice-text-check').addEventListener('click', checkPr
     if (!wasX) return;
     if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy)) return;
     practice.swipedAt = Date.now();
+    const onSummary = !document.getElementById('practice-summary').hidden;
+    if (onSummary) {
+      leavePracticeSummary(dx < 0 ? 0 : practice.order[practice.order.length - 1]);
+      return;
+    }
     if (dx < 0) nextPracticeQuestion();
     else prevPracticeQuestion();
   });
   zone.addEventListener('pointercancel', () => { active = false; axis = null; });
+  // Свайп по кнопке не должен превращаться в её нажатие
+  zone.addEventListener('click', e => {
+    if (Date.now() - practice.swipedAt < 400) {
+      e.stopPropagation();
+      e.preventDefault();
+    }
+  }, true);
 })();
 
 // Экран погас или приложение ушло в фон — останавливаем запись,
@@ -6345,16 +6692,50 @@ document.addEventListener('visibilitychange', () => {
 
 // Кнопки на заблокированном экране: перемотка — по фразам, а не по секундам
 if ('mediaSession' in navigator) {
-  navigator.mediaSession.setActionHandler('play', () => playCurrent());
-  navigator.mediaSession.setActionHandler('pause', () => stop());
-  navigator.mediaSession.setActionHandler('previoustrack', () => go(-1));
-  navigator.mediaSession.setActionHandler('nexttrack', () => go(1));
+  navigator.mediaSession.setActionHandler('play', () => {
+    if (backgroundMode) {
+      bgAudio.playbackRate = state.speed || 1;
+      bgAudio.play().then(() => { state.playing = true; }).catch(() => {});
+      return;
+    }
+    if (continuousMode) { state.playing = true; audio.play().catch(() => {}); return; }
+    playCurrent();
+  });
+  navigator.mediaSession.setActionHandler('pause', () => {
+    if (backgroundMode) {
+      bgAudio.pause();
+      state.playing = false;
+      setPlaying(false);
+      return;
+    }
+    stop();
+  });
+  navigator.mediaSession.setActionHandler('previoustrack', () => {
+    if (backgroundMode) bgJump(-1); else go(-1);
+  });
+  navigator.mediaSession.setActionHandler('nexttrack', () => {
+    if (backgroundMode) bgJump(1); else go(1);
+  });
   try {
-    navigator.mediaSession.setActionHandler('seekbackward', () => go(-1));
-    navigator.mediaSession.setActionHandler('seekforward', () => go(1));
+    navigator.mediaSession.setActionHandler('seekbackward', () => {
+      if (backgroundMode) bgJump(-1); else go(-1);
+    });
+    navigator.mediaSession.setActionHandler('seekforward', () => {
+      if (backgroundMode) bgJump(1); else go(1);
+    });
     // Перемотка «по времени» с экрана блокировки — к ближайшей фразе
     navigator.mediaSession.setActionHandler('seekto', d => {
       if (d.seekTime == null || !DATA.phrases.length) return;
+      if (backgroundMode) {
+        const e = bgEntryAt(d.seekTime);
+        if (e) {
+          try { bgAudio.currentTime = e.t0; } catch (err) {}
+          state.i = e.i;
+          state.rep = Math.max(0, e.rep - 1);
+          savePos();
+        }
+        return;
+      }
       let best = 0;
       let dist = Infinity;
       DATA.phrases.forEach((p, k) => {
@@ -6388,6 +6769,15 @@ const ARTWORK = (() => {
 // Позиция урока на экране блокировки: фраза и доля пройденного
 function updateMediaPosition() {
   if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
+  if (backgroundMode) {
+    const dur = Number(DATA.background && DATA.background.duration) || bgAudio.duration || 0;
+    if (!(dur > 0)) return;
+    const pos = Math.max(0, Math.min(dur, bgAudio.currentTime || 0));
+    try {
+      navigator.mediaSession.setPositionState({ duration: dur, position: pos, playbackRate: state.speed || 1 });
+    } catch (e) {}
+    return;
+  }
   const all = lessonPlan().total;
   if (!(all > 0)) return;
   const pos = Math.min(all, elapsedBefore(state.i));

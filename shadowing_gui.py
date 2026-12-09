@@ -1312,6 +1312,8 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
     flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
     display: flex; flex-direction: column; gap: 18px; padding: 16px 2px 8px;
     scrollbar-width: none; -ms-overflow-style: none;
+    /* Вертикальная прокрутка остаётся браузеру, горизонтальные жесты — свайпу */
+    touch-action: pan-y;
   }
   .practice-body::-webkit-scrollbar { width: 0; height: 0; }
   #practice-question {
@@ -1339,7 +1341,6 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
     transition: font-size .2s ease, color .2s ease;
   }
   .practice-q:active { color: var(--accent); }
-  .practice-q.playing { color: var(--accent); }
   /* Переключатель «Type instead / Speak instead» — маленькая кнопка под вопросом */
   .practice-mode-toggle { min-height: 32px; padding: 5px 12px; font-size: 12px; }
   /* После проверки вопрос сворачивается, чтобы не оттеснять обратную связь */
@@ -1434,7 +1435,8 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   .practice-pill.small { padding: 7px 12px; font-size: 13px; min-height: 36px; }
   .practice-pill.with-ico { display: inline-flex; align-items: center; gap: 7px; }
   .practice-pill.with-ico svg { width: 16px; height: 16px; }
-  .practice-links { display: flex; gap: 8px; flex-wrap: wrap; }
+  .practice-phrases { display: flex; flex-direction: column; gap: 8px; }
+  .practice-phrase .practice-model-text { padding-top: 6px; }
   /* Карточка обратной связи — в духе карточки «урок выполнен» */
   .practice-card {
     border: 1px solid var(--line); border-radius: 16px; background: var(--card);
@@ -1554,6 +1556,8 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   .practice-sumrow .detail { display: none; padding: 0 14px 12px; flex-direction: column; gap: 10px; }
   .practice-sumrow.open .detail { display: flex; }
   .practice-sumrow .detail .practice-said { font-size: 14px; }
+  .practice-sumrow .detail .practice-cardactions { padding: 0; }
+  .practice-sumrow .detail .practice-pill { min-height: 34px; padding: 6px 12px; font-size: 13px; }
   .done-hint { margin-top: 8px; font-size: 12px; color: var(--accent); }
   .set-link { color: var(--accent); text-decoration: none; }
   .set-link:active { text-decoration: underline; }
@@ -1989,19 +1993,19 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
     </span>
     <div class="practice-headmid">
       <div class="practice-title-line">
-        <span class="practice-type" id="practice-type"></span>
         <button class="practice-name" id="practice-name" tabindex="-1" aria-label="Lesson title"><span class="mover" id="practice-name-mover"></span></button>
       </div>
       <div class="practice-dots" id="practice-dots" aria-hidden="true"></div>
     </div>
-    <button class="practice-back" id="practice-back" aria-label="Back to lesson" title="Back to lesson">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+    <button class="practice-back" id="practice-back" aria-label="Leave practice" title="Leave practice">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 20V6a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v14"/><path d="M2 20h20"/><path d="M14 12h.01"/></svg>
     </button>
   </div>
   <div class="practice-body" id="practice-body" tabindex="-1">
     <div id="practice-question">
       <div class="pq-center">
         <div class="practice-qwrap">
+          <span class="practice-type" id="practice-type"></span>
           <div class="practice-q" id="practice-qtext" role="button" tabindex="0" aria-label="Question. Tap to hear it again"></div>
         </div>
         <button class="practice-pill ghost practice-mode-toggle" id="practice-mode-toggle">Type instead</button>
@@ -2017,7 +2021,7 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
         <div class="practice-rec-status" id="practice-rec-status" aria-live="polite">
           <span class="rec-dot" id="practice-rec-dot" hidden></span>
           <span class="practice-timer" id="practice-rec-timer" hidden>0:00</span>
-          <span id="practice-rec-text">Tap the microphone and answer out loud</span>
+          <span id="practice-rec-text"></span>
         </div>
         <div class="practice-actions">
           <button class="practice-pill" id="practice-pause" hidden>Pause</button>
@@ -2172,6 +2176,13 @@ const PRACTICE_SCHEMA = '\\n\\nReturn only a JSON object with this exact shape:\
 // Текущий урок: данные фраз и звук
 let DATA = { title: '', key: '', duration: 0, phrases: [] };
 let audioUrl = null;
+// Фоновый трек для экрана блокировки: повторы и паузы уже вклеены в звук.
+let bgUrl = null;
+let bgBlob = null;
+const bgAudio = new Audio();
+bgAudio.preload = 'auto';
+let backgroundMode = false;
+let continuousMode = false;
 // Вопросы Practice для текущего урока (null — практики нет)
 let currentQuiz = null;
 let practicePrompts = null;
@@ -2585,6 +2596,7 @@ function clearPhraseTimer() {
 }
 function schedulePhraseEnd() {
   clearPhraseTimer();
+  if (backgroundMode || continuousMode) return;
   if (!state.playing || state.phase !== 'speech') return;
   const end = phraseEndTime();
   const rate = audio.playbackRate || 1;
@@ -2676,9 +2688,245 @@ function silenceAt() {
 function stop() {
   clearPhraseTimer();
   audio.pause();
+  if (backgroundMode) { bgAudio.pause(); backgroundMode = false; }
+  continuousMode = false;
   state.phase = 'speech';
   setPlaying(false);
 }
+
+// --- Экран заблокирован: играем фоновый трек -------------------------------
+// В нём повторы и паузы уже вклеены в звук, поэтому JS в фоне не нужен.
+// Если фонового трека нет (старый урок) — просто играем чистый звук подряд.
+
+let bgMarked = null;
+
+function bgEntries() {
+  const bg = DATA && DATA.background;
+  return bg && Array.isArray(bg.entries) ? bg.entries : [];
+}
+
+function bgEntryFor(i, rep) {
+  const n = rep + 1;
+  return bgEntries().find(e => e.i === i && e.rep === n) || null;
+}
+
+// Запись фонового трека, в которую попадает время t
+function bgEntryAt(t) {
+  const list = bgEntries();
+  let prev = null;
+  for (const e of list) {
+    if (t >= e.t0 && t < e.t2) return e;
+    if (e.t0 <= t) prev = e;
+  }
+  return prev || list[0] || null;
+}
+
+// Отмечаем фразы, которые фоновый трек уже проиграл до конца паузы
+function markBackgroundHeard(t) {
+  if (!bgMarked) bgMarked = new Set();
+  bgEntries().forEach(e => {
+    if (e.t2 <= t + 0.05 && !bgMarked.has(e.i)) {
+      bgMarked.add(e.i);
+      markHeard(e.i);
+    }
+  });
+}
+
+function canUseBackgroundAudio() {
+  if (!DATA.background || !bgUrl || !bgEntries().length) return false;
+  if (!bgAudio.canPlayType) return true;
+  const mime = DATA.background.mime || 'audio/ogg; codecs=opus';
+  return bgAudio.canPlayType(mime) !== '';
+}
+
+// Запасной режим: играем чистый звук подряд, без остановок на концах фраз
+function enterContinuousMode() {
+  if (continuousMode) return;
+  continuousMode = true;
+  clearPhraseTimer();
+  const p = phrase();
+  if (state.phase === 'pause' && p) {
+    const n = firstPlayable(state.i + 1);
+    if (n >= 0) {
+      state.i = n;
+      state.rep = 0;
+      savePos();
+      try { audio.currentTime = DATA.phrases[n].t0 || 0; } catch (e) {}
+    }
+  }
+  state.phase = 'speech';
+  audio.playbackRate = state.speed;
+  audio.play().catch(() => {});
+}
+
+function leaveContinuousMode() {
+  if (!continuousMode) return;
+  continuousMode = false;
+  const t = audio.currentTime || 0;
+  for (let k = DATA.phrases.length - 1; k >= 0; k--) {
+    if (playable(k) && t >= (DATA.phrases[k].t0 || 0)) {
+      state.i = k;
+      state.rep = 0;
+      savePos();
+      break;
+    }
+  }
+  state.phase = 'speech';
+  render();
+  resetProgress();
+  updateStatus();
+  if (state.playing && !audio.ended) {
+    audio.play().then(() => { setPlaying(true); schedulePhraseEnd(); }).catch(() => {});
+  } else if (audio.ended) {
+    state.playing = false;
+    setPlaying(false);
+  }
+}
+
+// Фоновый трек не заиграл — возвращаемся на чистый звук и играем подряд
+function fallbackFromBackground() {
+  const t = bgAudio.currentTime || 0;
+  const e = bgEntryAt(t);
+  backgroundMode = false;
+  try { bgAudio.pause(); } catch (err) {}
+  if (e) {
+    const p = DATA.phrases[e.i];
+    state.i = e.i;
+    state.rep = Math.max(0, e.rep - 1);
+    const off = Math.max(0, Math.min(t - e.t0, Math.max(0, e.t1 - e.t0)));
+    try { audio.currentTime = ((p && p.t0) || 0) + off; } catch (err) {}
+  }
+  enterContinuousMode();
+}
+
+function enterBackgroundAudio() {
+  if (backgroundMode || continuousMode || !state.playing) return;
+  if (practice.open) return;
+  // В ознакомлении, петле и при ручном режиме паузы фоновый трек не подходит
+  if (state.preview || state.loop || !state.auto) {
+    enterContinuousMode();
+    return;
+  }
+  if (!canUseBackgroundAudio()) {
+    enterContinuousMode();
+    return;
+  }
+  const p = phrase();
+  const entry = bgEntryFor(state.i, state.rep);
+  if (!p || !entry) {
+    enterContinuousMode();
+    return;
+  }
+  let t = entry.t0;
+  if (state.phase === 'speech') {
+    const off = Math.max(0, Math.min((audio.currentTime || 0) - (p.t0 || 0), entry.t1 - entry.t0));
+    t = entry.t0 + off;
+  } else {
+    t = entry.t1;   // начало вклеенной паузы
+  }
+  clearPhraseTimer();
+  audio.pause();
+  backgroundMode = true;
+  bgMarked = new Set();
+  state.phase = 'speech';
+  const start = () => {
+    const dur = bgAudio.duration;
+    const at = isFinite(dur) && dur > 0 ? Math.min(t, Math.max(0, dur - 0.05)) : t;
+    try { bgAudio.currentTime = at; } catch (e) {}
+    bgAudio.playbackRate = state.speed || 1;
+    bgAudio.play().then(() => {
+      setPlaying(true);
+    }).catch(() => {
+      fallbackFromBackground();
+    });
+  };
+  if (bgAudio.readyState >= 1) start();
+  else {
+    bgAudio.addEventListener('loadedmetadata', start, { once: true });
+    setTimeout(() => {
+      if (backgroundMode && bgAudio.readyState >= 1) start();
+      else if (backgroundMode) fallbackFromBackground();
+    }, 1500);
+  }
+}
+
+function leaveBackgroundAudio() {
+  if (!backgroundMode) return;
+  const t = bgAudio.currentTime || 0;
+  const wasPlaying = state.playing;
+  backgroundMode = false;
+  try { bgAudio.pause(); } catch (e) {}
+  markBackgroundHeard(t);
+  const e = bgEntryAt(t);
+  if (!e) {
+    state.playing = false;
+    setPlaying(false);
+    return;
+  }
+  const p = DATA.phrases[e.i] || phrase();
+  state.i = e.i;
+  state.rep = Math.max(0, e.rep - 1);
+  state.phase = 'speech';
+  const off = Math.max(0, Math.min(t - e.t0, Math.max(0, e.t1 - e.t0)));
+  try { audio.currentTime = ((p && p.t0) || 0) + off; } catch (err) {}
+  audio.playbackRate = state.speed;
+  savePos();
+  updateMediaPosition();
+  render();
+  resetProgress();
+  updateStatus();
+  if (wasPlaying && !bgAudio.ended) {
+    audio.play().then(() => { setPlaying(true); schedulePhraseEnd(); }).catch(() => {});
+  } else {
+    state.playing = false;
+    setPlaying(false);
+  }
+}
+
+function bgJump(delta) {
+  const e = bgEntryAt(bgAudio.currentTime || 0);
+  if (!e) return;
+  const target = e.i + delta;
+  const list = bgEntries();
+  const first = list.find(x => x.i === target) || null;
+  if (!first) return;
+  try { bgAudio.currentTime = first.t0; } catch (err) {}
+  state.i = first.i;
+  state.rep = Math.max(0, first.rep - 1);
+  savePos();
+}
+
+// Фоновый трек: отмечаем прогресс и завершаем урок, когда он доиграл
+bgAudio.addEventListener('timeupdate', () => {
+  if (!backgroundMode) return;
+  const t = bgAudio.currentTime || 0;
+  markBackgroundHeard(t);
+  updateMediaPosition();
+  const e = bgEntryAt(t);
+  if (e && (e.i !== state.i || e.rep - 1 !== state.rep)) {
+    state.i = e.i;
+    state.rep = Math.max(0, e.rep - 1);
+    savePos();
+  }
+});
+bgAudio.addEventListener('ended', () => {
+  if (!backgroundMode) return;
+  markBackgroundHeard(Infinity);
+  state.playing = false;
+  setPlaying(false);
+});
+bgAudio.addEventListener('error', () => {
+  if (backgroundMode) fallbackFromBackground();
+});
+
+// Возвращаемся из фона: находим место по фоновому треку и продолжаем обычный режим
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') enterBackgroundAudio();
+  else {
+    leaveBackgroundAudio();
+    leaveContinuousMode();
+  }
+});
 
 // Место, на котором закрыли плеер: урок и номер фразы
 function savePos() {
@@ -3152,7 +3400,13 @@ function lessonFromZip(files) {
     const t2 = Number(p.t2);
     if (isFinite(t2) && t2 > p.t1) p.t2 = t2; else delete p.t2;
   });
-  return { data, blob: new Blob([sound], { type: 'audio/mpeg' }) };
+  // Фоновый трек (Opus/MP3 с уже вклеенными повторами и паузами)
+  const bg = data.background;
+  let bgBlob = null;
+  if (bg && bg.audio && files[bg.audio]) {
+    bgBlob = new Blob([files[bg.audio]], { type: bg.mime || 'audio/ogg' });
+  }
+  return { data, blob: new Blob([sound], { type: 'audio/mpeg' }), bgBlob };
 }
 
 // --- Меню уроков ---
@@ -3694,8 +3948,8 @@ function openPractice() {
   if (saved) {
     const r = practice.results.find(x => x.index === practice.order[practice.index]);
     if (r) renderSavedFeedback(practiceQ(), r);
+    else if (practiceAllAnswered()) renderAnsweredActions();
   }
-  if (saved && !practice.textMode) setRecStatus('Continued from your last attempt', false);
   try { practiceBodyEl.focus({ preventScroll: true }); } catch (e) {}
   practiceBodyEl.scrollTop = 0;
 }
@@ -3813,7 +4067,7 @@ function applyPracticeInputMode() {
     if (check) check.disabled = false;
     setRecStatus('Type your answer, then check it', false);
   } else if (!practice.recording) {
-    setRecStatus('Tap the microphone and answer out loud', false);
+    setRecStatus('', false);
   }
 }
 
@@ -3884,19 +4138,10 @@ function speakQuestion(text) {
   } catch (e) {}
 }
 
-function setQuestionPlaying(on) {
-  const el = document.getElementById('practice-qtext');
-  if (el) el.classList.toggle('playing', !!on);
-}
-
-pAudio.addEventListener('play', () => setQuestionPlaying(true));
-pAudio.addEventListener('pause', () => setQuestionPlaying(false));
 pAudio.addEventListener('ended', () => {
   practice.playingId = '';
-  setQuestionPlaying(false);
 });
 pAudio.addEventListener('error', () => {
-  setQuestionPlaying(false);
   const q = practiceQ();
   if (q && practice.open) speakQuestion(q.text);
 });
@@ -4002,7 +4247,7 @@ function resetPracticeRecording() {
   if (ptime) ptime.textContent = '0:00';
   practiceEl.classList.remove('recording', 'paused');
   setMicIcon(false);
-  setRecStatus('Tap the microphone and answer out loud', false);
+  setRecStatus('', false);
   const rec = document.getElementById('practice-record');
   const pause = document.getElementById('practice-pause');
   const checkRow = document.getElementById('practice-check-row');
@@ -4390,16 +4635,41 @@ function appendPhraseLinks(parent, q) {
   h.className = 'practice-h';
   h.textContent = 'Replay the phrase';
   box.appendChild(h);
-  const row = document.createElement('div');
-  row.className = 'practice-links';
+  const list = document.createElement('div');
+  list.className = 'practice-phrases';
   nums.forEach(n => {
+    const p = DATA.phrases[n - 1] || {};
+    const item = document.createElement('div');
+    item.className = 'practice-phrase';
+    const row = document.createElement('div');
+    row.className = 'practice-modelrow';
     const b = document.createElement('button');
     b.className = 'practice-pill small';
     b.textContent = 'Phrase ' + n;
     b.addEventListener('click', () => replayPracticePhrase(n));
     row.appendChild(b);
+    // Шеврон раскрывает текст фразы — без автозапуска озвучки
+    const toggle = document.createElement('button');
+    toggle.className = 'practice-model-toggle';
+    toggle.setAttribute('aria-label', 'Show phrase text');
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.textContent = '▾';
+    const text = document.createElement('div');
+    text.className = 'practice-model-text practice-phrase-text';
+    text.hidden = true;
+    text.textContent = String(p.en || '');
+    toggle.addEventListener('click', () => {
+      const open = text.hidden;
+      text.hidden = !open;
+      toggle.classList.toggle('open', open);
+      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+    row.appendChild(toggle);
+    item.appendChild(row);
+    item.appendChild(text);
+    list.appendChild(item);
   });
-  box.appendChild(row);
+  box.appendChild(list);
   parent.appendChild(box);
 }
 
@@ -4519,12 +4789,44 @@ function gotoPractice(pos) {
   if (!practice.open) return;
   if (pos < 0) return;
   if (pos >= questionsTotal()) { showPracticeSummary(); return; }
+  // Уходим с вопроса, не дослушав его аудио
+  pAudio.pause();
   practice.index = pos;
   renderPracticeQuestion();
   const qi = practice.order[pos];
   const r = practice.results.find(x => x.index === qi);
   if (r) renderSavedFeedback(practiceQ(), r);
+  // Вопрос уже отвечен — сразу показываем кнопки «Try again / Next»
+  else if (practiceAllAnswered()) renderAnsweredActions();
   savePracticeSession();
+}
+
+// Все вопросы отвечены, но текущий открыт заново: даём перейти дальше или пересдать
+function renderAnsweredActions() {
+  const box = document.getElementById('practice-feedback');
+  box.hidden = false;
+  box.innerHTML = '';
+  const card = document.createElement('div');
+  card.className = 'practice-card';
+  const p = document.createElement('div');
+  p.className = 'practice-tip';
+  p.textContent = 'All questions are answered. Swipe to review them or finish.';
+  card.appendChild(p);
+  appendCardActions(card);
+  box.appendChild(card);
+}
+
+// Из итога возвращаемся к вопросам: назад — на последний, вперёд — на первый.
+// pos — номер вопроса в уроке (как в списке итога).
+function leavePracticeSummary(pos) {
+  if (!practice.open) return;
+  if (document.getElementById('practice-summary').hidden) return;
+  document.getElementById('practice-summary').hidden = true;
+  document.getElementById('practice-question').hidden = false;
+  practice.saved = false;
+  // Возвращаемся к вопросам этой попытки, а не к полному списку
+  const at = practice.order.indexOf(pos);
+  gotoPractice(at < 0 ? 0 : at);
 }
 
 function renderSavedFeedback(q, r) {
@@ -4941,6 +5243,13 @@ function showPracticeSummary() {
     const detail = document.createElement('div');
     detail.className = 'detail';
     appendResultDetails(detail, r, q);
+    // Из итога можно вернуться к любому вопросу и пересдать его
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'practice-pill ghost';
+    open.textContent = r ? 'Open question' : 'Answer question';
+    open.addEventListener('click', () => leavePracticeSummary(i));
+    detail.appendChild(open);
     btn.addEventListener('click', () => row.classList.toggle('open'));
     row.appendChild(btn);
     row.appendChild(detail);
@@ -5039,6 +5348,7 @@ function retryWeakPractice() {
   practice.results = practice.results.filter(r => weak.indexOf(r.index) < 0);
   practice.saved = false;
   practice.dirty = false;
+  practice.resumed = false;
   document.getElementById('practice-summary').hidden = true;
   document.getElementById('practice-question').hidden = false;
   renderPracticeQuestion();
@@ -5052,6 +5362,7 @@ function restartPractice() {
   practice.drafts = {};
   practice.saved = false;
   practice.dirty = false;
+  practice.resumed = false;
   clearPracticeSession();
   document.getElementById('practice-summary').hidden = true;
   document.getElementById('practice-question').hidden = false;
@@ -6147,11 +6458,23 @@ async function openLesson(key) {
   if (!item) return;
   stop();
   if (audioUrl) { URL.revokeObjectURL(audioUrl); audioUrl = null; }
+  if (bgUrl) { URL.revokeObjectURL(bgUrl); bgUrl = null; }
+  bgAudio.pause();
+  try { bgAudio.removeAttribute('src'); } catch (e) {}
+  backgroundMode = false;
+  continuousMode = false;
   DATA = item.data;
   currentQuiz = null;
   syncPracticeButtons();
   audioUrl = URL.createObjectURL(item.blob);
   audio.src = audioUrl;
+  // Фоновый трек готовим заранее: на заблокированном экране ждать загрузку нельзя
+  bgBlob = item.bgBlob || null;
+  if (bgBlob) {
+    bgUrl = URL.createObjectURL(bgBlob);
+    bgAudio.src = bgUrl;
+    try { bgAudio.load(); } catch (e) {}
+  }
   loadMarks();
   loadHeard();              // прогресс прослушивания переживает закрытие плеера
   state.preview = false;    // режим ознакомления не запоминаем
@@ -6180,6 +6503,12 @@ async function openLesson(key) {
 function clearCurrent() {
   stop();
   if (audioUrl) { URL.revokeObjectURL(audioUrl); audioUrl = null; }
+  if (bgUrl) { URL.revokeObjectURL(bgUrl); bgUrl = null; }
+  bgAudio.pause();
+  try { bgAudio.removeAttribute('src'); } catch (e) {}
+  bgBlob = null;
+  backgroundMode = false;
+  continuousMode = false;
   audio.removeAttribute('src');
   DATA = { title: '', key: '', duration: 0, phrases: [] };
   currentQuiz = null;
@@ -6294,10 +6623,10 @@ async function importFiles(files) {
   const errors = [];
   for (const f of files) {
     try {
-      const { data, blob } = await parseLesson(f);
+      const { data, blob, bgBlob } = await parseLesson(f);
       const key = data.key || f.name.replace(/[.]lesson$/i, '');
       data.key = key;
-      await dbPut({ key, title: data.title || key, data, blob, file: f.name,
+      await dbPut({ key, title: data.title || key, data, blob, bgBlob, file: f.name,
                     favorite: !!data.favorite, trashed: false, added: Date.now() });
       ok += 1;
     } catch (e) {
@@ -6424,7 +6753,7 @@ async function syncFromManifest(manual) {
           // пересборки урока телефон мог сохранить старую копию под новым stamp.
           const stampQuery = '?s=' + encodeURIComponent(item.stamp || String(Date.now()));
           const r = await fetchLesson(item.file, stampQuery);
-          const { data, blob } = lessonFromZip(await readZip(await r.arrayBuffer()));
+          const { data, blob, bgBlob } = lessonFromZip(await readZip(await r.arrayBuffer()));
           data.key = key;
           // Пометки, сделанные на этом устройстве, важнее старых из файла
           const fav = have && typeof have.favorite === 'boolean' ? have.favorite : !!data.favorite;
@@ -6432,7 +6761,7 @@ async function syncFromManifest(manual) {
           const addedAt = have && have.added ? have.added : Date.now();
           // Закладки, поставленные на телефоне, могли ещё не уйти в файл
           if (have && have.data && Array.isArray(have.data.marks)) data.marks = have.data.marks;
-          await dbPut({ key, title: data.title || key, data, blob, stamp: item.stamp || '',
+          await dbPut({ key, title: data.title || key, data, blob, bgBlob, stamp: item.stamp || '',
                         file: item.file, favorite: fav, trashed, added: addedAt,
                         quiz: !!item.quiz, quizStamp: String(item.quiz_stamp || '') });
           if (have) updated += 1; else addedCount += 1;
@@ -6851,6 +7180,7 @@ async function ghDeleteLesson(item) {
 // или следующая фраза. Схема: (фраза → пауза) × повторы → следующая фраза.
 let lastPhraseEndAt = -1e9;
 function onPhraseEnd() {
+  if (backgroundMode || continuousMode) return;
   // Конец фразы ловят сразу три механизма (timeupdate, rAF и таймер).
   // Без этой защиты запоздавшее событие могло вызвать переход дважды.
   const now = performance.now();
@@ -6922,6 +7252,7 @@ function afterPause() {
 }
 
 audio.addEventListener('timeupdate', () => {
+  if (backgroundMode || continuousMode) return;
   updateStatus();
   if (!state.playing || state.phase !== 'speech') return;
   // Таймер — основной переход, это страховка притормозившего браузера.
@@ -6954,6 +7285,10 @@ audio.addEventListener('ended', () => {
 // setTimeout, а не requestAnimationFrame: при заблокированном экране кадры
 // не рисуются, и на rAF урок замирал бы на паузе.
 function pauseTick() {
+  if (backgroundMode || continuousMode) {
+    setTimeout(pauseTick, 500);
+    return;
+  }
   if (state.playing && state.phase === 'pause') {
     updateStatus();
     if (performance.now() >= state.pauseUntil) {
@@ -6969,7 +7304,7 @@ setTimeout(pauseTick, 50);
 // каждый кадр перерисовывать незачем, а на телефоне это экономит батарею.
 let lastDraw = 0;
 function smoothTick(ts) {
-  if (state.playing && state.phase === 'speech' && ts - lastDraw > 60) {
+  if (!backgroundMode && !continuousMode && state.playing && state.phase === 'speech' && ts - lastDraw > 60) {
     lastDraw = ts;
     updateStatus();
   }
@@ -7197,15 +7532,15 @@ document.getElementById('practice-text').addEventListener('input', e => {
 });
 document.getElementById('practice-text-check').addEventListener('click', checkPracticeText);
 
-// Свайпы влево/вправо по экрану практики листают вопросы
+// Свайпы влево/вправо по экрану практики листают вопросы в любом состоянии:
+// с итога назад — последний вопрос, с итога вперёд — первый.
 (function attachPracticeSwipe() {
   const zone = document.getElementById('practice-body');
   let sx = 0, sy = 0, active = false, axis = null;
   zone.addEventListener('pointerdown', e => {
     if (!practice.open) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if (!document.getElementById('practice-summary').hidden) return;
-    if (e.target.closest('button, textarea, input, a, summary, audio, .practice-player, .practice-track')) return;
+    if (e.target.closest('textarea, input, a, audio, .practice-player, .practice-track')) return;
     sx = e.clientX; sy = e.clientY; active = true; axis = null;
   });
   zone.addEventListener('pointermove', e => {
@@ -7226,10 +7561,22 @@ document.getElementById('practice-text-check').addEventListener('click', checkPr
     if (!wasX) return;
     if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy)) return;
     practice.swipedAt = Date.now();
+    const onSummary = !document.getElementById('practice-summary').hidden;
+    if (onSummary) {
+      leavePracticeSummary(dx < 0 ? 0 : practice.order[practice.order.length - 1]);
+      return;
+    }
     if (dx < 0) nextPracticeQuestion();
     else prevPracticeQuestion();
   });
   zone.addEventListener('pointercancel', () => { active = false; axis = null; });
+  // Свайп по кнопке не должен превращаться в её нажатие
+  zone.addEventListener('click', e => {
+    if (Date.now() - practice.swipedAt < 400) {
+      e.stopPropagation();
+      e.preventDefault();
+    }
+  }, true);
 })();
 
 // Экран погас или приложение ушло в фон — останавливаем запись,
@@ -7400,16 +7747,50 @@ document.addEventListener('visibilitychange', () => {
 
 // Кнопки на заблокированном экране: перемотка — по фразам, а не по секундам
 if ('mediaSession' in navigator) {
-  navigator.mediaSession.setActionHandler('play', () => playCurrent());
-  navigator.mediaSession.setActionHandler('pause', () => stop());
-  navigator.mediaSession.setActionHandler('previoustrack', () => go(-1));
-  navigator.mediaSession.setActionHandler('nexttrack', () => go(1));
+  navigator.mediaSession.setActionHandler('play', () => {
+    if (backgroundMode) {
+      bgAudio.playbackRate = state.speed || 1;
+      bgAudio.play().then(() => { state.playing = true; }).catch(() => {});
+      return;
+    }
+    if (continuousMode) { state.playing = true; audio.play().catch(() => {}); return; }
+    playCurrent();
+  });
+  navigator.mediaSession.setActionHandler('pause', () => {
+    if (backgroundMode) {
+      bgAudio.pause();
+      state.playing = false;
+      setPlaying(false);
+      return;
+    }
+    stop();
+  });
+  navigator.mediaSession.setActionHandler('previoustrack', () => {
+    if (backgroundMode) bgJump(-1); else go(-1);
+  });
+  navigator.mediaSession.setActionHandler('nexttrack', () => {
+    if (backgroundMode) bgJump(1); else go(1);
+  });
   try {
-    navigator.mediaSession.setActionHandler('seekbackward', () => go(-1));
-    navigator.mediaSession.setActionHandler('seekforward', () => go(1));
+    navigator.mediaSession.setActionHandler('seekbackward', () => {
+      if (backgroundMode) bgJump(-1); else go(-1);
+    });
+    navigator.mediaSession.setActionHandler('seekforward', () => {
+      if (backgroundMode) bgJump(1); else go(1);
+    });
     // Перемотка «по времени» с экрана блокировки — к ближайшей фразе
     navigator.mediaSession.setActionHandler('seekto', d => {
       if (d.seekTime == null || !DATA.phrases.length) return;
+      if (backgroundMode) {
+        const e = bgEntryAt(d.seekTime);
+        if (e) {
+          try { bgAudio.currentTime = e.t0; } catch (err) {}
+          state.i = e.i;
+          state.rep = Math.max(0, e.rep - 1);
+          savePos();
+        }
+        return;
+      }
       let best = 0;
       let dist = Infinity;
       DATA.phrases.forEach((p, k) => {
@@ -7443,6 +7824,15 @@ const ARTWORK = (() => {
 // Позиция урока на экране блокировки: фраза и доля пройденного
 function updateMediaPosition() {
   if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
+  if (backgroundMode) {
+    const dur = Number(DATA.background && DATA.background.duration) || bgAudio.duration || 0;
+    if (!(dur > 0)) return;
+    const pos = Math.max(0, Math.min(dur, bgAudio.currentTime || 0));
+    try {
+      navigator.mediaSession.setPositionState({ duration: dur, position: pos, playbackRate: state.speed || 1 });
+    } catch (e) {}
+    return;
+  }
   const all = lessonPlan().total;
   if (!(all > 0)) return;
   const pos = Math.min(all, elapsedBefore(state.i));
@@ -7888,7 +8278,67 @@ def cleanup_previews_runtime():
             pass
 
 
-def _lesson_meta(mp3, timeline, bounds):
+BACKGROUND_OPUS_BITRATE = "32k"
+
+
+def build_background_audio(mp3, target_dir):
+    """Фоновый трек для экрана блокировки: повторы и паузы уже вклеены.
+
+    Opus VBR mono: длинная тишина между фразами почти не занимает битов.
+    Если libopus в ffmpeg нет — падаем на MP3 48 кбит/с mono.
+    Возвращает (путь, MIME) или (None, "") при полном сбое.
+    """
+    mp3 = Path(mp3)
+    target_dir = Path(target_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    ogg = target_dir / "background.ogg"
+    try:
+        core.run(["ffmpeg", "-y", "-v", "error", "-i", str(mp3),
+                  "-c:a", "libopus", "-b:a", BACKGROUND_OPUS_BITRATE,
+                  "-ac", "1", "-ar", "48000", "-vbr", "on",
+                  "-application", "audio", str(ogg)])
+        return ogg, "audio/ogg; codecs=opus"
+    except Exception as e:
+        log_event(f"Фоновый Opus для {mp3.name} не собрался: {e}")
+    out = target_dir / "background.mp3"
+    try:
+        core.run(["ffmpeg", "-y", "-v", "error", "-i", str(mp3),
+                  "-c:a", "libmp3lame", "-b:a", "48k", "-ac", "1", str(out)])
+        return out, "audio/mpeg"
+    except Exception as e:
+        log_event(f"Фоновый трек для {mp3.name} не собрался: {e}")
+        return None, ""
+
+
+def background_meta(timeline, name, mime):
+    """Карта фонового трека: какая фраза, какой повтор, где начинается.
+
+    Плеер по ней переходит с чистого звука на фоновый трек и обратно.
+    """
+    entries = []
+    for e in timeline.get("entries", []):
+        try:
+            i = int(e["i"])
+            rep = int(e["rep"])
+            t0 = float(e["t0"])
+            t1 = float(e["t1"])
+            t2 = float(e.get("t2", t1))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if t1 <= t0:
+            continue
+        entries.append({"i": i, "rep": rep,
+                        "t0": round(t0, 3), "t1": round(t1, 3), "t2": round(t2, 3)})
+    if not entries:
+        return None
+    duration = float(timeline.get("duration") or entries[-1]["t2"])
+    return {"audio": name, "mime": mime, "entries": entries,
+            "repeats": int(timeline.get("repeats") or 0),
+            "pause": float(timeline.get("pause") or 0),
+            "duration": round(duration, 3)}
+
+
+def _lesson_meta(mp3, timeline, bounds, background=None):
     """lesson.json формата 2: фразы с границами в готовом «чистом» звуке.
 
     bounds выровнены по фразам: (t0, t1) или None для пустой фразы.
@@ -7909,6 +8359,8 @@ def _lesson_meta(mp3, timeline, bounds):
     data["version"] = 2
     data["audio"] = "audio.mp3"
     data["duration"] = ends[-1] if ends else 0.0
+    if background:
+        data["background"] = background
     return data
 
 
@@ -7917,16 +8369,27 @@ def build_lesson_file(mp3, timeline, target):
 
     Один файл вместо пары html+mp3: в плеере достаточно выбрать его в «Добавить».
     Звук «чистый»: каждая фраза один раз, без повторов и пауз — их добавляет плеер.
+    Рядом лежит фоновый трек с уже вклеенными повторами и паузами: он нужен,
+    когда экран телефона заблокирован и браузер душит фоновый JS.
     """
     mp3 = Path(mp3)
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
     clean, bounds = prepare_clean_audio(mp3, timeline)
-    data = _lesson_meta(mp3, timeline, bounds)
-    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("lesson.json", json.dumps(data, ensure_ascii=False))
-        z.write(clean, "audio.mp3")
+    with tempfile.TemporaryDirectory() as t:
+        tmpdir = Path(t)
+        bg_path, bg_mime = build_background_audio(mp3, tmpdir)
+        bg_name = bg_path.name if bg_path else ""
+        background = background_meta(timeline, bg_name, bg_mime) if bg_path else None
+        if bg_path and not background:
+            bg_path = None
+        data = _lesson_meta(mp3, timeline, bounds, background)
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("lesson.json", json.dumps(data, ensure_ascii=False))
+            z.write(clean, "audio.mp3")
+            if bg_path:
+                z.write(bg_path, bg_name, compress_type=zipfile.ZIP_STORED)
     os.replace(tmp, target)
     return target
 
@@ -7942,14 +8405,23 @@ def build_lesson_bytes(mp3, timeline, favorite=None, marks=None):
     mp3 = Path(mp3)
     buf = io.BytesIO()
     clean, bounds = prepare_clean_audio(mp3, timeline)
-    data = _lesson_meta(mp3, timeline, bounds)
-    if favorite is not None:
-        data["favorite"] = bool(favorite)
-    if marks is not None:
-        data["marks"] = [bool(x) for x in marks]
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("lesson.json", json.dumps(data, ensure_ascii=False))
-        z.write(clean, "audio.mp3")
+    with tempfile.TemporaryDirectory() as t:
+        tmpdir = Path(t)
+        bg_path, bg_mime = build_background_audio(mp3, tmpdir)
+        bg_name = bg_path.name if bg_path else ""
+        background = background_meta(timeline, bg_name, bg_mime) if bg_path else None
+        if bg_path and not background:
+            bg_path = None
+        data = _lesson_meta(mp3, timeline, bounds, background)
+        if favorite is not None:
+            data["favorite"] = bool(favorite)
+        if marks is not None:
+            data["marks"] = [bool(x) for x in marks]
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("lesson.json", json.dumps(data, ensure_ascii=False))
+            z.write(clean, "audio.mp3")
+            if bg_path:
+                z.write(bg_path, bg_name, compress_type=zipfile.ZIP_STORED)
     return buf.getvalue()
 
 
@@ -9517,6 +9989,10 @@ def run_gui(problems, dnd):
 
     theme_btn = ThemeButton(top, lambda: state["theme"], toggle_theme, P)
     theme_btn.pack(side="right")
+    # Статус GitHub всегда на виду: настройки не спрятаны за неудачной выгрузкой
+    gh_btn = ttk.Button(top, text=("GitHub: настроен" if load_github_key() else "GitHub: не настроен"),
+                        command=lambda: github_settings_dialog())
+    gh_btn.pack(side="right", padx=(0, 10))
 
     main = frame(root, bg="app")
     main.grid(row=1, column=0, sticky="nsew", padx=24)
@@ -9526,6 +10002,7 @@ def run_gui(problems, dnd):
     main.rowconfigure(0, weight=1)
 
     files = []
+    primary_btn = None
     files_panel, fb = panel(main, "Файлы")
     files_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 7))
 
@@ -9549,34 +10026,46 @@ def run_gui(problems, dnd):
 
     dz.bind("<Configure>", lambda e: redraw_dz())
 
+    # Поиск и фильтр по состоянию: список растёт, глазами искать всё труднее
+    search_var = tk.StringVar()
+    filter_var = tk.StringVar(value="Все")
+    tools = frame(fb)
+    tools.pack(fill="x", pady=(10, 0))
+    label(tools, "Поиск", fg="muted", font=F_SMALL).pack(side="left")
+    search_entry = ttk.Entry(tools, textvariable=search_var)
+    search_entry.pack(side="left", fill="x", expand=True, padx=(8, 8))
+    filter_cb = ttk.Combobox(tools, textvariable=filter_var, state="readonly", width=17,
+                             values=("Все", "Нужно аудио", "Не выгружены", "В GitHub"))
+    filter_cb.pack(side="right")
+
     lw = frame(fb)
-    lw.pack(fill="both", expand=True, pady=(12, 0))
+    lw.pack(fill="both", expand=True, pady=(8, 0))
     
-    tree = ttk.Treeview(lw, columns=("status", "name", "ipa", "fmt", "len", "phr", "up"),
+    tree = ttk.Treeview(lw, columns=("status", "name", "ipa", "stage", "len", "phr"),
                         show="headings", selectmode="extended")
     tree.heading("status", text="", anchor="center")
     tree.heading("name", text="Файл", anchor="w")
     tree.heading("ipa", text="IPA", anchor="center")
-    tree.heading("fmt", text="Формат", anchor="center")
+    tree.heading("stage", text="Этап", anchor="w")
     tree.heading("len", text="Длит.", anchor="e")
     tree.heading("phr", text="Фраз", anchor="center")
-    tree.heading("up", text="Выгружен", anchor="center")
     tree.column("status", width=30, anchor="center", stretch=False)
     tree.column("name", width=200, anchor="w", stretch=True)
     tree.column("ipa", width=44, anchor="center", stretch=False)
-    tree.column("fmt", width=58, anchor="center", stretch=False)
+    tree.column("stage", width=130, anchor="w", stretch=False)
     tree.column("len", width=56, anchor="e", stretch=False)
     tree.column("phr", width=46, anchor="center", stretch=False)
-    tree.column("up", width=86, anchor="center", stretch=False)
     tree.pack(fill="both", expand=True)
 
     info_var = tk.StringVar()
+    sel_var = tk.StringVar()
     fr = frame(fb)
     fr.pack(fill="x", pady=(10, 0))
     label(fr, textvariable=info_var, fg="muted", font=F_SMALL).pack(side="left")
+    label(fb, textvariable=sel_var, fg="muted", font=F_SMALL).pack(anchor="w", pady=(4, 0))
 
     show_hidden = {"on": False}
-    eye_btn = ttk.Button(fr, text="👁", width=3, style="Eye.TButton",
+    eye_btn = ttk.Button(fr, text="👁", width=5, style="Eye.TButton",
                          command=lambda: toggle_hidden())
     eye_btn.pack(side="right")
 
@@ -9669,41 +10158,142 @@ def run_gui(problems, dnd):
         wipa_cache[f] = (mt, flag)
         return flag
 
+    def selected_indices():
+        out = []
+        for s in tree.selection():
+            try:
+                i = int(s)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= i < len(files):
+                out.append(i)
+        return sorted(set(out))
+
+    # Понятный этап файла вместо технических колонок «формат» и «выгружен»
+    def file_stage(i):
+        st = statuses[i] if i < len(statuses) else file_status(files[i])
+        if st == 'none':
+            return 'none'
+        if st == 'outdated':
+            return 'outdated'
+        return 'published' if uploaded.get(Path(files[i]).stem) else 'audio'
+
+    def stage_label(i):
+        stage = file_stage(i)
+        if stage == 'none':
+            return 'Нужно аудио'
+        if stage == 'outdated':
+            return 'Аудио устарело'
+        if stage == 'published':
+            up = uploaded.get(Path(files[i]).stem)
+            return 'В GitHub · ' + time.strftime('%d.%m', time.localtime(up))
+        return 'Аудио готово'
+
+    def update_primary_button():
+        if primary_btn is None:
+            return
+        sel = selected_indices()
+        if len(sel) == 1:
+            i = sel[0]
+            info = lesson_info(files[i])
+            parts = [Path(files[i]).stem, stage_label(i)]
+            if info.get("len"):
+                parts.append(info["len"])
+            if info.get("phr"):
+                parts.append(f"{info['phr']} фраз")
+            sel_var.set("  ·  ".join(parts))
+        elif sel:
+            sel_var.set(f"Выбрано файлов: {len(sel)}")
+        else:
+            sel_var.set("")
+        if not files:
+            text = 'Нет файлов'
+        elif sel:
+            text = f'Сделать всё ({len(sel)})'
+        else:
+            text = 'Сделать всё'
+        try:
+            primary_btn.configure(text=text)
+        except tk.TclError:
+            pass
+
+    def primary_action():
+        # Мастер-кнопка: полный конвейер для выбранных файлов (или для всех).
+        # Раньше здесь был выбор этапа; теперь решение одно — всё в плеер.
+        if busy["mode"]:
+            warn("Дождитесь завершения текущей операции.")
+            return
+        if not files:
+            warn("Сначала добавьте файлы .ss.")
+            return
+        run_all_pipeline()
+
     def refresh_list():
         p = P()
-        statuses.clear()
+        statuses[:] = [file_status(f) for f in files]
         for item in tree.get_children():
             tree.delete(item)
         tree.tag_configure("ready", foreground=p["accent_h"] if state["theme"] == "dark" else p["accent"])
         tree.tag_configure("outdated", foreground="#e8a04c" if state["theme"] == "dark" else "#c47a10")
-        tree.tag_configure("wipa", foreground="#20c997") # Teal color for those with wiktionary
-        
+        tree.tag_configure("published", foreground="#20c997")
+        tree.tag_configure("wipa", foreground="#20c997")  # Teal color for those with wiktionary
+
+        query = search_var.get().strip().lower()
+        mode = filter_var.get()
+        shown = 0
         for i, f in enumerate(files):
-            st = file_status(f)
-            statuses.append(st)
-            if st == 'ready': prefix = "▶"
-            elif st == 'outdated': prefix = "↻"
-            else: prefix = ""
-            
-            tags = [st] if st in ("ready", "outdated") else []
+            st = statuses[i]
+            stage = file_stage(i)
+            if query and query not in Path(f).stem.lower():
+                continue
+            if mode == "Нужно аудио" and stage not in ("none", "outdated"):
+                continue
+            if mode == "Не выгружены" and stage == "published":
+                continue
+            if mode == "В GitHub" and stage != "published":
+                continue
+
+            prefix = "▶" if st == 'ready' else ("↻" if st == 'outdated' else "")
+            if stage == 'published':
+                tags = ["published"]
+            elif st in ("ready", "outdated"):
+                tags = [st]
+            else:
+                tags = []
             ipa_icon = "✅" if has_wipa(f) else "🔤"
-            if ipa_icon == "✅": tags.append("wipa")
+            if ipa_icon == "✅" and stage != 'published':
+                tags.append("wipa")
 
             info = lesson_info(f)
             tree.insert("", "end", iid=str(i),
                         values=(prefix, Path(f).name, ipa_icon,
-                                info["fmt"], info["len"], info["phr"], info["up"]),
+                                stage_label(i), info["len"], info["phr"]),
                         tags=tuple(tags))
-            
-        n_ready = sum(1 for s in statuses if s == 'ready')
+            shown += 1
+
         n_out = sum(1 for s in statuses if s == 'outdated')
+        n_missing = sum(1 for s in statuses if s == 'none')
+        n_wait = sum(1 for i in range(len(files)) if file_stage(i) == 'audio')
+        n_pub = sum(1 for i in range(len(files)) if file_stage(i) == 'published')
         if files:
-            info = f"Файлов: {len(files)}  ·  готово: {n_ready}"
-            if n_out: info += f"  ·  устарело: {n_out}"
+            info = (f"Файлов: {len(files)}  ·  без аудио: {n_missing}"
+                    f"  ·  к выгрузке: {n_wait}  ·  в GitHub: {n_pub}")
+            if n_out:
+                info += f"  ·  устарело: {n_out}"
+            if shown != len(files):
+                info += f"  ·  показано: {shown}"
         else:
             info = "Список пуст"
         info_var.set(info)
+        try:
+            eye_btn.configure(text=(f"👁 {len(hidden_input)}" if hidden_input else "👁"))
+        except tk.TclError:
+            pass
         update_gen_buttons()
+        update_primary_button()
+
+    search_var.trace_add("write", lambda *_: refresh_list())
+    filter_cb.bind("<<ComboboxSelected>>", lambda e: refresh_list())
 
     def input_ss_files():
         inp = BASE / "input"
@@ -9731,7 +10321,7 @@ def run_gui(problems, dnd):
         region = tree.identify("region", event.x, event.y)
         if region == "cell":
             col = tree.identify_column(event.x)
-            if col in ("#1", "#3"):
+            if col == "#1":
                 tree.configure(cursor="hand2")
                 return
         tree.configure(cursor="")
@@ -9742,17 +10332,18 @@ def run_gui(problems, dnd):
             col = tree.identify_column(event.x)
             item_id = tree.identify_row(event.y)
             if not item_id: return
-            
             i = int(item_id)
-            if col == "#3": # IPA button
-                start_ipa_generation(i)
-                return
-            if col == "#1": # Status button (Play)
-                if statuses[i] == 'ready':
+            if col == "#1":  # Status button (Play)
+                st = statuses[i] if i < len(statuses) else file_status(files[i])
+                if st == 'ready':
                     open_player(i)
+                elif st == 'outdated':
+                    msg("Текст изменился — аудио устарело. Нажмите «Собрать аудио».")
+                else:
+                    msg("Аудио для этого файла ещё не создано. Нажмите «Собрать аудио».")
                 return
 
-        # Двойной клик в любом месте (кроме кнопок) открывает редактор
+        # Двойной клик в любом месте (кроме кнопки play) открывает редактор
         # В Treeview двойной клик обрабатывается через отдельный bind
         pass
 
@@ -9760,7 +10351,7 @@ def run_gui(problems, dnd):
         region = tree.identify("region", event.x, event.y)
         if region == "cell":
             col = tree.identify_column(event.x)
-            if col in ("#1", "#3"): return # Игнорируем кнопки
+            if col == "#1": return  # Игнорируем кнопку play
         item_id = tree.identify_row(event.y)
         if item_id:
             open_editor(files[int(item_id)])
@@ -10345,6 +10936,45 @@ def run_gui(problems, dnd):
         tree.selection_set(tree.get_children())
         return "break"
 
+    def reveal_file(i):
+        f = Path(files[i])
+        try:
+            if os.name == 'nt':
+                subprocess.Popen(['explorer', f'/select,{f}'])
+            else:
+                folder = f.parent
+                subprocess.Popen(['open' if sys.platform == 'darwin' else 'xdg-open', str(folder)])
+        except Exception as e:
+            log_line(f"Не удалось открыть папку: {e}")
+
+    def show_context_menu(event):
+        row = tree.identify_row(event.y)
+        if not row:
+            return
+        if row not in tree.selection():
+            tree.selection_set(row)
+        i = int(row)
+        p = P()
+        m = tk.Menu(root, tearoff=0, bg=p["panel"], fg=p["text"],
+                    activebackground=p["accent"], activeforeground=p["white"], bd=0)
+        m.add_command(label="Открыть плеер", command=lambda: open_player(i))
+        m.add_command(label="Редактировать текст", command=lambda: open_editor(files[i]))
+        m.add_separator()
+        m.add_command(label="Сгенерировать IPA", command=lambda: start_ipa_generation(i))
+        m.add_command(label="Собрать аудио", command=lambda: start([i]))
+        m.add_command(label="Собрать всё сразу", command=lambda: run_all_pipeline())
+        m.add_command(label="Предпросмотр урока", command=lambda: preview_like_phone())
+        m.add_separator()
+        m.add_command(label="Показать в проводнике", command=lambda: reveal_file(i))
+        m.add_command(label="Скрыть из списка", command=lambda: remove_files())
+        try:
+            m.tk_popup(event.x_root, event.y_root)
+        finally:
+            try:
+                m.grab_release()
+            except tk.TclError:
+                pass
+
     dz.bind("<Button-1>", lambda e: add_files())
 
     tree.bind("<Button-1>", on_tree_press)
@@ -10352,6 +10982,7 @@ def run_gui(problems, dnd):
     tree.bind("<Motion>", on_tree_motion)
     tree.bind("<Delete>", on_tree_delete)
     tree.bind("<Control-a>", select_all_files)
+    tree.bind("<Button-3>", show_context_menu)
 
     right = frame(main, bg="app")
     right.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
@@ -10714,12 +11345,14 @@ def run_gui(problems, dnd):
     open_var = tk.BooleanVar(value=bool(settings["open_after"]))
     player_var = tk.BooleanVar(value=bool(settings.get("add_player", True)))
 
-    CheckButton(sbody, "Перезаписывать готовые mp3", over_var, P).grid(
+    CheckButton(sbody, "Пересоздавать готовое аудио", over_var, P).grid(
         row=6, column=0, columnspan=3, sticky="w", pady=(10, 2))
     CheckButton(sbody, "Открыть папку после завершения", open_var, P).grid(
         row=7, column=0, columnspan=3, sticky="w", pady=2)
-    CheckButton(sbody, "Добавлять плеер при экспорте для VLC", player_var, P).grid(
+    CheckButton(sbody, "Добавлять плеер в VLC-экспорт", player_var, P).grid(
         row=8, column=0, columnspan=3, sticky="w", pady=2)
+    label(sbody, "Изменения применятся при следующей сборке", fg="muted", font=F_SMALL).grid(
+        row=9, column=0, columnspan=3, sticky="w", pady=(10, 0))
 
     out_panel, obody = panel(right, "Сохранение")
     out_panel.pack(fill="x", pady=(14, 0))
@@ -10751,43 +11384,51 @@ def run_gui(problems, dnd):
 
     acts = frame(bottom, bg="app")
     acts.grid(row=0, column=0, sticky="ew")
-    gen_all_btn = ttk.Button(acts, text="▶  Все файлы", style="Accent.TButton",
-                             command=lambda: start(None))
-    gen_all_btn.pack(side="left")
+    # Скрытые кнопки оставлены для совместимости со старыми обработчиками
+    # состояния busy: видимое действие теперь одно — primary_btn.
+    gen_all_btn = ttk.Button(acts, text="▶  Все файлы", command=lambda: start(None))
     gen_sel_btn = ttk.Button(acts, text="▶  Выбранные",
                              command=lambda: start([int(i) for i in tree.selection()]))
-    gen_sel_btn.pack(side="left", padx=(10, 0))
-    # Одна кнопка на весь путь: IPA → аудио → урок → GitHub → вопросы и эталоны
     force_reset = tk.BooleanVar(value=False)
-    all_btn = ttk.Button(acts, text="⚡  Всё сразу", style="Accent.TButton",
-                         command=lambda: run_all_pipeline())
-    all_btn.pack(side="left", padx=(10, 0))
-    ttk.Checkbutton(acts, text="Пересоздать всё", variable=force_reset).pack(
-        side="left", padx=(10, 0))
-    # Одно меню «Экспорт ▾» вместо трёх кнопок: папка, GitHub, VLC
-    export_menu = tk.Menu(root, tearoff=0)
-    export_menu.add_command(label="📱  Уроки в папку (для плеера)",
+    all_btn = ttk.Button(acts, text="⚡  Всё сразу", command=lambda: run_all_pipeline())
+    preview_btn = ttk.Button(acts, text="👁  Предпросмотр",
+                             command=lambda: preview_like_phone())
+
+    # «Ещё»: сюда убраны действия, которые не должны конкурировать с главной кнопкой
+    _mp = P()
+    export_menu = tk.Menu(root, tearoff=0, bg=_mp["panel"], fg=_mp["text"],
+                          activebackground=_mp["accent"], activeforeground=_mp["white"], bd=0)
+    export_menu.add_command(label="Собрать аудио для всех",
+                            command=lambda: start(None))
+    export_menu.add_command(label="Собрать аудио для выбранных",
+                            command=lambda: start([int(i) for i in tree.selection()]))
+    export_menu.add_checkbutton(label="Пересоздать аудио и вопросы", variable=force_reset)
+    export_menu.add_separator()
+    export_menu.add_command(label="Уроки в папку (для плеера)",
                             command=lambda: export_player())
-    export_menu.add_command(label="☁  В плеер (GitHub) — синхронизация",
+    export_menu.add_command(label="Уроки в GitHub (синхронизация)",
                             command=lambda: export_lesson_v2())
-    export_menu.add_command(label="🔄  Обновить плеер на GitHub",
+    export_menu.add_command(label="Обновить плеер на GitHub",
                             command=lambda: update_player_click())
     export_menu.add_separator()
-    export_menu.add_command(label="🧠  Подготовить вопросы (Practice)",
+    export_menu.add_command(label="Предпросмотр выбранного",
+                            command=lambda: preview_like_phone())
+    export_menu.add_command(label="Подготовить вопросы Practice",
                             command=lambda: generate_quizzes())
-    export_menu.add_command(label="🧠  Practice: ключ и промты",
+    export_menu.add_command(label="Practice: ключ и промты",
                             command=lambda: practice_settings_dialog())
     export_menu.add_separator()
-    export_menu.add_command(label="⤓  Для VLC (mp4 + субтитры)",
+    export_menu.add_command(label="Для VLC (mp4 + субтитры)",
                             command=lambda: export_for_vlc())
-    export_btn = ttk.Button(acts, text="Экспорт ▾", style="Accent.TButton",
+
+    primary_btn = ttk.Button(acts, text="Сделать всё", style="Accent.TButton",
+                             command=lambda: primary_action())
+    primary_btn.pack(side="left")
+    export_btn = ttk.Button(acts, text="Ещё ▾",
                             command=lambda: export_menu.tk_popup(
                                 export_btn.winfo_rootx(),
                                 export_btn.winfo_rooty() + export_btn.winfo_height()))
-    export_btn.pack(side="left")
-    preview_btn = ttk.Button(acts, text="👁  Предпросмотр",
-                             command=lambda: preview_like_phone())
-    preview_btn.pack(side="left", padx=(10, 0))
+    export_btn.pack(side="left", padx=(10, 0))
     cancel_btn = ttk.Button(acts, text="■  Остановить", state="disabled")
     cancel_btn.pack(side="left", padx=(10, 0))
     status_var = tk.StringVar(value="Готово к работе")
@@ -10801,6 +11442,7 @@ def run_gui(problems, dnd):
                 gen_sel_btn.configure(state="normal" if tree.selection() else "disabled")
         except tk.TclError:
             pass
+        update_primary_button()
 
     tree.bind("<<TreeviewSelect>>", update_gen_buttons)
 
@@ -10908,6 +11550,8 @@ def run_gui(problems, dnd):
         gen_sel_btn.configure(state="normal" if tree.selection() else "disabled")
         export_btn.configure(state="normal")
         preview_btn.configure(state="normal")
+        primary_btn.configure(state="normal")
+        update_primary_button()
 
     def poll():
         try:
@@ -11054,6 +11698,9 @@ def run_gui(problems, dnd):
                         log_line("· Плеер на GitHub актуален")
                 elif m[0] == "player_auto_error":
                     log_line("⚠ Плеер при запуске не обновлён: " + m[1])
+                elif m[0] == "uploaded_map":
+                    uploaded.update(m[1])
+                    refresh_list()
                 elif m[0] == "preview_done":
                     unlock_controls()
                     status_var.set("Предпросмотр открыт в браузере")
@@ -11152,7 +11799,11 @@ def run_gui(problems, dnd):
             f = files[i]
             name = Path(f).name
             target = outdir / (Path(f).stem + ".mp3")
-            if target.exists() and not over_var.get():
+            try:
+                fresh = target.exists() and target.stat().st_mtime >= Path(f).stat().st_mtime
+            except OSError:
+                fresh = False
+            if fresh and not over_var.get():
                 log_line(f"Пропускаю (уже готово): {target.name}")
                 continue
             try:
@@ -11457,6 +12108,35 @@ def run_gui(problems, dnd):
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def refresh_uploaded_async():
+        """Подтягивает даты выгрузки из lessons.json, чтобы этапы были честными."""
+        token = load_github_key()
+        if not token:
+            return
+        repo = settings.get("github_repo") or GITHUB_DEFAULT_REPO
+        branch = settings.get("github_branch") or GITHUB_DEFAULT_BRANCH
+        folder = (settings.get("github_dir") or GITHUB_DEFAULT_DIR).strip("/")
+
+        def worker():
+            try:
+                manifest = github_get_json(token, repo, branch, f"{folder}/lessons.json") or {}
+            except Exception:
+                return
+            entries = manifest.get("lessons") if isinstance(manifest, dict) else None
+            out = {}
+            if isinstance(entries, list):
+                for e in entries:
+                    if not isinstance(e, dict) or not e.get("key") or not e.get("uploaded"):
+                        continue
+                    try:
+                        out[str(e["key"])] = float(e["uploaded"])
+                    except (TypeError, ValueError):
+                        continue
+            if out:
+                q.put(("uploaded_map", out))
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def export_lesson_v2():
         """Собирает уроки формата 2 и сразу выгружает их в GitHub для синхронизации.
 
@@ -11691,6 +12371,11 @@ def run_gui(problems, dnd):
             settings["github_dir"] = (dir_var.get().strip() or GITHUB_DEFAULT_DIR).strip("/")
             save_settings(settings)
             save_github_key(token_var.get().strip())
+            try:
+                gh_btn.configure(text=("GitHub: настроен" if load_github_key()
+                                       else "GitHub: не настроен"))
+            except tk.TclError:
+                pass
 
         def check():
             collect()
@@ -11911,7 +12596,8 @@ def run_gui(problems, dnd):
         cancel.clear()
         busy["mode"] = "pipeline"
         bar["value"], bar["maximum"] = 0, len(indices)
-        for b in (gen_all_btn, gen_sel_btn, all_btn, export_btn, preview_btn):
+        for b in (gen_all_btn, gen_sel_btn, all_btn, export_btn, preview_btn,
+                  primary_btn):
             b.configure(state="disabled")
         cancel_btn.configure(state="normal")
         status_var.set("Всё сразу: готовлю уроки…")
@@ -12293,6 +12979,7 @@ def run_gui(problems, dnd):
     poll_ipa()
     # Плеер на GitHub обновляется сам при запуске — в фоне, без окон
     auto_update_player()
+    refresh_uploaded_async()
 
     # Размер окна — по содержимому, чтобы все элементы помещались сразу
     root.update_idletasks()

@@ -1,4 +1,4 @@
-const fs = require('fs');
+﻿const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
 
@@ -89,6 +89,14 @@ setTimeout(() => {
         out.expected = !!document.querySelector('#practice-feedback details.practice-exp');
         const modelBtn = document.querySelector('#practice-feedback #practice-model-play');
         out.modelBtn = modelBtn ? modelBtn.textContent.trim() : '';
+        // Фразы «Replay the phrase» раскрываются и показывают текст (как Model answer)
+        const phToggle = document.querySelector('#practice-feedback .practice-phrase .practice-model-toggle');
+        const phText = document.querySelector('#practice-feedback .practice-phrase .practice-phrase-text');
+        out.phraseCount = document.querySelectorAll('#practice-feedback .practice-phrase').length;
+        out.phraseHiddenBefore = phText.hidden;
+        phToggle.click();
+        out.phraseOpen = !phText.hidden;
+        out.phraseText = phText.textContent;
         out.results = practice.results.length;
 
         practice.index = 1;
@@ -257,6 +265,43 @@ setTimeout(() => {
         const closeHist = JSON.parse(localStorage.getItem('ss-player:practice:Fun') || '[]');
         out.closeComplete = !!(closeHist[0] && closeHist[0].complete);
         out.closeCleared = !localStorage.getItem('ss-player:practice-session:Fun');
+
+        // Листание в обе стороны при любых статусах
+        practice.open = true;
+        practice.saved = false;
+        practice.resumed = false;
+        practice.order = [0,1,2,3];
+        practice.results = [0,1,2,3].map(i => ({index:i, coverage:'full'}));
+        practice.index = 0;
+        showPracticeSummary();
+        leavePracticeSummary(0);
+        out.navFromSummaryFirst = practice.index;
+        out.navSummaryHidden = document.getElementById('practice-summary').hidden;
+        // Вопрос открыт заново, но ответ на него сохранён — показываем его результат
+        out.navAnsweredCard = document.getElementById('practice-question').classList.contains('is-checked');
+        out.navAnsweredBtns = Array.from(document.querySelectorAll('#practice-feedback button')).map(b => b.textContent).join('|');
+        gotoPractice(3);
+        out.navLast = practice.index;
+        out.navLastBtn = Array.from(document.querySelectorAll('#practice-feedback button')).map(b => b.textContent).join('|');
+        gotoPractice(4);
+        out.navFinish = !document.getElementById('practice-summary').hidden;
+        leavePracticeSummary(3);
+        out.navFromSummaryLast = practice.index;
+        // Отвеченный вопрос показывает сохранённый результат
+        practice.results = [{index:0, coverage:'full', transcript:'x'}];
+        gotoPractice(0);
+        out.navSaved = document.getElementById('practice-question').classList.contains('is-checked');
+        // Возобновлённая сессия больше не показывает карточку «Continued…»
+        practice.resumed = true;
+        gotoPractice(1);
+        out.navNoResumeCard = document.getElementById('practice-feedback').hidden || document.getElementById('practice-feedback').textContent.indexOf('Continued from your last attempt') < 0;
+        // Кнопка в строке итога открывает нужный вопрос
+        practice.results = [0,1,2,3].map(i => ({index:i, coverage:'full'}));
+        showPracticeSummary();
+        const openBtns = document.querySelectorAll('#practice-summary-list .practice-sumrow .detail .practice-pill');
+        out.navRowBtn = openBtns.length;
+        openBtns[2].click();
+        out.navRowOpen = practice.index;
         return out;
       };
     `);
