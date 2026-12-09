@@ -1,0 +1,80 @@
+{
+ "version": 2,
+ "lesson": "Honest, Kind, or Both",
+ "title": "Honest, Kind, or Both",
+ "stamp": 1796806709,
+ "n": 47,
+ "engine": "edge",
+ "voice": "en-GB-RyanNeural",
+ "questions": [
+  {
+   "id": "q1",
+   "type": "gist",
+   "text": "What is the main point the speaker makes about honesty and kindness?",
+   "audio": "q1.mp3",
+   "points": [
+    "They can conflict at times",
+    "You can be both honest and kind at once",
+    "Honesty doesn't require saying every thought out loud"
+   ],
+   "phrases": [
+    4,
+    5,
+    16
+   ],
+   "model": "The speaker says honesty and kindness can pull in different directions, but honesty doesn't mean saying every thought out loud. The real question is how to be both at once, truthful and still on someone's side.",
+   "model_audio": "a1.mp3"
+  },
+  {
+   "id": "q2",
+   "type": "detail",
+   "text": "What example does the speaker give of a softer way to respond to a friend's new haircut?",
+   "audio": "q2.mp3",
+   "points": [
+    "It's not my favourite",
+    "Ask whether the friend likes it",
+    "What really matters is whether you like it"
+   ],
+   "phrases": [
+    12,
+    13
+   ],
+   "model": "Instead of saying it looks terrible, you could say it's not your favourite, but what really matters is whether your friend likes it. That way you stay honest without hurting their feelings.",
+   "model_audio": "a2.mp3"
+  },
+  {
+   "id": "q3",
+   "type": "detail",
+   "text": "According to the text, what do people remember longer after a conversation?",
+   "audio": "q3.mp3",
+   "points": [
+    "How the conversation felt",
+    "More than the exact words used",
+    "Feelings stay with people longer"
+   ],
+   "phrases": [
+    14
+   ],
+   "model": "The text says people remember how a conversation felt far longer than the exact words. So the way you say something matters a lot, not just the words themselves.",
+   "model_audio": "a3.mp3"
+  },
+  {
+   "id": "q4",
+   "type": "inference",
+   "text": "Why does the speaker suggest softening what you say rather than just saying every thought out loud?",
+   "audio": "q4.mp3",
+   "points": [
+    "To avoid hurting someone's feelings",
+    "To be honest without unnecessary drama",
+    "To stay on the person's side"
+   ],
+   "phrases": [
+    2,
+    11,
+    16
+   ],
+   "model": "Saying every thought out loud can sound blunt and hurt someone's feelings. By softening your words, you can still be honest without adding unnecessary drama and stay on the person's side.",
+   "model_audio": "a4.mp3"
+  }
+ ]
+}
