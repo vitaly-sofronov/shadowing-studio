@@ -2,7 +2,7 @@
  "version": 2,
  "lesson": "Why Shadowing Works Better Than You Think",
  "title": "Why Shadowing Works Better Than You Think",
- "stamp": 1796709012,
+ "stamp": 1796806956,
  "n": 45,
  "engine": "edge",
  "voice": "en-GB-RyanNeural",
@@ -10,19 +10,20 @@
   {
    "id": "q1",
    "type": "gist",
-   "text": "What is the speaker's main point about how to become fluent?",
+   "text": "What is the main point the speaker makes about shadowing?",
    "audio": "q1.mp3",
    "points": [
-    "Speaking out loud regularly matters more than studying grammar",
-    "Shadowing is a smart way to practise",
-    "Consistent daily practice is what brings results"
+    "It helps fluency more than studying grammar.",
+    "Copying rhythm and sound of natural English matters.",
+    "It only works if you practise regularly."
    ],
    "phrases": [
     1,
     3,
-    17
+    6,
+    13
    ],
-   "model": "The speaker says fluency has little to do with studying more grammar. What really matters is spending time speaking out loud, and shadowing is a simple way to do that. It only works if you do it regularly, so five minutes a day beats an hour once a month.",
+   "model": "The speaker says fluency doesn't come from studying more grammar. What really matters is speaking out loud, and shadowing helps you copy the rhythm and melody of natural English. But it only works if you do it regularly.",
    "model_audio": "a1.mp3"
   },
   {
@@ -31,49 +32,46 @@
    "text": "What exactly are you supposed to copy when you shadow a piece of audio?",
    "audio": "q2.mp3",
    "points": [
-    "The rhythm, stress and melody",
-    "Not just the words",
-    "The music of the sentence"
+    "The rhythm and stress.",
+    "The melody, not just the words."
    ],
    "phrases": [
-    6,
-    11
+    5,
+    6
    ],
-   "model": "When you shadow, you copy the rhythm, the stress and the melody, not just the words. The speaker even says the whole point sometimes comes down to copying the music of the sentence.",
+   "model": "You play a short piece of audio and repeat it straight away. You copy the rhythm, the stress and the melody, not just the words themselves.",
    "model_audio": "a2.mp3"
   },
   {
    "id": "q3",
    "type": "detail",
-   "text": "According to the speaker, what usually goes wrong when people try shadowing?",
+   "text": "How much practice does the speaker recommend, and why?",
    "audio": "q3.mp3",
    "points": [
-    "They stop after about a week",
-    "They don't do it regularly",
-    "They treat it as a short-term thing"
+    "A short time every day, like five minutes.",
+    "Doing it regularly works better than rarely for a long time."
    ],
    "phrases": [
-    12,
-    13
+    13,
+    14
    ],
-   "model": "The method usually falls down when people stop after a week. Like anything else, it only works if you do it regularly, so short daily practice is far better than one long session once a month.",
+   "model": "The speaker says five minutes a day is far better than an hour once a month. Shadowing only works if you do it regularly, so a small daily habit beats occasional long sessions.",
    "model_audio": "a3.mp3"
   },
   {
    "id": "q4",
    "type": "inference",
-   "text": "Why does the speaker say it's fine to get the sounds wrong at first?",
+   "text": "Why does the speaker say it doesn't matter if you get the sounds wrong at first?",
    "audio": "q4.mp3",
    "points": [
-    "Nobody is listening to you",
-    "The value comes from your mouth getting used to natural English",
-    "Mistakes are part of the process"
+    "Nobody is listening, so there's no pressure.",
+    "The goal is your mouth getting used to natural English."
    ],
    "phrases": [
     8,
     9
    ],
-   "model": "The speaker says it feels strange at first and you'll get the sounds wrong, but that's fine because nobody's listening. The real value is that your mouth gets used to natural English, so the mistakes are just part of the process.",
+   "model": "At first it feels strange and you'll get the sounds wrong, but that's fine because nobody's listening. The real value is that your mouth gets used to natural English through repetition.",
    "model_audio": "a4.mp3"
   }
  ]
