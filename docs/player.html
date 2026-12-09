@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="c72475456a">
+<meta name="ss-build" content="7718a2fede">
 <title>Lessons</title>
 <style>
   :root {
@@ -1121,6 +1121,13 @@ const PRACTICE_SCHEMA = '\n\nReturn only a JSON object with this exact shape:\n'
 // Текущий урок: данные фраз и звук
 let DATA = { title: '', key: '', duration: 0, phrases: [] };
 let audioUrl = null;
+// Фоновый трек для экрана блокировки: повторы и паузы уже вклеены в звук.
+let bgUrl = null;
+let bgBlob = null;
+const bgAudio = new Audio();
+bgAudio.preload = 'auto';
+let backgroundMode = false;
+let continuousMode = false;
 // Вопросы Practice для текущего урока (null — практики нет)
 let currentQuiz = null;
 let practicePrompts = null;
@@ -1534,6 +1541,7 @@ function clearPhraseTimer() {
 }
 function schedulePhraseEnd() {
   clearPhraseTimer();
+  if (backgroundMode || continuousMode) return;
   if (!state.playing || state.phase !== 'speech') return;
   const end = phraseEndTime();
   const rate = audio.playbackRate || 1;
@@ -1625,9 +1633,245 @@ function silenceAt() {
 function stop() {
   clearPhraseTimer();
   audio.pause();
+  if (backgroundMode) { bgAudio.pause(); backgroundMode = false; }
+  continuousMode = false;
   state.phase = 'speech';
   setPlaying(false);
 }
+
+// --- Экран заблокирован: играем фоновый трек -------------------------------
+// В нём повторы и паузы уже вклеены в звук, поэтому JS в фоне не нужен.
+// Если фонового трека нет (старый урок) — просто играем чистый звук подряд.
+
+let bgMarked = null;
+
+function bgEntries() {
+  const bg = DATA && DATA.background;
+  return bg && Array.isArray(bg.entries) ? bg.entries : [];
+}
+
+function bgEntryFor(i, rep) {
+  const n = rep + 1;
+  return bgEntries().find(e => e.i === i && e.rep === n) || null;
+}
+
+// Запись фонового трека, в которую попадает время t
+function bgEntryAt(t) {
+  const list = bgEntries();
+  let prev = null;
+  for (const e of list) {
+    if (t >= e.t0 && t < e.t2) return e;
+    if (e.t0 <= t) prev = e;
+  }
+  return prev || list[0] || null;
+}
+
+// Отмечаем фразы, которые фоновый трек уже проиграл до конца паузы
+function markBackgroundHeard(t) {
+  if (!bgMarked) bgMarked = new Set();
+  bgEntries().forEach(e => {
+    if (e.t2 <= t + 0.05 && !bgMarked.has(e.i)) {
+      bgMarked.add(e.i);
+      markHeard(e.i);
+    }
+  });
+}
+
+function canUseBackgroundAudio() {
+  if (!DATA.background || !bgUrl || !bgEntries().length) return false;
+  if (!bgAudio.canPlayType) return true;
+  const mime = DATA.background.mime || 'audio/ogg; codecs=opus';
+  return bgAudio.canPlayType(mime) !== '';
+}
+
+// Запасной режим: играем чистый звук подряд, без остановок на концах фраз
+function enterContinuousMode() {
+  if (continuousMode) return;
+  continuousMode = true;
+  clearPhraseTimer();
+  const p = phrase();
+  if (state.phase === 'pause' && p) {
+    const n = firstPlayable(state.i + 1);
+    if (n >= 0) {
+      state.i = n;
+      state.rep = 0;
+      savePos();
+      try { audio.currentTime = DATA.phrases[n].t0 || 0; } catch (e) {}
+    }
+  }
+  state.phase = 'speech';
+  audio.playbackRate = state.speed;
+  audio.play().catch(() => {});
+}
+
+function leaveContinuousMode() {
+  if (!continuousMode) return;
+  continuousMode = false;
+  const t = audio.currentTime || 0;
+  for (let k = DATA.phrases.length - 1; k >= 0; k--) {
+    if (playable(k) && t >= (DATA.phrases[k].t0 || 0)) {
+      state.i = k;
+      state.rep = 0;
+      savePos();
+      break;
+    }
+  }
+  state.phase = 'speech';
+  render();
+  resetProgress();
+  updateStatus();
+  if (state.playing && !audio.ended) {
+    audio.play().then(() => { setPlaying(true); schedulePhraseEnd(); }).catch(() => {});
+  } else if (audio.ended) {
+    state.playing = false;
+    setPlaying(false);
+  }
+}
+
+// Фоновый трек не заиграл — возвращаемся на чистый звук и играем подряд
+function fallbackFromBackground() {
+  const t = bgAudio.currentTime || 0;
+  const e = bgEntryAt(t);
+  backgroundMode = false;
+  try { bgAudio.pause(); } catch (err) {}
+  if (e) {
+    const p = DATA.phrases[e.i];
+    state.i = e.i;
+    state.rep = Math.max(0, e.rep - 1);
+    const off = Math.max(0, Math.min(t - e.t0, Math.max(0, e.t1 - e.t0)));
+    try { audio.currentTime = ((p && p.t0) || 0) + off; } catch (err) {}
+  }
+  enterContinuousMode();
+}
+
+function enterBackgroundAudio() {
+  if (backgroundMode || continuousMode || !state.playing) return;
+  if (practice.open) return;
+  // В ознакомлении, петле и при ручном режиме паузы фоновый трек не подходит
+  if (state.preview || state.loop || !state.auto) {
+    enterContinuousMode();
+    return;
+  }
+  if (!canUseBackgroundAudio()) {
+    enterContinuousMode();
+    return;
+  }
+  const p = phrase();
+  const entry = bgEntryFor(state.i, state.rep);
+  if (!p || !entry) {
+    enterContinuousMode();
+    return;
+  }
+  let t = entry.t0;
+  if (state.phase === 'speech') {
+    const off = Math.max(0, Math.min((audio.currentTime || 0) - (p.t0 || 0), entry.t1 - entry.t0));
+    t = entry.t0 + off;
+  } else {
+    t = entry.t1;   // начало вклеенной паузы
+  }
+  clearPhraseTimer();
+  audio.pause();
+  backgroundMode = true;
+  bgMarked = new Set();
+  state.phase = 'speech';
+  const start = () => {
+    const dur = bgAudio.duration;
+    const at = isFinite(dur) && dur > 0 ? Math.min(t, Math.max(0, dur - 0.05)) : t;
+    try { bgAudio.currentTime = at; } catch (e) {}
+    bgAudio.playbackRate = state.speed || 1;
+    bgAudio.play().then(() => {
+      setPlaying(true);
+    }).catch(() => {
+      fallbackFromBackground();
+    });
+  };
+  if (bgAudio.readyState >= 1) start();
+  else {
+    bgAudio.addEventListener('loadedmetadata', start, { once: true });
+    setTimeout(() => {
+      if (backgroundMode && bgAudio.readyState >= 1) start();
+      else if (backgroundMode) fallbackFromBackground();
+    }, 1500);
+  }
+}
+
+function leaveBackgroundAudio() {
+  if (!backgroundMode) return;
+  const t = bgAudio.currentTime || 0;
+  const wasPlaying = state.playing;
+  backgroundMode = false;
+  try { bgAudio.pause(); } catch (e) {}
+  markBackgroundHeard(t);
+  const e = bgEntryAt(t);
+  if (!e) {
+    state.playing = false;
+    setPlaying(false);
+    return;
+  }
+  const p = DATA.phrases[e.i] || phrase();
+  state.i = e.i;
+  state.rep = Math.max(0, e.rep - 1);
+  state.phase = 'speech';
+  const off = Math.max(0, Math.min(t - e.t0, Math.max(0, e.t1 - e.t0)));
+  try { audio.currentTime = ((p && p.t0) || 0) + off; } catch (err) {}
+  audio.playbackRate = state.speed;
+  savePos();
+  updateMediaPosition();
+  render();
+  resetProgress();
+  updateStatus();
+  if (wasPlaying && !bgAudio.ended) {
+    audio.play().then(() => { setPlaying(true); schedulePhraseEnd(); }).catch(() => {});
+  } else {
+    state.playing = false;
+    setPlaying(false);
+  }
+}
+
+function bgJump(delta) {
+  const e = bgEntryAt(bgAudio.currentTime || 0);
+  if (!e) return;
+  const target = e.i + delta;
+  const list = bgEntries();
+  const first = list.find(x => x.i === target) || null;
+  if (!first) return;
+  try { bgAudio.currentTime = first.t0; } catch (err) {}
+  state.i = first.i;
+  state.rep = Math.max(0, first.rep - 1);
+  savePos();
+}
+
+// Фоновый трек: отмечаем прогресс и завершаем урок, когда он доиграл
+bgAudio.addEventListener('timeupdate', () => {
+  if (!backgroundMode) return;
+  const t = bgAudio.currentTime || 0;
+  markBackgroundHeard(t);
+  updateMediaPosition();
+  const e = bgEntryAt(t);
+  if (e && (e.i !== state.i || e.rep - 1 !== state.rep)) {
+    state.i = e.i;
+    state.rep = Math.max(0, e.rep - 1);
+    savePos();
+  }
+});
+bgAudio.addEventListener('ended', () => {
+  if (!backgroundMode) return;
+  markBackgroundHeard(Infinity);
+  state.playing = false;
+  setPlaying(false);
+});
+bgAudio.addEventListener('error', () => {
+  if (backgroundMode) fallbackFromBackground();
+});
+
+// Возвращаемся из фона: находим место по фоновому треку и продолжаем обычный режим
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') enterBackgroundAudio();
+  else {
+    leaveBackgroundAudio();
+    leaveContinuousMode();
+  }
+});
 
 // Место, на котором закрыли плеер: урок и номер фразы
 function savePos() {
@@ -2101,7 +2345,13 @@ function lessonFromZip(files) {
     const t2 = Number(p.t2);
     if (isFinite(t2) && t2 > p.t1) p.t2 = t2; else delete p.t2;
   });
-  return { data, blob: new Blob([sound], { type: 'audio/mpeg' }) };
+  // Фоновый трек (Opus/MP3 с уже вклеенными повторами и паузами)
+  const bg = data.background;
+  let bgBlob = null;
+  if (bg && bg.audio && files[bg.audio]) {
+    bgBlob = new Blob([files[bg.audio]], { type: bg.mime || 'audio/ogg' });
+  }
+  return { data, blob: new Blob([sound], { type: 'audio/mpeg' }), bgBlob };
 }
 
 // --- Меню уроков ---
@@ -5153,11 +5403,23 @@ async function openLesson(key) {
   if (!item) return;
   stop();
   if (audioUrl) { URL.revokeObjectURL(audioUrl); audioUrl = null; }
+  if (bgUrl) { URL.revokeObjectURL(bgUrl); bgUrl = null; }
+  bgAudio.pause();
+  try { bgAudio.removeAttribute('src'); } catch (e) {}
+  backgroundMode = false;
+  continuousMode = false;
   DATA = item.data;
   currentQuiz = null;
   syncPracticeButtons();
   audioUrl = URL.createObjectURL(item.blob);
   audio.src = audioUrl;
+  // Фоновый трек готовим заранее: на заблокированном экране ждать загрузку нельзя
+  bgBlob = item.bgBlob || null;
+  if (bgBlob) {
+    bgUrl = URL.createObjectURL(bgBlob);
+    bgAudio.src = bgUrl;
+    try { bgAudio.load(); } catch (e) {}
+  }
   loadMarks();
   loadHeard();              // прогресс прослушивания переживает закрытие плеера
   state.preview = false;    // режим ознакомления не запоминаем
@@ -5186,6 +5448,12 @@ async function openLesson(key) {
 function clearCurrent() {
   stop();
   if (audioUrl) { URL.revokeObjectURL(audioUrl); audioUrl = null; }
+  if (bgUrl) { URL.revokeObjectURL(bgUrl); bgUrl = null; }
+  bgAudio.pause();
+  try { bgAudio.removeAttribute('src'); } catch (e) {}
+  bgBlob = null;
+  backgroundMode = false;
+  continuousMode = false;
   audio.removeAttribute('src');
   DATA = { title: '', key: '', duration: 0, phrases: [] };
   currentQuiz = null;
@@ -5300,10 +5568,10 @@ async function importFiles(files) {
   const errors = [];
   for (const f of files) {
     try {
-      const { data, blob } = await parseLesson(f);
+      const { data, blob, bgBlob } = await parseLesson(f);
       const key = data.key || f.name.replace(/[.]lesson$/i, '');
       data.key = key;
-      await dbPut({ key, title: data.title || key, data, blob, file: f.name,
+      await dbPut({ key, title: data.title || key, data, blob, bgBlob, file: f.name,
                     favorite: !!data.favorite, trashed: false, added: Date.now() });
       ok += 1;
     } catch (e) {
@@ -5430,7 +5698,7 @@ async function syncFromManifest(manual) {
           // пересборки урока телефон мог сохранить старую копию под новым stamp.
           const stampQuery = '?s=' + encodeURIComponent(item.stamp || String(Date.now()));
           const r = await fetchLesson(item.file, stampQuery);
-          const { data, blob } = lessonFromZip(await readZip(await r.arrayBuffer()));
+          const { data, blob, bgBlob } = lessonFromZip(await readZip(await r.arrayBuffer()));
           data.key = key;
           // Пометки, сделанные на этом устройстве, важнее старых из файла
           const fav = have && typeof have.favorite === 'boolean' ? have.favorite : !!data.favorite;
@@ -5438,7 +5706,7 @@ async function syncFromManifest(manual) {
           const addedAt = have && have.added ? have.added : Date.now();
           // Закладки, поставленные на телефоне, могли ещё не уйти в файл
           if (have && have.data && Array.isArray(have.data.marks)) data.marks = have.data.marks;
-          await dbPut({ key, title: data.title || key, data, blob, stamp: item.stamp || '',
+          await dbPut({ key, title: data.title || key, data, blob, bgBlob, stamp: item.stamp || '',
                         file: item.file, favorite: fav, trashed, added: addedAt,
                         quiz: !!item.quiz, quizStamp: String(item.quiz_stamp || '') });
           if (have) updated += 1; else addedCount += 1;
@@ -5857,6 +6125,7 @@ async function ghDeleteLesson(item) {
 // или следующая фраза. Схема: (фраза → пауза) × повторы → следующая фраза.
 let lastPhraseEndAt = -1e9;
 function onPhraseEnd() {
+  if (backgroundMode || continuousMode) return;
   // Конец фразы ловят сразу три механизма (timeupdate, rAF и таймер).
   // Без этой защиты запоздавшее событие могло вызвать переход дважды.
   const now = performance.now();
@@ -5928,6 +6197,7 @@ function afterPause() {
 }
 
 audio.addEventListener('timeupdate', () => {
+  if (backgroundMode || continuousMode) return;
   updateStatus();
   if (!state.playing || state.phase !== 'speech') return;
   // Таймер — основной переход, это страховка притормозившего браузера.
@@ -5960,6 +6230,10 @@ audio.addEventListener('ended', () => {
 // setTimeout, а не requestAnimationFrame: при заблокированном экране кадры
 // не рисуются, и на rAF урок замирал бы на паузе.
 function pauseTick() {
+  if (backgroundMode || continuousMode) {
+    setTimeout(pauseTick, 500);
+    return;
+  }
   if (state.playing && state.phase === 'pause') {
     updateStatus();
     if (performance.now() >= state.pauseUntil) {
@@ -5975,7 +6249,7 @@ setTimeout(pauseTick, 50);
 // каждый кадр перерисовывать незачем, а на телефоне это экономит батарею.
 let lastDraw = 0;
 function smoothTick(ts) {
-  if (state.playing && state.phase === 'speech' && ts - lastDraw > 60) {
+  if (!backgroundMode && !continuousMode && state.playing && state.phase === 'speech' && ts - lastDraw > 60) {
     lastDraw = ts;
     updateStatus();
   }
@@ -6418,16 +6692,50 @@ document.addEventListener('visibilitychange', () => {
 
 // Кнопки на заблокированном экране: перемотка — по фразам, а не по секундам
 if ('mediaSession' in navigator) {
-  navigator.mediaSession.setActionHandler('play', () => playCurrent());
-  navigator.mediaSession.setActionHandler('pause', () => stop());
-  navigator.mediaSession.setActionHandler('previoustrack', () => go(-1));
-  navigator.mediaSession.setActionHandler('nexttrack', () => go(1));
+  navigator.mediaSession.setActionHandler('play', () => {
+    if (backgroundMode) {
+      bgAudio.playbackRate = state.speed || 1;
+      bgAudio.play().then(() => { state.playing = true; }).catch(() => {});
+      return;
+    }
+    if (continuousMode) { state.playing = true; audio.play().catch(() => {}); return; }
+    playCurrent();
+  });
+  navigator.mediaSession.setActionHandler('pause', () => {
+    if (backgroundMode) {
+      bgAudio.pause();
+      state.playing = false;
+      setPlaying(false);
+      return;
+    }
+    stop();
+  });
+  navigator.mediaSession.setActionHandler('previoustrack', () => {
+    if (backgroundMode) bgJump(-1); else go(-1);
+  });
+  navigator.mediaSession.setActionHandler('nexttrack', () => {
+    if (backgroundMode) bgJump(1); else go(1);
+  });
   try {
-    navigator.mediaSession.setActionHandler('seekbackward', () => go(-1));
-    navigator.mediaSession.setActionHandler('seekforward', () => go(1));
+    navigator.mediaSession.setActionHandler('seekbackward', () => {
+      if (backgroundMode) bgJump(-1); else go(-1);
+    });
+    navigator.mediaSession.setActionHandler('seekforward', () => {
+      if (backgroundMode) bgJump(1); else go(1);
+    });
     // Перемотка «по времени» с экрана блокировки — к ближайшей фразе
     navigator.mediaSession.setActionHandler('seekto', d => {
       if (d.seekTime == null || !DATA.phrases.length) return;
+      if (backgroundMode) {
+        const e = bgEntryAt(d.seekTime);
+        if (e) {
+          try { bgAudio.currentTime = e.t0; } catch (err) {}
+          state.i = e.i;
+          state.rep = Math.max(0, e.rep - 1);
+          savePos();
+        }
+        return;
+      }
       let best = 0;
       let dist = Infinity;
       DATA.phrases.forEach((p, k) => {
@@ -6461,6 +6769,15 @@ const ARTWORK = (() => {
 // Позиция урока на экране блокировки: фраза и доля пройденного
 function updateMediaPosition() {
   if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
+  if (backgroundMode) {
+    const dur = Number(DATA.background && DATA.background.duration) || bgAudio.duration || 0;
+    if (!(dur > 0)) return;
+    const pos = Math.max(0, Math.min(dur, bgAudio.currentTime || 0));
+    try {
+      navigator.mediaSession.setPositionState({ duration: dur, position: pos, playbackRate: state.speed || 1 });
+    } catch (e) {}
+    return;
+  }
   const all = lessonPlan().total;
   if (!(all > 0)) return;
   const pos = Math.min(all, elapsedBefore(state.i));
