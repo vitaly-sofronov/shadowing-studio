@@ -1,0 +1,85 @@
+{
+ "version": 2,
+ "lesson": "Why We Miss What We Hear",
+ "title": "Why We Miss What We Hear",
+ "stamp": 1796934309,
+ "n": 59,
+ "engine": "edge",
+ "voice": "en-GB-RyanNeural",
+ "questions": [
+  {
+   "id": "q1",
+   "type": "gist",
+   "text": "Why does the speaker say that hearing and listening are not the same thing?",
+   "audio": "q1.mp3",
+   "points": [
+    "Ears detect sound, but the brain selects what matters.",
+    "Attention is limited, so the brain filters information.",
+    "Listening means directing attention to meaning, not catching every sound."
+   ],
+   "phrases": [
+    3,
+    4,
+    5,
+    21
+   ],
+   "model": "Hearing is just your ears detecting sound, but listening is different because your brain has to choose what matters. Attention is limited, so the brain filters information and you focus on meaning rather than every single sound.",
+   "model_audio": "a1.mp3"
+  },
+  {
+   "id": "q2",
+   "type": "detail",
+   "text": "According to the text, what helps us follow speech even when some sounds are unclear?",
+   "audio": "q2.mp3",
+   "points": [
+    "Using context to predict what is likely next.",
+    "This works well in a familiar language.",
+    "Unfamiliar accents or reduced forms make these predictions less reliable."
+   ],
+   "phrases": [
+    9,
+    10,
+    11
+   ],
+   "model": "In a familiar language, we use context to predict what's likely to come next, and that helps us follow the thread even when some sounds are unclear. But unfamiliar accents or reduced forms can make those predictions less reliable.",
+   "model_audio": "a2.mp3"
+  },
+  {
+   "id": "q3",
+   "type": "detail",
+   "text": "What does the speaker suggest you do when practising listening?",
+   "audio": "q3.mp3",
+   "points": [
+    "Listen once for the general idea, then again for details.",
+    "Notice where you lose track and what helped you recover.",
+    "Don't expect to understand everything straight away."
+   ],
+   "phrases": [
+    17,
+    18,
+    19
+   ],
+   "model": "Listening practice shouldn't come down to understanding everything straight away. Try listening once for the general idea and then again for details, and notice where you lose track and what helped you recover.",
+   "model_audio": "a3.mp3"
+  },
+  {
+   "id": "q4",
+   "type": "inference",
+   "text": "Why does the speaker say that missing a word does not mean you have failed to understand a sentence?",
+   "audio": "q4.mp3",
+   "points": [
+    "You may have grasped the meaning without noticing every sound.",
+    "We use context and expectation to fill in gaps.",
+    "Missing words is often about attention and experience, not intelligence."
+   ],
+   "phrases": [
+    13,
+    14,
+    15,
+    16
+   ],
+   "model": "Missing a word doesn't mean you've failed, because you may have grasped the meaning without noticing every sound. We use context and expectation to fill gaps, and it's often about attention and experience rather than intelligence.",
+   "model_audio": "a4.mp3"
+  }
+ ]
+}
