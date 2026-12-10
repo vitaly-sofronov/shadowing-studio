@@ -2,7 +2,7 @@
   "name": "shadowing-studio-tests",
   "private": true,
   "scripts": {
-    "test": "node player_practice.test.js && node player_background.test.js"
+    "test": "node player_practice.test.js && node player_background.test.js && node player_folders.test.js"
   },
   "devDependencies": {
     "jsdom": "^31.0.1"

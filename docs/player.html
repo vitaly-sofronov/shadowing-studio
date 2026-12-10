@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="7718a2fede">
+<meta name="ss-build" content="6356353178">
 <title>Lessons</title>
 <style>
   :root {
@@ -744,6 +744,84 @@
   }
   .sheet-note.fade { opacity: 0; }
 
+  /* Папки уроков: чипы под шапкой, едут вбок, не сжимаются */
+  .folders {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 7px;
+    margin: 0 -16px 10px; padding: 0 16px;
+    overflow-x: auto; scrollbar-width: none; -ms-overflow-style: none;
+  }
+  .folders::-webkit-scrollbar { width: 0; height: 0; }
+  .folders[hidden] { display: none; }
+  .folder-chip {
+    flex: 0 0 auto; max-width: 46vw; border: 1px solid var(--line);
+    background: var(--card); color: var(--text); border-radius: 999px;
+    padding: 7px 14px; font: inherit; font-size: 13px; line-height: 1.2;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    cursor: pointer; touch-action: pan-x;
+  }
+  .folder-chip:active { background: var(--line); }
+  .folder-chip.on {
+    border-color: var(--accent); color: var(--accent);
+    font-weight: 600; background: transparent;
+  }
+  .folder-chip.add {
+    width: 34px; height: 32px; padding: 0; display: grid; place-items: center;
+    color: var(--muted); font-size: 19px; font-weight: 400;
+  }
+
+  /* Маленькое меню действий: «Move to folder», «Bin» и т.п. */
+  .menu-body { max-height: 64vh; }
+  .menu-title {
+    flex: 0 0 auto; padding: 0 0 10px; text-align: center; font-size: 12px;
+    color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .menu-list {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex;
+    flex-direction: column; gap: 7px;
+  }
+  .menu-item {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 12px;
+    min-height: 46px; padding: 10px 14px; border: 1px solid var(--line);
+    border-radius: 12px; background: var(--card); color: var(--text);
+    font: inherit; font-size: 15px; text-align: left; cursor: pointer;
+  }
+  .menu-item:active { background: var(--line); }
+  .menu-item svg { flex: 0 0 auto; width: 18px; height: 18px; color: var(--muted); }
+  .menu-item .m-name {
+    flex: 1 1 auto; min-width: 0; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap;
+  }
+  .menu-item .m-check {
+    flex: 0 0 auto; color: var(--accent); font-size: 13px; font-weight: 700;
+  }
+  .menu-item.danger { color: #e05c5c; border-color: rgba(224, 92, 92, .35); }
+  .menu-item.danger svg { color: #e05c5c; }
+
+  /* Ввод имени папки: та же шторка, но с полем и двумя кнопками */
+  .prompt-body { max-height: none; }
+  .prompt-title {
+    flex: 0 0 auto; padding: 0 0 10px; text-align: center;
+    font-size: 13px; color: var(--muted);
+  }
+  .prompt-input {
+    flex: 0 0 auto; box-sizing: border-box; width: 100%;
+    border: 1px solid var(--line); background: var(--bg); color: var(--text);
+    border-radius: 12px; padding: 12px 14px; font: inherit; font-size: 16px; outline: none;
+  }
+  .prompt-input:focus { border-color: var(--accent); }
+  .prompt-actions { flex: 0 0 auto; display: flex; gap: 8px; padding-top: 12px; }
+  .prompt-actions button {
+    flex: 1; padding: 12px; border-radius: 12px; font: inherit;
+    font-size: 14px; cursor: pointer;
+  }
+  .prompt-cancel { border: 1px solid var(--line); background: transparent; color: var(--text); }
+  .prompt-cancel:active { background: var(--line); }
+  .prompt-ok {
+    border: 1px solid var(--accent); background: var(--accent);
+    color: var(--accent-ink); font-weight: 600;
+  }
+  .prompt-ok:active { opacity: .85; }
+
   /* Список закладок фраз */
   .marks-list { flex: 1 1 auto; overflow-y: auto; margin: 0 -4px; }
   .mark-row {
@@ -1025,6 +1103,7 @@
         </button>
       </div>
     </div>
+    <div class="folders" id="folders" hidden></div>
     <div class="lessons" id="lessons"></div>
     <div class="sheet-foot">
       <button class="add-btn" id="add">Add</button>
@@ -1048,6 +1127,27 @@
       <button class="add-btn" id="marks-download">Download</button>
     </div>
     <div class="sheet-note" id="marks-note"></div>
+  </div>
+</div>
+
+<div class="sheet" id="menu-sheet" role="dialog" aria-modal="true" aria-label="Actions">
+  <div class="sheet-body menu-body">
+    <div class="grab" id="menu-grab"></div>
+    <div class="menu-title" id="menu-title"></div>
+    <div class="menu-list" id="menu-list"></div>
+  </div>
+</div>
+
+<div class="sheet" id="prompt-sheet" role="dialog" aria-modal="true" aria-label="Folder name">
+  <div class="sheet-body prompt-body">
+    <div class="grab" id="prompt-grab"></div>
+    <div class="prompt-title" id="prompt-title">New folder</div>
+    <input class="prompt-input" id="prompt-input" type="text" maxlength="40"
+           autocomplete="off" enterkeyhint="done" aria-label="Folder name">
+    <div class="prompt-actions">
+      <button class="prompt-cancel" id="prompt-cancel" type="button">Cancel</button>
+      <button class="prompt-ok" id="prompt-ok" type="button">Save</button>
+    </div>
   </div>
 </div>
 <input type="file" id="file" accept=".lesson" multiple hidden>
@@ -2359,6 +2459,13 @@ let lessons = [];
 let favOnly = false;   // показывать только избранные
 let trashMode = false; // открыт список корзины
 let sortMode = 'added'; // 'added' — по времени добавления, 'plays' — по прослушиваниям
+// Папки уроков: список лежит в localStorage и уходит в marks.json вместе
+// с пометками. В уроке хранится только id папки; удалённая папка = «без папки».
+let folders = [];       // [{id, name}] — порядок чипов
+let folderFilter = '';  // '' — все, '__none' — без папки, иначе id папки
+let foldersDirty = false; // список папок изменён и ещё не записан в GitHub
+const FOLDERS_KEY = 'ss-player:folders';
+const folderPending = new Set();   // уроки, чья папка ещё не ушла в marks.json
 
 // Счётчики прослушиваний: локальные (ещё не записанные в GitHub) и из stats.json
 const PLAYS_KEY = 'ss-player:plays';
@@ -4429,6 +4536,10 @@ const ICON = {
   skull: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a8 8 0 0 0-8 8c0 2.6 1.2 4.4 3 5.6V19a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3.4c1.8-1.2 3-3 3-5.6a8 8 0 0 0-8-8z"/><circle cx="9" cy="11" r="1.4"/><circle cx="15" cy="11" r="1.4"/><path d="M10 20v-2M14 20v-2"/></svg>',
   mark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg>',
   practice: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>',
+  folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  folderPlus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6M9 14h6"/></svg>',
+  pencil: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
+  x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>',
 };
 
 // Фокус внутрь открытой шторки и возврат к кнопке при закрытии —
@@ -4547,7 +4658,7 @@ function sheetDrag(overlay, body, grab, onClose, onSwipeRight, onSwipeLeft) {
 
   // Тянем за содержимое; вниз — только когда список прокручен в самый верх
   body.addEventListener('touchstart', e => {
-    const list = e.target.closest('.lessons, .marks-list, .settings');
+    const list = e.target.closest('.lessons, .marks-list, .settings, .menu-list');
     begin(e.touches[0].clientX, e.touches[0].clientY, !(list && list.scrollTop > 0));
   }, { passive: true });
   body.addEventListener('touchmove', e => {
@@ -4784,6 +4895,31 @@ document.addEventListener('click', e => {
 
 function isFav(item) { return !!(item && item.favorite); }
 function isTrashed(item) { return !!(item && item.trashed); }
+
+// --- Папки уроков ---------------------------------------------------------
+function loadFolders() {
+  try {
+    const a = JSON.parse(localStorage.getItem(FOLDERS_KEY) || '[]');
+    if (Array.isArray(a)) {
+      folders = a.filter(f => f && typeof f.id === 'string' && typeof f.name === 'string')
+        .map(f => ({ id: f.id, name: f.name }));
+    }
+  } catch (e) { folders = []; }
+}
+
+function saveFolders() {
+  try { localStorage.setItem(FOLDERS_KEY, JSON.stringify(folders)); } catch (e) {}
+}
+
+function folderById(id) {
+  return id ? folders.find(f => f.id === id) || null : null;
+}
+
+// Папка урока: только существующая, иначе урок считается «без папки»
+function itemFolder(item) {
+  if (!item || typeof item.folder !== 'string') return '';
+  return folderById(item.folder) ? item.folder : '';
+}
 
 // --- Закладки фраз: список и выгрузка в .json ---
 const marksSheet = document.getElementById('marks-sheet');
@@ -5161,12 +5297,12 @@ function attachLessonRow(inner, key, inBin) {
     inner.classList.remove('dragging');
     inner.style.transform = '';
     suppressUntil = Date.now() + 500;
-    const item = lessons.find(x => x.key === key);
-    const title = (item && item.title) || key;
     if (inBin) {
+      const item = lessons.find(x => x.key === key);
+      const title = (item && item.title) || key;
       if (confirm('Restore "' + title + '" to lessons?')) restoreLesson(key);
     } else {
-      if (confirm('Move "' + title + '" to the bin?')) trashLesson(key);
+      openLessonMenu(key);
     }
   };
 
@@ -5233,6 +5369,301 @@ function attachLessonRow(inner, key, inBin) {
   }, true);
 }
 
+// --- Папки уроков: чипы, меню действий и ввод имени -----------------------
+const menuSheet = document.getElementById('menu-sheet');
+const menuList = document.getElementById('menu-list');
+const promptSheet = document.getElementById('prompt-sheet');
+let promptSubmit = null;
+
+// Маленькое меню снизу: список пунктов с иконками. Если меню уже открыто,
+// содержимое меняется на месте (переход «урок → выбор папки» без мигания).
+function openMenuSheet(title, items) {
+  document.getElementById('menu-title').textContent = title || '';
+  menuList.innerHTML = '';
+  items.forEach(it => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'menu-item' + (it.danger ? ' danger' : '');
+    if (it.icon) b.innerHTML = it.icon;
+    const name = document.createElement('span');
+    name.className = 'm-name';
+    name.textContent = it.label;
+    b.appendChild(name);
+    if (it.checked) {
+      const c = document.createElement('span');
+      c.className = 'm-check';
+      c.textContent = '✓';
+      b.appendChild(c);
+    }
+    b.addEventListener('click', () => {
+      if (it.run) it.run();
+      // Если обработчик открыл другое меню, старое содержимое уже заменено
+      if (menuList.contains(b)) closeMenuSheet();
+    });
+    menuList.appendChild(b);
+  });
+  if (!menuSheet.classList.contains('shown')) {
+    menuSheet.classList.add('open');
+    requestAnimationFrame(() => {
+      menuSheet.classList.add('shown');
+      focusSheetBody(menuSheet);
+    });
+  }
+}
+
+function closeMenuSheet() {
+  menuSheet.classList.remove('shown');
+  setTimeout(() => {
+    if (!menuSheet.classList.contains('shown')) menuSheet.classList.remove('open');
+  }, 220);
+}
+
+// Долгое нажатие на урок: переместить в папку или отправить в корзину
+function openLessonMenu(key) {
+  const item = lessons.find(x => x.key === key);
+  if (!item) return;
+  openMenuSheet(item.title || key, [
+    { icon: ICON.folder, label: 'Move to folder…', run: () => openMoveMenu(key) },
+    { icon: ICON.trash, label: 'Move to bin', danger: true, run: () => trashLesson(key) },
+  ]);
+}
+
+// Выбор папки для урока: текущая отмечена галочкой, «No folder» — убрать
+function openMoveMenu(key) {
+  const item = lessons.find(x => x.key === key);
+  const cur = itemFolder(item);
+  const items = [];
+  if (cur) {
+    items.push({ icon: ICON.x, label: 'No folder', run: () => setLessonFolder(key, '') });
+  }
+  folders.forEach(f => {
+    items.push({ icon: ICON.folder, label: f.name, checked: f.id === cur,
+                 run: () => setLessonFolder(key, f.id) });
+  });
+  items.push({
+    icon: ICON.folderPlus, label: 'New folder…',
+    run: () => {
+      closeMenuSheet();
+      openFolderPrompt('New folder', '', name => {
+        const f = createFolder(name);
+        if (f) setLessonFolder(key, f.id);
+      });
+    },
+  });
+  openMenuSheet('Move to folder', items);
+}
+
+// Долгое нажатие на чип папки: переименовать или удалить
+function openFolderMenu(id) {
+  const f = folderById(id);
+  if (!f) return;
+  openMenuSheet(f.name, [
+    {
+      icon: ICON.pencil, label: 'Rename folder',
+      run: () => {
+        closeMenuSheet();
+        openFolderPrompt('Rename folder', f.name, name => renameFolder(id, name));
+      },
+    },
+    { icon: ICON.trash, label: 'Delete folder', danger: true,
+      run: () => deleteFolder(id) },
+  ]);
+}
+
+function openFolderPrompt(title, value, submit) {
+  promptSubmit = submit;
+  document.getElementById('prompt-title').textContent = title || 'Folder name';
+  const input = document.getElementById('prompt-input');
+  input.value = value || '';
+  promptSheet.classList.add('open');
+  requestAnimationFrame(() => {
+    promptSheet.classList.add('shown');
+    input.focus();
+    try { input.setSelectionRange(input.value.length, input.value.length); } catch (e) {}
+  });
+}
+
+function closePrompt() {
+  promptSheet.classList.remove('shown');
+  setTimeout(() => {
+    if (!promptSheet.classList.contains('shown')) promptSheet.classList.remove('open');
+  }, 200);
+}
+
+function submitPrompt() {
+  const input = document.getElementById('prompt-input');
+  const name = String(input.value || '').trim().slice(0, 40);
+  if (!name) { input.focus(); return; }
+  const fn = promptSubmit;
+  promptSubmit = null;
+  closePrompt();
+  if (fn) fn(name);
+}
+
+function newFolderFromChips() {
+  openFolderPrompt('New folder', '', name => {
+    const f = createFolder(name);
+    if (!f) return;
+    folderFilter = f.id;
+    refreshLessons();
+    note('Folder created. Long-press a lesson to move it here.');
+  });
+}
+
+function createFolder(name) {
+  const clean = String(name || '').trim().slice(0, 40);
+  if (!clean) return null;
+  const same = folders.find(f => f.name.toLowerCase() === clean.toLowerCase());
+  if (same) return same;   // папка с таким именем уже есть — не плодим дубли
+  const f = { id: 'f' + Date.now().toString(36), name: clean };
+  folders.push(f);
+  foldersDirty = true;
+  saveFolders();
+  pushFolders().then(ok => { if (ok) foldersDirty = false; });
+  return f;
+}
+
+function renameFolder(id, name) {
+  const f = folderById(id);
+  const clean = String(name || '').trim().slice(0, 40);
+  if (!f || !clean || f.name === clean) return;
+  if (folders.some(x => x.id !== id && x.name.toLowerCase() === clean.toLowerCase())) {
+    note('A folder with this name already exists.');
+    return;
+  }
+  f.name = clean;
+  foldersDirty = true;
+  saveFolders();
+  refreshLessons();
+  pushFolders().then(ok => { if (ok) foldersDirty = false; });
+}
+
+function deleteFolder(id) {
+  const f = folderById(id);
+  if (!f) return;
+  folders = folders.filter(x => x.id !== id);
+  foldersDirty = true;
+  saveFolders();
+  if (folderFilter === id) folderFilter = '';
+  refreshLessons();
+  pushFolders().then(ok => {
+    if (ok) foldersDirty = false;
+    note(ok ? 'Folder "' + f.name + '" deleted.'
+      : 'Folder removed on this device. Add a token in settings to sync it.');
+  });
+}
+
+// Список папок целиком — один маленький файл marks.json
+async function pushFolders() {
+  if (!hasToken() || !gh.repo) {
+    note('Saved on this device. Add a token in settings to sync folders.');
+    return false;
+  }
+  const data = await readMarksRemote();
+  if (!data) return false;
+  data.folders = folders.map(f => ({ id: f.id, name: f.name }));
+  try {
+    await ghPutFile(MARKS, new TextEncoder().encode(JSON.stringify(data, null, 1)),
+      'Marks: folders');
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+// Папка урока живёт в marks.json рядом с избранным: {folder: id}
+async function setLessonFolder(key, folderId) {
+  const item = lessons.find(x => x.key === key);
+  if (!item) return;
+  const id = folderById(folderId) ? folderId : '';
+  try { await dbPatch(key, { folder: id }); } catch (e) {}
+  await loadLessons();
+  refreshLessons();
+  const label = id ? '"' + folderById(id).name + '"' : 'No folder';
+  folderPending.add(key);
+  if (!hasToken() || !gh.repo) {
+    note('Saved on this device. Add a token in settings to sync folders.');
+    return;
+  }
+  const ok = await writeMarksSidecar(key, { folder: id });
+  if (ok) folderPending.delete(key);
+  note(ok ? 'Moved to ' + label : 'Saved on this device, but not written to GitHub');
+}
+
+// Досылаем папки уроков, которые не ушли с прошлого раза (пропал интернет)
+async function flushFolderWrites() {
+  if (!hasToken() || !gh.repo || !folderPending.size) return;
+  for (const key of Array.from(folderPending)) {
+    const item = lessons.find(x => x.key === key);
+    const ok = await writeMarksSidecar(key, { folder: itemFolder(item) });
+    if (ok) folderPending.delete(key);
+  }
+}
+
+// Чипы папок под шапкой списка: All · папки · Unfiled · +
+function renderFolderChips() {
+  const el = document.getElementById('folders');
+  el.hidden = trashMode;
+  el.innerHTML = '';
+  if (trashMode) return;
+  const chips = [{ id: '', name: 'All' }];
+  folders.forEach(f => chips.push({ id: f.id, name: f.name }));
+  if (folders.length && lessons.some(x => !isTrashed(x) && !itemFolder(x))) {
+    chips.push({ id: '__none', name: 'Unfiled' });
+  }
+  chips.forEach(c => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'folder-chip' + (folderFilter === c.id ? ' on' : '');
+    b.textContent = c.name;
+    b.title = c.name;
+    b.addEventListener('click', () => {
+      folderFilter = c.id;
+      refreshLessons();
+    });
+    attachFolderChipHold(b, c.id);
+    el.appendChild(b);
+  });
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.className = 'folder-chip add';
+  add.textContent = '+';
+  add.title = 'New folder';
+  add.setAttribute('aria-label', 'New folder');
+  add.addEventListener('click', newFolderFromChips);
+  el.appendChild(add);
+  const active = el.querySelector('.folder-chip.on');
+  if (active) {
+    try { active.scrollIntoView({ inline: 'center', block: 'nearest' }); } catch (e) {}
+  }
+}
+
+// Долгое нажатие на чип: та же логика, что у строк уроков
+function attachFolderChipHold(chip, id) {
+  if (!id || id === '__none') return;
+  let timer = null, sx = 0, sy = 0, suppress = 0;
+  const clear = () => { if (timer) { clearTimeout(timer); timer = null; } };
+  chip.addEventListener('pointerdown', e => {
+    if (e.button !== undefined && e.button !== 0) return;
+    sx = e.clientX; sy = e.clientY; suppress = 0;
+    clear();
+    timer = setTimeout(() => {
+      timer = null;
+      suppress = Date.now() + 600;
+      openFolderMenu(id);
+    }, 500);
+  });
+  chip.addEventListener('pointermove', e => {
+    if (!timer) return;
+    if (Math.abs(e.clientX - sx) > 6 || Math.abs(e.clientY - sy) > 6) clear();
+  });
+  chip.addEventListener('pointerup', clear);
+  chip.addEventListener('pointercancel', clear);
+  chip.addEventListener('click', e => {
+    if (Date.now() < suppress) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+}
+
 function refreshLessons() {
   const titleEl = document.getElementById('sheet-title');
   const favBtn = document.getElementById('fav-filter');
@@ -5247,6 +5678,10 @@ function refreshLessons() {
   const favs = lessons.filter(x => !isTrashed(x) && isFav(x));
   // Фильтр избранного не должен оставлять пустой список без возможности выйти
   if (favOnly && !favs.length) favOnly = false;
+  // Удалённая папка или опустевшая группа «Unfiled» — возвращаемся ко всем
+  if (folderFilter && folderFilter !== '__none' && !folderById(folderFilter)) folderFilter = '';
+  if (folderFilter === '__none'
+      && !lessons.some(x => !isTrashed(x) && !itemFolder(x))) folderFilter = '';
 
   titleEl.textContent = trashMode ? 'Bin' : 'Lessons';
   favBtn.hidden = trashMode;
@@ -5275,10 +5710,13 @@ function refreshLessons() {
   if (syncBtn) syncBtn.hidden = trashMode;
   if (foot) foot.hidden = trashMode;
   syncPracticeButtons();
+  renderFolderChips();
 
   lessonsEl.innerHTML = '';
   let list = trashMode ? trashed
-    : lessons.filter(x => !isTrashed(x) && (!favOnly || isFav(x)));
+    : lessons.filter(x => !isTrashed(x) && (!favOnly || isFav(x))
+        && (!folderFilter || (folderFilter === '__none'
+          ? !itemFolder(x) : itemFolder(x) === folderFilter)));
   if (sortMode === 'plays' && !trashMode) {
     list = list.slice().sort((a, b) => playCount(a.key) - playCount(b.key)
       || (b.added || 0) - (a.added || 0));
@@ -5290,7 +5728,10 @@ function refreshLessons() {
     const d = document.createElement('div');
     d.className = 'empty';
     d.textContent = trashMode ? 'Trash is empty.'
-      : favOnly ? 'No favorite lessons.' : 'No lessons yet. Tap "Add".';
+      : favOnly ? 'No favorite lessons.'
+      : folderFilter === '__none' ? 'No unfiled lessons.'
+      : folderFilter ? 'This folder is empty. Long-press a lesson to move it here.'
+      : 'No lessons yet. Tap "Add".';
     lessonsEl.appendChild(d);
     startListMarquee();   // останавливает прежнюю очередь, если она шла
     return;
@@ -5703,11 +6144,12 @@ async function syncFromManifest(manual) {
           // Пометки, сделанные на этом устройстве, важнее старых из файла
           const fav = have && typeof have.favorite === 'boolean' ? have.favorite : !!data.favorite;
           const trashed = have ? !!have.trashed : false;
+          const folder = have && typeof have.folder === 'string' ? have.folder : '';
           const addedAt = have && have.added ? have.added : Date.now();
           // Закладки, поставленные на телефоне, могли ещё не уйти в файл
           if (have && have.data && Array.isArray(have.data.marks)) data.marks = have.data.marks;
           await dbPut({ key, title: data.title || key, data, blob, bgBlob, stamp: item.stamp || '',
-                        file: item.file, favorite: fav, trashed, added: addedAt,
+                        file: item.file, favorite: fav, trashed, folder, added: addedAt,
                         quiz: !!item.quiz, quizStamp: String(item.quiz_stamp || '') });
           if (have) updated += 1; else addedCount += 1;
         } catch (e) {
@@ -6024,10 +6466,32 @@ async function readMarksFile() {
 // Забирает пометки с сервера и применяет к локальным урокам.
 // Локально ещё не отправленные изменения не перетираем.
 async function syncMarksFromFile() {
+  // Свои несохранённые папки досылаем до чтения, чтобы не потерять их
+  if (hasToken() && gh.repo) {
+    await flushFolderWrites();
+    if (foldersDirty) {
+      const ok = await pushFolders();
+      if (ok) foldersDirty = false;
+    }
+  }
   const remote = await readMarksFile();
   if (!remote) return 0;
   const known = new Map((await dbAll()).map(x => [x.key, x]));
   let changed = 0;
+  // Список папок: если локальные изменения не ушли, чужие не применяем
+  if (!foldersDirty && Array.isArray(remote.folders)) {
+    const next = remote.folders
+      .filter(f => f && typeof f.id === 'string' && typeof f.name === 'string')
+      .map(f => ({ id: f.id, name: f.name }));
+    const same = next.length === folders.length
+      && next.every((f, i) => f.id === folders[i].id && f.name === folders[i].name);
+    if (!same) {
+      folders = next;
+      saveFolders();
+      if (folderFilter && folderFilter !== '__none' && !folderById(folderFilter)) folderFilter = '';
+      changed += 1;
+    }
+  }
   for (const key of Object.keys(remote.lessons || {})) {
     if (pendingMarks.has(key)) continue;   // ждут отправки — не трогаем
     const entry = remote.lessons[key] || {};
@@ -6036,6 +6500,11 @@ async function syncMarksFromFile() {
     const patch = {};
     if (typeof entry.favorite === 'boolean' && !!item.favorite !== entry.favorite) {
       patch.favorite = entry.favorite;
+    }
+    // Папка урока: не трогаем, пока своя правка не ушла в GitHub
+    if (!foldersDirty && typeof entry.folder === 'string' && !folderPending.has(key)) {
+      const want = folderById(entry.folder) ? entry.folder : '';
+      if (itemFolder(item) !== want) patch.folder = want;
     }
     if (Array.isArray(entry.marks) && entry.marks.length) {
       const count = item.data && Array.isArray(item.data.phrases) ? item.data.phrases.length : 0;
@@ -6387,6 +6856,19 @@ document.getElementById('marks-lesson').addEventListener('click', () => openMark
 document.getElementById('marks-all').addEventListener('click', () => openMarks('all'));
 document.getElementById('marks-download').addEventListener('click', downloadMarks);
 marksSheet.addEventListener('click', e => { if (e.target === marksSheet) closeMarks(); });
+
+// Меню действий и ввод имени папки: закрываются фоном, ручкой и свайпом вниз
+menuSheet.addEventListener('click', e => { if (e.target === menuSheet) closeMenuSheet(); });
+sheetDrag(menuSheet, menuSheet.querySelector('.sheet-body'),
+  document.getElementById('menu-grab'), closeMenuSheet);
+promptSheet.addEventListener('click', e => { if (e.target === promptSheet) closePrompt(); });
+sheetDrag(promptSheet, promptSheet.querySelector('.sheet-body'),
+  document.getElementById('prompt-grab'), closePrompt);
+document.getElementById('prompt-ok').addEventListener('click', submitPrompt);
+document.getElementById('prompt-cancel').addEventListener('click', closePrompt);
+document.getElementById('prompt-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); submitPrompt(); }
+});
 
 // Название: одинарный тап — список уроков (повторный — закрыть),
 // двойной — в начало урока
@@ -6792,6 +7274,7 @@ function updateMediaPosition() {
 load();
 loadGh();
 loadPlays();
+loadFolders();
 if (!gh.repo) ghFromLocation();
 ghStatus(gh.token ? 'Token saved on this device' : 'Fine-grained token · this repo · Contents RW');
 render();
@@ -6835,6 +7318,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     savePos();
     if (pendingMarks.size) flushMarks();
+    if (folderPending.size) flushFolderWrites();
     if (pendingTotal() > 0) pushStats().catch(() => {});
   }
 });
