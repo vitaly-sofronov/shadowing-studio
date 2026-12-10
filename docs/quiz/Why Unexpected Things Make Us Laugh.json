@@ -1,0 +1,84 @@
+{
+ "version": 2,
+ "lesson": "Why Unexpected Things Make Us Laugh",
+ "title": "Why Unexpected Things Make Us Laugh",
+ "stamp": 1796933959,
+ "n": 41,
+ "engine": "edge",
+ "voice": "en-GB-RyanNeural",
+ "questions": [
+  {
+   "id": "q1",
+   "type": "gist",
+   "text": "According to the text, what makes a joke funny?",
+   "audio": "q1.mp3",
+   "points": [
+    "Our brain predicts what comes next, then the story turns in an unexpected way",
+    "The twist must be harmless and feel safe, not cruel or frightening",
+    "Timing and context matter more than how clever the joke sounds"
+   ],
+   "phrases": [
+    1,
+    2,
+    10,
+    13
+   ],
+   "model": "A joke works because our brain predicts what comes next, and then the story suddenly turns in a surprising way. But surprise alone isn't enough. It also needs good timing and a feeling of safety, so the clash between expectation and reality stays harmless.",
+   "model_audio": "a1.mp3"
+  },
+  {
+   "id": "q2",
+   "type": "detail",
+   "text": "What happens in our minds when we hear a good punchline?",
+   "audio": "q2.mp3",
+   "points": [
+    "It breaks the pattern of what we expected",
+    "We are surprised but still find it understandable afterwards",
+    "We quickly discover a new way to interpret the situation"
+   ],
+   "phrases": [
+    4,
+    8,
+    9
+   ],
+   "model": "A good punchline breaks the pattern, so we are surprised for a moment. But it still feels understandable, and we quickly find a new way to interpret it. That small mental shift is what can make us laugh.",
+   "model_audio": "a2.mp3"
+  },
+  {
+   "id": "q3",
+   "type": "detail",
+   "text": "Which things does the text say matter more than how clever a joke sounds?",
+   "audio": "q3.mp3",
+   "points": [
+    "Timing and context",
+    "Whether we feel safe enough to enjoy it",
+    "The twist should not feel cruel or frightening"
+   ],
+   "phrases": [
+    11,
+    12,
+    13
+   ],
+   "model": "It has very little to do with how clever the joke sounds. What really matters is timing, context, and whether we feel safe enough to enjoy it. If a twist feels cruel or frightening, we may not laugh at all.",
+   "model_audio": "a3.mp3"
+  },
+  {
+   "id": "q4",
+   "type": "inference",
+   "text": "Why can a tiny change in wording completely change a joke?",
+   "audio": "q4.mp3",
+   "points": [
+    "Because humour comes from a harmless clash between expectation and reality",
+    "A small change can break the pattern in a different way or make the twist feel less safe",
+    "The listener's expectations and the new interpretation shift"
+   ],
+   "phrases": [
+    14,
+    15,
+    8
+   ],
+   "model": "Humour comes from a harmless clash between expectation and reality. So even a tiny change in wording can break the pattern differently or make the twist feel less safe. That is why the same joke can suddenly stop working.",
+   "model_audio": "a4.mp3"
+  }
+ ]
+}
