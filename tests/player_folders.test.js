@@ -56,14 +56,17 @@ setTimeout(() => {
 
         lessons = [
           { key:'A', title:'Alpha', favorite:false, trashed:false, added:2, folder:'',
-            data:{ phrases:[], marks:[] }, file:'Alpha.lesson' },
+            data:{ phrases:[], marks:[], length_label:'medium' }, file:'Alpha.lesson' },
           { key:'B', title:'Beta', favorite:false, trashed:false, added:1, folder:'',
-            data:{ phrases:[], marks:[] }, file:'Beta.lesson' },
+            data:{ phrases:[{en:'x'},{en:'y'},{en:'z'}], marks:[], duration:62 },
+            file:'Beta.lesson' },
         ];
         folders = [];
         folderFilter = '';
         refreshLessons();
         out.chipsEmpty = Array.from(document.querySelectorAll('#folders .folder-chip')).map(x => x.textContent);
+        out.metaLabel = document.querySelector('#lessons .lesson .lesson-meta').textContent;
+        out.metaFallback = document.querySelectorAll('#lessons .lesson .lesson-meta')[1].textContent;
 
         // Создание папки через «+»
         newFolderFromChips();
@@ -187,6 +190,8 @@ setTimeout(() => {
         const checks = [
           ['empty list shows All and +',
             JSON.stringify(out.chipsEmpty) === JSON.stringify(['All', '+'])],
+          ['meta shows length label', out.metaLabel === 'MEDIUM'],
+          ['meta falls back to time and phrases', out.metaFallback === '1:02 · 3'],
           ['folder created', out.folderCount === 1 && out.folderName === 'Basics'],
           ['chips have no Unfiled group',
             JSON.stringify(out.chipsAfterCreate) === JSON.stringify(['All', 'Basics', '+'])],

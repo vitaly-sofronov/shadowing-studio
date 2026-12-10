@@ -77,12 +77,27 @@ def parse_ss_file(raw_text):
             if tag:
                 tags_dict[seg_id] = tag
 
+        # Метаданные текста: лейбл длины (short/medium/long) и число слов.
+        # В плеере вместо времени и числа фраз показывается этот лейбл.
+        meta = data.get("metadata")
+        if not isinstance(meta, dict):
+            meta = {}
+        label = str(meta.get("length_label") or "").strip().lower()
+        if label not in ("short", "medium", "long"):
+            label = ""
+        try:
+            words = int(meta.get("word_count") or 0)
+        except (TypeError, ValueError):
+            words = 0
+
         extras = {
             "ipa": ipa_dict,
             "wiktionary_ipa": w_ipa_dict,
             "translation": trans_dict,
             "notes": note_dict,
-            "audio_tags": tags_dict
+            "audio_tags": tags_dict,
+            "length_label": label,
+            "word_count": max(0, words)
         }
         return chunks, extras, tts_dict
     except Exception:

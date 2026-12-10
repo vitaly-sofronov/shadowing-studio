@@ -6224,9 +6224,14 @@ function downloadMarks() {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
-// Длительность и число фраз урока для списка: «2:14 · 12»
+// Подпись урока для списка: лейбл длины (SHORT/MEDIUM/LONG), а если его нет —
+// прежние длительность и число фраз («2:14 · 12»).
 function lessonMeta(item) {
   const data = (item && item.data) || {};
+  const label = String(data.length_label || '').trim().toLowerCase();
+  if (label === 'short' || label === 'medium' || label === 'long') {
+    return label.toUpperCase();
+  }
   const n = Array.isArray(data.phrases) ? data.phrases.length : 0;
   let d = Number(data.duration) || 0;
   if (!d && n) {
@@ -8581,6 +8586,16 @@ def lesson_data(title, timeline):
         })
     data = {"title": title, "key": title, "duration": round(float(timeline.get("duration") or 0), 3),
             "phrases": phrases}
+    # Лейбл длины: плеер показывает его вместо времени и числа фраз
+    label = str(timeline.get("length_label") or "").strip().lower()
+    if label in ("short", "medium", "long"):
+        data["length_label"] = label
+    try:
+        words = int(timeline.get("word_count") or 0)
+    except (TypeError, ValueError):
+        words = 0
+    if words > 0:
+        data["word_count"] = words
     return data
 
 
@@ -9670,6 +9685,8 @@ def build_file(chunks, extras, tts_hints, out, cfg, step, cancel):
               "wiktionary_ipa": extras.get("wiktionary_ipa", {}),
               "translation": extras.get("translation", {}),
               "notes": extras.get("notes", {}),
+              "length_label": str(extras.get("length_label") or ""),
+              "word_count": int(extras.get("word_count") or 0),
               "entries": timeline}
         atomic_write_text(sp.timeline_path(out), json.dumps(tl, ensure_ascii=False))
     except Exception as e:
