@@ -140,6 +140,15 @@
    "uploaded": 1796309558.6195958
   },
   {
+   "key": "The Art of Holding Attention",
+   "title": "The Art of Holding Attention",
+   "file": "The Art of Holding Attention.lesson",
+   "stamp": "1342f89babdcc7a5",
+   "uploaded": 1796933225.4192352,
+   "quiz": true,
+   "quiz_stamp": "1796933252"
+  },
+  {
    "key": "The Joy of Making Something Yourself",
    "title": "The Joy of Making Something Yourself",
    "file": "The Joy of Making Something Yourself.lesson",
@@ -185,6 +194,15 @@
    "uploaded": 1796309534.2847517
   },
   {
+   "key": "Why Music Brings Memories Back",
+   "title": "Why Music Brings Memories Back",
+   "file": "Why Music Brings Memories Back.lesson",
+   "stamp": "f7c8484167dca510",
+   "uploaded": 1796933553.8874567,
+   "quiz": true,
+   "quiz_stamp": "1796933647"
+  },
+  {
    "key": "Why Shadowing Works Better Than You Think",
    "title": "Why Shadowing Works Better Than You Think",
    "file": "Why Shadowing Works Better Than You Think.lesson",
@@ -192,6 +210,24 @@
    "uploaded": 1796806924.534367,
    "quiz": true,
    "quiz_stamp": "1796806956"
+  },
+  {
+   "key": "Why Unexpected Things Make Us Laugh",
+   "title": "Why Unexpected Things Make Us Laugh",
+   "file": "Why Unexpected Things Make Us Laugh.lesson",
+   "stamp": "8c73bbdcb062e6bc",
+   "uploaded": 1796933923.4933784,
+   "quiz": true,
+   "quiz_stamp": "1796933959"
+  },
+  {
+   "key": "Why We Miss What We Hear",
+   "title": "Why We Miss What We Hear",
+   "file": "Why We Miss What We Hear.lesson",
+   "stamp": "e3817d09ea4ab9cc",
+   "uploaded": 1796934270.205836,
+   "quiz": true,
+   "quiz_stamp": "1796934309"
   },
   {
    "key": "Why a Joke Is Really About the Delivery",
