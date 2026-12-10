@@ -2281,7 +2281,13 @@ let bgUrl = null;
 let bgBlob = null;
 const bgAudio = new Audio();
 bgAudio.preload = 'auto';
+// Трек ознакомления: каждая фраза один раз, пауза 50% — тоже для блокировки
+let pvUrl = null;
+let pvBlob = null;
+const pvAudio = new Audio();
+pvAudio.preload = 'auto';
 let backgroundMode = false;
+let previewBgMode = false;   // звучит трек ознакомления, а не практики
 let continuousMode = false;
 // Вопросы Practice для текущего урока (null — практики нет)
 let currentQuiz = null;
@@ -2788,7 +2794,12 @@ function silenceAt() {
 function stop() {
   clearPhraseTimer();
   audio.pause();
-  if (backgroundMode) { bgAudio.pause(); backgroundMode = false; }
+  if (backgroundMode) {
+    try { bgAudio.pause(); } catch (e) {}
+    try { pvAudio.pause(); } catch (e) {}
+    backgroundMode = false;
+    previewBgMode = false;
+  }
   continuousMode = false;
   state.phase = 'speech';
   setPlaying(false);
@@ -2800,8 +2811,17 @@ function stop() {
 
 let bgMarked = null;
 
+// Карта и элемент активного фонового трека: практика или ознакомление
+function bgMeta() {
+  return previewBgMode ? (DATA && DATA.preview) : (DATA && DATA.background);
+}
+
+function bgAudioEl() {
+  return previewBgMode ? pvAudio : bgAudio;
+}
+
 function bgEntries() {
-  const bg = DATA && DATA.background;
+  const bg = bgMeta();
   return bg && Array.isArray(bg.entries) ? bg.entries : [];
 }
 
@@ -2821,8 +2841,10 @@ function bgEntryAt(t) {
   return prev || list[0] || null;
 }
 
-// Отмечаем фразы, которые фоновый трек уже проиграл до конца паузы
+// Отмечаем фразы, которые фоновый трек уже проиграл до конца паузы.
+// В ознакомлении прослушивания не засчитываются — как и в живом режиме.
 function markBackgroundHeard(t) {
+  if (previewBgMode) return;
   if (!bgMarked) bgMarked = new Set();
   bgEntries().forEach(e => {
     if (e.t2 <= t + 0.05 && !bgMarked.has(e.i)) {
@@ -2832,11 +2854,15 @@ function markBackgroundHeard(t) {
   });
 }
 
+function canPlayBgTrack(meta, url, el) {
+  if (!meta || !url || !Array.isArray(meta.entries) || !meta.entries.length) return false;
+  if (!el.canPlayType) return true;
+  const mime = meta.mime || 'audio/ogg; codecs=opus';
+  return el.canPlayType(mime) !== '';
+}
+
 function canUseBackgroundAudio() {
-  if (!DATA.background || !bgUrl || !bgEntries().length) return false;
-  if (!bgAudio.canPlayType) return true;
-  const mime = DATA.background.mime || 'audio/ogg; codecs=opus';
-  return bgAudio.canPlayType(mime) !== '';
+  return canPlayBgTrack(bgMeta(), previewBgMode ? pvUrl : bgUrl, bgAudioEl());
 }
 
 // Запасной режим: играем чистый звук подряд, без остановок на концах фраз
@@ -2885,10 +2911,12 @@ function leaveContinuousMode() {
 
 // Фоновый трек не заиграл — возвращаемся на чистый звук и играем подряд
 function fallbackFromBackground() {
-  const t = bgAudio.currentTime || 0;
+  const el = bgAudioEl();
+  const t = el.currentTime || 0;
   const e = bgEntryAt(t);
   backgroundMode = false;
-  try { bgAudio.pause(); } catch (err) {}
+  previewBgMode = false;
+  try { el.pause(); } catch (err) {}
   if (e) {
     const p = DATA.phrases[e.i];
     state.i = e.i;
@@ -2902,18 +2930,23 @@ function fallbackFromBackground() {
 function enterBackgroundAudio() {
   if (backgroundMode || continuousMode || !state.playing) return;
   if (practice.open) return;
-  // В ознакомлении, петле и при ручном режиме паузы фоновый трек не подходит
-  if (state.preview || state.loop || !state.auto) {
+  // Петля и ручной режим пауз: рисунок непредсказуем — играем подряд
+  if (state.loop || !state.auto) {
+    previewBgMode = false;
     enterContinuousMode();
     return;
   }
+  // Ознакомление — отдельный трек: фраза один раз и пауза 50%
+  previewBgMode = !!state.preview;
   if (!canUseBackgroundAudio()) {
+    previewBgMode = false;
     enterContinuousMode();
     return;
   }
   const p = phrase();
   const entry = bgEntryFor(state.i, state.rep);
   if (!p || !entry) {
+    previewBgMode = false;
     enterContinuousMode();
     return;
   }
@@ -2924,27 +2957,28 @@ function enterBackgroundAudio() {
   } else {
     t = entry.t1;   // начало вклеенной паузы
   }
+  const el = bgAudioEl();
   clearPhraseTimer();
   audio.pause();
   backgroundMode = true;
   bgMarked = new Set();
   state.phase = 'speech';
   const start = () => {
-    const dur = bgAudio.duration;
+    const dur = el.duration;
     const at = isFinite(dur) && dur > 0 ? Math.min(t, Math.max(0, dur - 0.05)) : t;
-    try { bgAudio.currentTime = at; } catch (e) {}
-    bgAudio.playbackRate = state.speed || 1;
-    bgAudio.play().then(() => {
+    try { el.currentTime = at; } catch (e) {}
+    el.playbackRate = state.speed || 1;
+    el.play().then(() => {
       setPlaying(true);
     }).catch(() => {
       fallbackFromBackground();
     });
   };
-  if (bgAudio.readyState >= 1) start();
+  if (el.readyState >= 1) start();
   else {
-    bgAudio.addEventListener('loadedmetadata', start, { once: true });
+    el.addEventListener('loadedmetadata', start, { once: true });
     setTimeout(() => {
-      if (backgroundMode && bgAudio.readyState >= 1) start();
+      if (backgroundMode && el.readyState >= 1) start();
       else if (backgroundMode) fallbackFromBackground();
     }, 1500);
   }
@@ -2952,12 +2986,14 @@ function enterBackgroundAudio() {
 
 function leaveBackgroundAudio() {
   if (!backgroundMode) return;
-  const t = bgAudio.currentTime || 0;
+  const el = bgAudioEl();
+  const t = el.currentTime || 0;
   const wasPlaying = state.playing;
   backgroundMode = false;
-  try { bgAudio.pause(); } catch (e) {}
+  try { el.pause(); } catch (e) {}
   markBackgroundHeard(t);
   const e = bgEntryAt(t);
+  previewBgMode = false;
   if (!e) {
     state.playing = false;
     setPlaying(false);
@@ -2975,7 +3011,7 @@ function leaveBackgroundAudio() {
   render();
   resetProgress();
   updateStatus();
-  if (wasPlaying && !bgAudio.ended) {
+  if (wasPlaying && !el.ended) {
     audio.play().then(() => { setPlaying(true); schedulePhraseEnd(); }).catch(() => {});
   } else {
     state.playing = false;
@@ -2984,22 +3020,23 @@ function leaveBackgroundAudio() {
 }
 
 function bgJump(delta) {
-  const e = bgEntryAt(bgAudio.currentTime || 0);
+  const el = bgAudioEl();
+  const e = bgEntryAt(el.currentTime || 0);
   if (!e) return;
   const target = e.i + delta;
   const list = bgEntries();
   const first = list.find(x => x.i === target) || null;
   if (!first) return;
-  try { bgAudio.currentTime = first.t0; } catch (err) {}
+  try { el.currentTime = first.t0; } catch (err) {}
   state.i = first.i;
   state.rep = Math.max(0, first.rep - 1);
   savePos();
 }
 
 // Фоновый трек: отмечаем прогресс и завершаем урок, когда он доиграл
-bgAudio.addEventListener('timeupdate', () => {
-  if (!backgroundMode) return;
-  const t = bgAudio.currentTime || 0;
+function onBgTimeUpdate(ev) {
+  if (!backgroundMode || ev.target !== bgAudioEl()) return;
+  const t = ev.target.currentTime || 0;
   markBackgroundHeard(t);
   updateMediaPosition();
   const e = bgEntryAt(t);
@@ -3008,16 +3045,22 @@ bgAudio.addEventListener('timeupdate', () => {
     state.rep = Math.max(0, e.rep - 1);
     savePos();
   }
-});
-bgAudio.addEventListener('ended', () => {
-  if (!backgroundMode) return;
+}
+function onBgEnded(ev) {
+  if (!backgroundMode || ev.target !== bgAudioEl()) return;
   markBackgroundHeard(Infinity);
   state.playing = false;
   setPlaying(false);
-});
-bgAudio.addEventListener('error', () => {
-  if (backgroundMode) fallbackFromBackground();
-});
+}
+function onBgError(ev) {
+  if (backgroundMode && ev.target === bgAudioEl()) fallbackFromBackground();
+}
+bgAudio.addEventListener('timeupdate', onBgTimeUpdate);
+bgAudio.addEventListener('ended', onBgEnded);
+bgAudio.addEventListener('error', onBgError);
+pvAudio.addEventListener('timeupdate', onBgTimeUpdate);
+pvAudio.addEventListener('ended', onBgEnded);
+pvAudio.addEventListener('error', onBgError);
 
 // Возвращаемся из фона: находим место по фоновому треку и продолжаем обычный режим
 document.addEventListener('visibilitychange', () => {
@@ -3506,7 +3549,13 @@ function lessonFromZip(files) {
   if (bg && bg.audio && files[bg.audio]) {
     bgBlob = new Blob([files[bg.audio]], { type: bg.mime || 'audio/ogg' });
   }
-  return { data, blob: new Blob([sound], { type: 'audio/mpeg' }), bgBlob };
+  // Трек ознакомления: фраза один раз и пауза 50% (тоже вклеена в звук)
+  const pv = data.preview;
+  let pvBlob = null;
+  if (pv && pv.audio && files[pv.audio]) {
+    pvBlob = new Blob([files[pv.audio]], { type: pv.mime || 'audio/ogg' });
+  }
+  return { data, blob: new Blob([sound], { type: 'audio/mpeg' }), bgBlob, pvBlob };
 }
 
 // --- Меню уроков ---
@@ -6900,9 +6949,13 @@ async function openLesson(key) {
   stop();
   if (audioUrl) { URL.revokeObjectURL(audioUrl); audioUrl = null; }
   if (bgUrl) { URL.revokeObjectURL(bgUrl); bgUrl = null; }
+  if (pvUrl) { URL.revokeObjectURL(pvUrl); pvUrl = null; }
   bgAudio.pause();
   try { bgAudio.removeAttribute('src'); } catch (e) {}
+  pvAudio.pause();
+  try { pvAudio.removeAttribute('src'); } catch (e) {}
   backgroundMode = false;
+  previewBgMode = false;
   continuousMode = false;
   DATA = item.data;
   currentQuiz = null;
@@ -6915,6 +6968,13 @@ async function openLesson(key) {
     bgUrl = URL.createObjectURL(bgBlob);
     bgAudio.src = bgUrl;
     try { bgAudio.load(); } catch (e) {}
+  }
+  // Трек ознакомления — тоже заранее, у него своя пауза 50%
+  pvBlob = item.pvBlob || null;
+  if (pvBlob) {
+    pvUrl = URL.createObjectURL(pvBlob);
+    pvAudio.src = pvUrl;
+    try { pvAudio.load(); } catch (e) {}
   }
   loadMarks();
   loadHeard();              // прогресс прослушивания переживает закрытие плеера
@@ -6945,10 +7005,15 @@ function clearCurrent() {
   stop();
   if (audioUrl) { URL.revokeObjectURL(audioUrl); audioUrl = null; }
   if (bgUrl) { URL.revokeObjectURL(bgUrl); bgUrl = null; }
+  if (pvUrl) { URL.revokeObjectURL(pvUrl); pvUrl = null; }
   bgAudio.pause();
   try { bgAudio.removeAttribute('src'); } catch (e) {}
+  pvAudio.pause();
+  try { pvAudio.removeAttribute('src'); } catch (e) {}
   bgBlob = null;
+  pvBlob = null;
   backgroundMode = false;
+  previewBgMode = false;
   continuousMode = false;
   audio.removeAttribute('src');
   DATA = { title: '', key: '', duration: 0, phrases: [] };
@@ -7194,7 +7259,7 @@ async function syncFromManifest(manual) {
           // пересборки урока телефон мог сохранить старую копию под новым stamp.
           const stampQuery = '?s=' + encodeURIComponent(item.stamp || String(Date.now()));
           const r = await fetchLesson(item.file, stampQuery);
-          const { data, blob, bgBlob } = lessonFromZip(await readZip(await r.arrayBuffer()));
+          const { data, blob, bgBlob, pvBlob } = lessonFromZip(await readZip(await r.arrayBuffer()));
           data.key = key;
           // Пометки, сделанные на этом устройстве, важнее старых из файла
           const fav = have && typeof have.favorite === 'boolean' ? have.favorite : !!data.favorite;
@@ -7203,7 +7268,8 @@ async function syncFromManifest(manual) {
           const addedAt = have && have.added ? have.added : Date.now();
           // Закладки, поставленные на телефоне, могли ещё не уйти в файл
           if (have && have.data && Array.isArray(have.data.marks)) data.marks = have.data.marks;
-          await dbPut({ key, title: data.title || key, data, blob, bgBlob, stamp: item.stamp || '',
+          await dbPut({ key, title: data.title || key, data, blob, bgBlob, pvBlob,
+                        stamp: item.stamp || '',
                         file: item.file, favorite: fav, trashed, folder, added: addedAt,
                         quiz: !!item.quiz, quizStamp: String(item.quiz_stamp || '') });
           if (have) updated += 1; else addedCount += 1;
@@ -8231,8 +8297,9 @@ document.addEventListener('visibilitychange', () => {
 if ('mediaSession' in navigator) {
   navigator.mediaSession.setActionHandler('play', () => {
     if (backgroundMode) {
-      bgAudio.playbackRate = state.speed || 1;
-      bgAudio.play().then(() => { state.playing = true; }).catch(() => {});
+      const el = bgAudioEl();
+      el.playbackRate = state.speed || 1;
+      el.play().then(() => { state.playing = true; }).catch(() => {});
       return;
     }
     if (continuousMode) { state.playing = true; audio.play().catch(() => {}); return; }
@@ -8240,7 +8307,7 @@ if ('mediaSession' in navigator) {
   });
   navigator.mediaSession.setActionHandler('pause', () => {
     if (backgroundMode) {
-      bgAudio.pause();
+      bgAudioEl().pause();
       state.playing = false;
       setPlaying(false);
       return;
@@ -8266,7 +8333,7 @@ if ('mediaSession' in navigator) {
       if (backgroundMode) {
         const e = bgEntryAt(d.seekTime);
         if (e) {
-          try { bgAudio.currentTime = e.t0; } catch (err) {}
+          try { bgAudioEl().currentTime = e.t0; } catch (err) {}
           state.i = e.i;
           state.rep = Math.max(0, e.rep - 1);
           savePos();
@@ -8307,9 +8374,11 @@ const ARTWORK = (() => {
 function updateMediaPosition() {
   if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
   if (backgroundMode) {
-    const dur = Number(DATA.background && DATA.background.duration) || bgAudio.duration || 0;
+    const meta = bgMeta();
+    const el = bgAudioEl();
+    const dur = Number(meta && meta.duration) || el.duration || 0;
     if (!(dur > 0)) return;
-    const pos = Math.max(0, Math.min(dur, bgAudio.currentTime || 0));
+    const pos = Math.max(0, Math.min(dur, el.currentTime || 0));
     try {
       navigator.mediaSession.setPositionState({ duration: dur, position: pos, playbackRate: state.speed || 1 });
     } catch (e) {}
@@ -8763,6 +8832,8 @@ def cleanup_previews_runtime():
 
 
 BACKGROUND_OPUS_BITRATE = "32k"
+# Пауза в треке ознакомления — та же, что в живом плеере (startPause(50))
+PREVIEW_PAUSE_PERCENT = 50.0
 
 
 def build_background_audio(mp3, target_dir):
@@ -8822,7 +8893,111 @@ def background_meta(timeline, name, mime):
             "duration": round(duration, 3)}
 
 
-def _lesson_meta(mp3, timeline, bounds, background=None):
+def preview_meta(entries, name, mime):
+    """Карта трека ознакомления: по одной записи на фразу, без повторов."""
+    if not entries:
+        return None
+    return {"audio": name, "mime": mime, "entries": entries,
+            "repeats": 1, "pause": PREVIEW_PAUSE_PERCENT,
+            "duration": round(entries[-1]["t2"], 3)}
+
+
+def preview_cache_paths(mp3):
+    """Кэш трека ознакомления рядом с чистым звуком."""
+    mp3 = Path(mp3)
+    folder = mp3.parent / ".clean"
+    return folder / (mp3.stem + ".preview.ogg"), folder / (mp3.stem + ".preview.json")
+
+
+def build_preview_audio(clean, bounds, target):
+    """Трек ознакомления: каждая фраза один раз, пауза 50% её длины.
+
+    Паузы вклеены в звук, чтобы на заблокированном экране ничего не отсчитывать
+    в JS. Пустые фразы пропускаются. Возвращает (путь, MIME, entries).
+    """
+    clean = Path(clean)
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    idxs = [k for k, b in enumerate(bounds) if b and b[1] > b[0]]
+    if not idxs:
+        return None, "", []
+    entries = []
+    try:
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            lines, at = [], 0.0
+            for n, k in enumerate(idxs, 1):
+                t0, t1 = bounds[k]
+                part = tmp / f"p{n:03d}.wav"
+                core.run(["ffmpeg", "-y", "-v", "error",
+                          "-ss", f"{t0:.3f}", "-t", f"{t1 - t0:.3f}",
+                          "-i", str(clean), "-ac", "1", "-ar", "44100", str(part)])
+                d = core.duration(part)
+                lines.append(f"file '{part.as_posix()}'\n")
+                pause_d = 0.0
+                if n < len(idxs):
+                    pause_d = max(0.0, (t1 - t0) * PREVIEW_PAUSE_PERCENT / 100.0)
+                    sil = tmp / f"s{n:03d}.wav"
+                    core.silence_wav(sil, pause_d)
+                    pause_d = core.duration(sil)
+                    lines.append(f"file '{sil.as_posix()}'\n")
+                entries.append({"i": k, "rep": 1,
+                                "t0": round(at, 3), "t1": round(at + d, 3),
+                                "t2": round(at + d + pause_d, 3)})
+                at += d + pause_d
+            lst = tmp / "preview.txt"
+            lst.write_text("".join(lines), encoding="utf-8")
+            try:
+                core.run(["ffmpeg", "-y", "-v", "error",
+                          "-f", "concat", "-safe", "0", "-i", str(lst),
+                          "-c:a", "libopus", "-b:a", BACKGROUND_OPUS_BITRATE,
+                          "-ac", "1", "-ar", "48000", "-vbr", "on",
+                          "-application", "audio", str(target)])
+                return target, "audio/ogg; codecs=opus", entries
+            except Exception as e:
+                log_event(f"Трек ознакомления Opus для {clean.name} не собрался: {e}")
+            fallback = target.with_suffix(".mp3")
+            core.run(["ffmpeg", "-y", "-v", "error",
+                      "-f", "concat", "-safe", "0", "-i", str(lst),
+                      "-c:a", "libmp3lame", "-b:a", "48k", "-ac", "1", str(fallback)])
+            return fallback, "audio/mpeg", entries
+    except Exception as e:
+        log_event(f"Трек ознакомления для {clean.name} не собрался: {e}")
+        return None, "", []
+
+
+def prepare_preview_audio(clean, bounds, mp3):
+    """Трек ознакомления с кэшем: повторная сборка урока не тратит время."""
+    clean = Path(clean)
+    cached, meta = preview_cache_paths(mp3)
+    try:
+        src = clean.stat()
+        if meta.exists():
+            info = json.loads(meta.read_text(encoding="utf-8"))
+            audio = cached.parent / str(info.get("audio") or cached.name)
+            if (audio.exists()
+                    and info.get("v") == CLEAN_CACHE_VERSION
+                    and abs(float(info.get("mtime", 0)) - src.st_mtime) < 2.0
+                    and int(info.get("size", -1)) == src.st_size):
+                entries = info.get("entries") or []
+                if entries:
+                    return audio, info.get("mime") or "audio/ogg; codecs=opus", entries
+    except Exception:
+        pass
+    path, mime, entries = build_preview_audio(clean, bounds, cached)
+    if not path:
+        return None, "", []
+    try:
+        atomic_write_text(meta, json.dumps(
+            {"v": CLEAN_CACHE_VERSION, "mtime": clean.stat().st_mtime,
+             "size": clean.stat().st_size, "audio": Path(path).name,
+             "mime": mime, "entries": entries}, ensure_ascii=False))
+    except Exception as e:
+        log_event(f"Не удалось сохранить кэш трека ознакомления для {mp3}: {e}")
+    return path, mime, entries
+
+
+def _lesson_meta(mp3, timeline, bounds, background=None, preview=None):
     """lesson.json формата 2: фразы с границами в готовом «чистом» звуке.
 
     bounds выровнены по фразам: (t0, t1) или None для пустой фразы.
@@ -8845,6 +9020,8 @@ def _lesson_meta(mp3, timeline, bounds, background=None):
     data["duration"] = ends[-1] if ends else 0.0
     if background:
         data["background"] = background
+    if preview:
+        data["preview"] = preview
     return data
 
 
@@ -8868,12 +9045,19 @@ def build_lesson_file(mp3, timeline, target):
         background = background_meta(timeline, bg_name, bg_mime) if bg_path else None
         if bg_path and not background:
             bg_path = None
-        data = _lesson_meta(mp3, timeline, bounds, background)
+        pv_path, pv_mime, pv_entries = prepare_preview_audio(clean, bounds, mp3)
+        pv_name = ("preview" + pv_path.suffix) if pv_path else ""
+        preview = preview_meta(pv_entries, pv_name, pv_mime) if pv_path else None
+        if pv_path and not preview:
+            pv_path = None
+        data = _lesson_meta(mp3, timeline, bounds, background, preview)
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr("lesson.json", json.dumps(data, ensure_ascii=False))
             z.write(clean, "audio.mp3")
             if bg_path:
                 z.write(bg_path, bg_name, compress_type=zipfile.ZIP_STORED)
+            if pv_path:
+                z.write(pv_path, pv_name, compress_type=zipfile.ZIP_STORED)
     os.replace(tmp, target)
     return target
 
@@ -8896,7 +9080,12 @@ def build_lesson_bytes(mp3, timeline, favorite=None, marks=None):
         background = background_meta(timeline, bg_name, bg_mime) if bg_path else None
         if bg_path and not background:
             bg_path = None
-        data = _lesson_meta(mp3, timeline, bounds, background)
+        pv_path, pv_mime, pv_entries = prepare_preview_audio(clean, bounds, mp3)
+        pv_name = ("preview" + pv_path.suffix) if pv_path else ""
+        preview = preview_meta(pv_entries, pv_name, pv_mime) if pv_path else None
+        if pv_path and not preview:
+            pv_path = None
+        data = _lesson_meta(mp3, timeline, bounds, background, preview)
         if favorite is not None:
             data["favorite"] = bool(favorite)
         if marks is not None:
@@ -8906,6 +9095,8 @@ def build_lesson_bytes(mp3, timeline, favorite=None, marks=None):
             z.write(clean, "audio.mp3")
             if bg_path:
                 z.write(bg_path, bg_name, compress_type=zipfile.ZIP_STORED)
+            if pv_path:
+                z.write(pv_path, pv_name, compress_type=zipfile.ZIP_STORED)
     return buf.getvalue()
 
 

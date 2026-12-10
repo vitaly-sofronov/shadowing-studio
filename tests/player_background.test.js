@@ -97,6 +97,49 @@ setTimeout(() => {
         leaveContinuousMode();
         out.contLeft = continuousMode;
         out.contIndex = state.i;
+
+        // Ознакомление: отдельный фоновый трек — фраза один раз, пауза 50%
+        DATA.preview = {
+          audio: 'preview.ogg', mime: 'audio/ogg; codecs=opus', duration: 4,
+          repeats: 1, pause: 50, entries: [
+            { i: 0, rep: 1, t0: 0, t1: 1, t2: 1.5 },
+            { i: 1, rep: 1, t0: 1.5, t1: 2.5, t2: 3 },
+            { i: 2, rep: 1, t0: 3, t1: 4, t2: 4 }
+          ]
+        };
+        pvBlob = new Blob(['y'], { type: 'audio/ogg' });
+        pvUrl = 'blob:test';
+        pvAudio.src = pvUrl;
+        heardPhrases = new Set();
+        state.preview = true; state.loop = false; state.auto = true;
+        state.playing = true; state.i = 0; state.rep = 0; state.phase = 'speech';
+        audio._t = 0.4;
+        enterBackgroundAudio();
+        out.pvMode = backgroundMode;
+        out.pvTrack = previewBgMode;
+        out.pvTime = pvAudio.currentTime;
+        out.pvMainPaused = audio._paused;
+
+        pvAudio._t = 1.8;
+        pvAudio.dispatchEvent(new Event('timeupdate'));
+        out.pvIndex = state.i;
+        out.pvNotHeard = heardPhrases.size === 0;
+
+        leaveBackgroundAudio();
+        out.pvAfterMode = backgroundMode;
+        out.pvAfterTrack = previewBgMode;
+        out.pvAfterIndex = state.i;
+        out.pvAfterTime = audio.currentTime;
+        out.pvPlaying = state.playing;
+
+        // Старый урок без трека ознакомления — подряд, как раньше
+        DATA.preview = null;
+        backgroundMode = false; previewBgMode = false; continuousMode = false;
+        state.playing = true; state.preview = true; state.i = 1; state.rep = 0;
+        audio._t = 1.5;
+        enterBackgroundAudio();
+        out.pvFallback = continuousMode === true && backgroundMode === false;
+        leaveContinuousMode();
         return out;
       })();
     `);
@@ -115,6 +158,17 @@ setTimeout(() => {
       ['background paused on return', r.bgPaused === true],
       ['lesson without background uses continuous mode', r.contMode === true && r.contBgMode === false],
       ['continuous mode leaves cleanly', r.contLeft === false && r.contIndex === 1],
+      ['preview background starts', r.pvMode === true],
+      ['preview uses its own track', r.pvTrack === true],
+      ['preview position maps to phrase offset', Math.abs(r.pvTime - 0.4) < 0.01],
+      ['preview main audio paused', r.pvMainPaused === true],
+      ['preview moves to next phrase', r.pvIndex === 1],
+      ['preview listens not counted', r.pvNotHeard === true],
+      ['preview return leaves background', r.pvAfterMode === false && r.pvAfterTrack === false],
+      ['preview return restores phrase', r.pvAfterIndex === 1],
+      ['preview return restores position', Math.abs(r.pvAfterTime - 1.5) < 0.01],
+      ['preview return resumes playback', r.pvPlaying === true],
+      ['old lesson without preview track plays continuously', r.pvFallback === true],
     ];
     const failed = checks.filter(x => !x[1]);
     console.log(JSON.stringify({ result: r, checks: checks.map(x => x[0] + ': ' + (x[1] ? 'ok' : 'FAIL')) }, null, 1));

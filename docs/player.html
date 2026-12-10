@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="6356353178">
+<meta name="ss-build" content="681cdfc64c">
 <title>Lessons</title>
 <style>
   :root {
@@ -1226,7 +1226,13 @@ let bgUrl = null;
 let bgBlob = null;
 const bgAudio = new Audio();
 bgAudio.preload = 'auto';
+// Трек ознакомления: каждая фраза один раз, пауза 50% — тоже для блокировки
+let pvUrl = null;
+let pvBlob = null;
+const pvAudio = new Audio();
+pvAudio.preload = 'auto';
 let backgroundMode = false;
+let previewBgMode = false;   // звучит трек ознакомления, а не практики
 let continuousMode = false;
 // Вопросы Practice для текущего урока (null — практики нет)
 let currentQuiz = null;
@@ -1733,7 +1739,12 @@ function silenceAt() {
 function stop() {
   clearPhraseTimer();
   audio.pause();
-  if (backgroundMode) { bgAudio.pause(); backgroundMode = false; }
+  if (backgroundMode) {
+    try { bgAudio.pause(); } catch (e) {}
+    try { pvAudio.pause(); } catch (e) {}
+    backgroundMode = false;
+    previewBgMode = false;
+  }
   continuousMode = false;
   state.phase = 'speech';
   setPlaying(false);
@@ -1745,8 +1756,17 @@ function stop() {
 
 let bgMarked = null;
 
+// Карта и элемент активного фонового трека: практика или ознакомление
+function bgMeta() {
+  return previewBgMode ? (DATA && DATA.preview) : (DATA && DATA.background);
+}
+
+function bgAudioEl() {
+  return previewBgMode ? pvAudio : bgAudio;
+}
+
 function bgEntries() {
-  const bg = DATA && DATA.background;
+  const bg = bgMeta();
   return bg && Array.isArray(bg.entries) ? bg.entries : [];
 }
 
@@ -1766,8 +1786,10 @@ function bgEntryAt(t) {
   return prev || list[0] || null;
 }
 
-// Отмечаем фразы, которые фоновый трек уже проиграл до конца паузы
+// Отмечаем фразы, которые фоновый трек уже проиграл до конца паузы.
+// В ознакомлении прослушивания не засчитываются — как и в живом режиме.
 function markBackgroundHeard(t) {
+  if (previewBgMode) return;
   if (!bgMarked) bgMarked = new Set();
   bgEntries().forEach(e => {
     if (e.t2 <= t + 0.05 && !bgMarked.has(e.i)) {
@@ -1777,11 +1799,15 @@ function markBackgroundHeard(t) {
   });
 }
 
+function canPlayBgTrack(meta, url, el) {
+  if (!meta || !url || !Array.isArray(meta.entries) || !meta.entries.length) return false;
+  if (!el.canPlayType) return true;
+  const mime = meta.mime || 'audio/ogg; codecs=opus';
+  return el.canPlayType(mime) !== '';
+}
+
 function canUseBackgroundAudio() {
-  if (!DATA.background || !bgUrl || !bgEntries().length) return false;
-  if (!bgAudio.canPlayType) return true;
-  const mime = DATA.background.mime || 'audio/ogg; codecs=opus';
-  return bgAudio.canPlayType(mime) !== '';
+  return canPlayBgTrack(bgMeta(), previewBgMode ? pvUrl : bgUrl, bgAudioEl());
 }
 
 // Запасной режим: играем чистый звук подряд, без остановок на концах фраз
@@ -1830,10 +1856,12 @@ function leaveContinuousMode() {
 
 // Фоновый трек не заиграл — возвращаемся на чистый звук и играем подряд
 function fallbackFromBackground() {
-  const t = bgAudio.currentTime || 0;
+  const el = bgAudioEl();
+  const t = el.currentTime || 0;
   const e = bgEntryAt(t);
   backgroundMode = false;
-  try { bgAudio.pause(); } catch (err) {}
+  previewBgMode = false;
+  try { el.pause(); } catch (err) {}
   if (e) {
     const p = DATA.phrases[e.i];
     state.i = e.i;
@@ -1847,18 +1875,23 @@ function fallbackFromBackground() {
 function enterBackgroundAudio() {
   if (backgroundMode || continuousMode || !state.playing) return;
   if (practice.open) return;
-  // В ознакомлении, петле и при ручном режиме паузы фоновый трек не подходит
-  if (state.preview || state.loop || !state.auto) {
+  // Петля и ручной режим пауз: рисунок непредсказуем — играем подряд
+  if (state.loop || !state.auto) {
+    previewBgMode = false;
     enterContinuousMode();
     return;
   }
+  // Ознакомление — отдельный трек: фраза один раз и пауза 50%
+  previewBgMode = !!state.preview;
   if (!canUseBackgroundAudio()) {
+    previewBgMode = false;
     enterContinuousMode();
     return;
   }
   const p = phrase();
   const entry = bgEntryFor(state.i, state.rep);
   if (!p || !entry) {
+    previewBgMode = false;
     enterContinuousMode();
     return;
   }
@@ -1869,27 +1902,28 @@ function enterBackgroundAudio() {
   } else {
     t = entry.t1;   // начало вклеенной паузы
   }
+  const el = bgAudioEl();
   clearPhraseTimer();
   audio.pause();
   backgroundMode = true;
   bgMarked = new Set();
   state.phase = 'speech';
   const start = () => {
-    const dur = bgAudio.duration;
+    const dur = el.duration;
     const at = isFinite(dur) && dur > 0 ? Math.min(t, Math.max(0, dur - 0.05)) : t;
-    try { bgAudio.currentTime = at; } catch (e) {}
-    bgAudio.playbackRate = state.speed || 1;
-    bgAudio.play().then(() => {
+    try { el.currentTime = at; } catch (e) {}
+    el.playbackRate = state.speed || 1;
+    el.play().then(() => {
       setPlaying(true);
     }).catch(() => {
       fallbackFromBackground();
     });
   };
-  if (bgAudio.readyState >= 1) start();
+  if (el.readyState >= 1) start();
   else {
-    bgAudio.addEventListener('loadedmetadata', start, { once: true });
+    el.addEventListener('loadedmetadata', start, { once: true });
     setTimeout(() => {
-      if (backgroundMode && bgAudio.readyState >= 1) start();
+      if (backgroundMode && el.readyState >= 1) start();
       else if (backgroundMode) fallbackFromBackground();
     }, 1500);
   }
@@ -1897,12 +1931,14 @@ function enterBackgroundAudio() {
 
 function leaveBackgroundAudio() {
   if (!backgroundMode) return;
-  const t = bgAudio.currentTime || 0;
+  const el = bgAudioEl();
+  const t = el.currentTime || 0;
   const wasPlaying = state.playing;
   backgroundMode = false;
-  try { bgAudio.pause(); } catch (e) {}
+  try { el.pause(); } catch (e) {}
   markBackgroundHeard(t);
   const e = bgEntryAt(t);
+  previewBgMode = false;
   if (!e) {
     state.playing = false;
     setPlaying(false);
@@ -1920,7 +1956,7 @@ function leaveBackgroundAudio() {
   render();
   resetProgress();
   updateStatus();
-  if (wasPlaying && !bgAudio.ended) {
+  if (wasPlaying && !el.ended) {
     audio.play().then(() => { setPlaying(true); schedulePhraseEnd(); }).catch(() => {});
   } else {
     state.playing = false;
@@ -1929,22 +1965,23 @@ function leaveBackgroundAudio() {
 }
 
 function bgJump(delta) {
-  const e = bgEntryAt(bgAudio.currentTime || 0);
+  const el = bgAudioEl();
+  const e = bgEntryAt(el.currentTime || 0);
   if (!e) return;
   const target = e.i + delta;
   const list = bgEntries();
   const first = list.find(x => x.i === target) || null;
   if (!first) return;
-  try { bgAudio.currentTime = first.t0; } catch (err) {}
+  try { el.currentTime = first.t0; } catch (err) {}
   state.i = first.i;
   state.rep = Math.max(0, first.rep - 1);
   savePos();
 }
 
 // Фоновый трек: отмечаем прогресс и завершаем урок, когда он доиграл
-bgAudio.addEventListener('timeupdate', () => {
-  if (!backgroundMode) return;
-  const t = bgAudio.currentTime || 0;
+function onBgTimeUpdate(ev) {
+  if (!backgroundMode || ev.target !== bgAudioEl()) return;
+  const t = ev.target.currentTime || 0;
   markBackgroundHeard(t);
   updateMediaPosition();
   const e = bgEntryAt(t);
@@ -1953,16 +1990,22 @@ bgAudio.addEventListener('timeupdate', () => {
     state.rep = Math.max(0, e.rep - 1);
     savePos();
   }
-});
-bgAudio.addEventListener('ended', () => {
-  if (!backgroundMode) return;
+}
+function onBgEnded(ev) {
+  if (!backgroundMode || ev.target !== bgAudioEl()) return;
   markBackgroundHeard(Infinity);
   state.playing = false;
   setPlaying(false);
-});
-bgAudio.addEventListener('error', () => {
-  if (backgroundMode) fallbackFromBackground();
-});
+}
+function onBgError(ev) {
+  if (backgroundMode && ev.target === bgAudioEl()) fallbackFromBackground();
+}
+bgAudio.addEventListener('timeupdate', onBgTimeUpdate);
+bgAudio.addEventListener('ended', onBgEnded);
+bgAudio.addEventListener('error', onBgError);
+pvAudio.addEventListener('timeupdate', onBgTimeUpdate);
+pvAudio.addEventListener('ended', onBgEnded);
+pvAudio.addEventListener('error', onBgError);
 
 // Возвращаемся из фона: находим место по фоновому треку и продолжаем обычный режим
 document.addEventListener('visibilitychange', () => {
@@ -2451,7 +2494,13 @@ function lessonFromZip(files) {
   if (bg && bg.audio && files[bg.audio]) {
     bgBlob = new Blob([files[bg.audio]], { type: bg.mime || 'audio/ogg' });
   }
-  return { data, blob: new Blob([sound], { type: 'audio/mpeg' }), bgBlob };
+  // Трек ознакомления: фраза один раз и пауза 50% (тоже вклеена в звук)
+  const pv = data.preview;
+  let pvBlob = null;
+  if (pv && pv.audio && files[pv.audio]) {
+    pvBlob = new Blob([files[pv.audio]], { type: pv.mime || 'audio/ogg' });
+  }
+  return { data, blob: new Blob([sound], { type: 'audio/mpeg' }), bgBlob, pvBlob };
 }
 
 // --- Меню уроков ---
@@ -5845,9 +5894,13 @@ async function openLesson(key) {
   stop();
   if (audioUrl) { URL.revokeObjectURL(audioUrl); audioUrl = null; }
   if (bgUrl) { URL.revokeObjectURL(bgUrl); bgUrl = null; }
+  if (pvUrl) { URL.revokeObjectURL(pvUrl); pvUrl = null; }
   bgAudio.pause();
   try { bgAudio.removeAttribute('src'); } catch (e) {}
+  pvAudio.pause();
+  try { pvAudio.removeAttribute('src'); } catch (e) {}
   backgroundMode = false;
+  previewBgMode = false;
   continuousMode = false;
   DATA = item.data;
   currentQuiz = null;
@@ -5860,6 +5913,13 @@ async function openLesson(key) {
     bgUrl = URL.createObjectURL(bgBlob);
     bgAudio.src = bgUrl;
     try { bgAudio.load(); } catch (e) {}
+  }
+  // Трек ознакомления — тоже заранее, у него своя пауза 50%
+  pvBlob = item.pvBlob || null;
+  if (pvBlob) {
+    pvUrl = URL.createObjectURL(pvBlob);
+    pvAudio.src = pvUrl;
+    try { pvAudio.load(); } catch (e) {}
   }
   loadMarks();
   loadHeard();              // прогресс прослушивания переживает закрытие плеера
@@ -5890,10 +5950,15 @@ function clearCurrent() {
   stop();
   if (audioUrl) { URL.revokeObjectURL(audioUrl); audioUrl = null; }
   if (bgUrl) { URL.revokeObjectURL(bgUrl); bgUrl = null; }
+  if (pvUrl) { URL.revokeObjectURL(pvUrl); pvUrl = null; }
   bgAudio.pause();
   try { bgAudio.removeAttribute('src'); } catch (e) {}
+  pvAudio.pause();
+  try { pvAudio.removeAttribute('src'); } catch (e) {}
   bgBlob = null;
+  pvBlob = null;
   backgroundMode = false;
+  previewBgMode = false;
   continuousMode = false;
   audio.removeAttribute('src');
   DATA = { title: '', key: '', duration: 0, phrases: [] };
@@ -6139,7 +6204,7 @@ async function syncFromManifest(manual) {
           // пересборки урока телефон мог сохранить старую копию под новым stamp.
           const stampQuery = '?s=' + encodeURIComponent(item.stamp || String(Date.now()));
           const r = await fetchLesson(item.file, stampQuery);
-          const { data, blob, bgBlob } = lessonFromZip(await readZip(await r.arrayBuffer()));
+          const { data, blob, bgBlob, pvBlob } = lessonFromZip(await readZip(await r.arrayBuffer()));
           data.key = key;
           // Пометки, сделанные на этом устройстве, важнее старых из файла
           const fav = have && typeof have.favorite === 'boolean' ? have.favorite : !!data.favorite;
@@ -6148,7 +6213,8 @@ async function syncFromManifest(manual) {
           const addedAt = have && have.added ? have.added : Date.now();
           // Закладки, поставленные на телефоне, могли ещё не уйти в файл
           if (have && have.data && Array.isArray(have.data.marks)) data.marks = have.data.marks;
-          await dbPut({ key, title: data.title || key, data, blob, bgBlob, stamp: item.stamp || '',
+          await dbPut({ key, title: data.title || key, data, blob, bgBlob, pvBlob,
+                        stamp: item.stamp || '',
                         file: item.file, favorite: fav, trashed, folder, added: addedAt,
                         quiz: !!item.quiz, quizStamp: String(item.quiz_stamp || '') });
           if (have) updated += 1; else addedCount += 1;
@@ -7176,8 +7242,9 @@ document.addEventListener('visibilitychange', () => {
 if ('mediaSession' in navigator) {
   navigator.mediaSession.setActionHandler('play', () => {
     if (backgroundMode) {
-      bgAudio.playbackRate = state.speed || 1;
-      bgAudio.play().then(() => { state.playing = true; }).catch(() => {});
+      const el = bgAudioEl();
+      el.playbackRate = state.speed || 1;
+      el.play().then(() => { state.playing = true; }).catch(() => {});
       return;
     }
     if (continuousMode) { state.playing = true; audio.play().catch(() => {}); return; }
@@ -7185,7 +7252,7 @@ if ('mediaSession' in navigator) {
   });
   navigator.mediaSession.setActionHandler('pause', () => {
     if (backgroundMode) {
-      bgAudio.pause();
+      bgAudioEl().pause();
       state.playing = false;
       setPlaying(false);
       return;
@@ -7211,7 +7278,7 @@ if ('mediaSession' in navigator) {
       if (backgroundMode) {
         const e = bgEntryAt(d.seekTime);
         if (e) {
-          try { bgAudio.currentTime = e.t0; } catch (err) {}
+          try { bgAudioEl().currentTime = e.t0; } catch (err) {}
           state.i = e.i;
           state.rep = Math.max(0, e.rep - 1);
           savePos();
@@ -7252,9 +7319,11 @@ const ARTWORK = (() => {
 function updateMediaPosition() {
   if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
   if (backgroundMode) {
-    const dur = Number(DATA.background && DATA.background.duration) || bgAudio.duration || 0;
+    const meta = bgMeta();
+    const el = bgAudioEl();
+    const dur = Number(meta && meta.duration) || el.duration || 0;
     if (!(dur > 0)) return;
-    const pos = Math.max(0, Math.min(dur, bgAudio.currentTime || 0));
+    const pos = Math.max(0, Math.min(dur, el.currentTime || 0));
     try {
       navigator.mediaSession.setPositionState({ duration: dur, position: pos, playbackRate: state.speed || 1 });
     } catch (e) {}
