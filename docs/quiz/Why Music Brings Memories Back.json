@@ -1,0 +1,76 @@
+{
+ "version": 2,
+ "lesson": "Why Music Brings Memories Back",
+ "title": "Why Music Brings Memories Back",
+ "stamp": 1796933647,
+ "n": 60,
+ "engine": "edge",
+ "voice": "en-GB-RyanNeural",
+ "questions": [
+  {
+   "id": "q1",
+   "type": "gist",
+   "text": "Why does a familiar song bring back a memory so strongly?",
+   "audio": "q1.mp3",
+   "points": [
+    "Music, emotion and memory are closely connected in the brain.",
+    "A song can bring back both what happened and how it felt.",
+    "It is about personal meaning and association, not musical quality."
+   ],
+   "phrases": [
+    11,
+    13,
+    16
+   ],
+   "model": "Music, emotion and memory involve closely connected brain systems, so a song can bring back not only what happened but how it felt. What matters is the personal meaning we've attached to it over time, not whether the song is objectively good.",
+   "model_audio": "a1.mp3"
+  },
+  {
+   "id": "q2",
+   "type": "detail",
+   "text": "Which parts of the brain are mentioned, and what does each one do?",
+   "audio": "q2.mp3",
+   "points": [
+    "The hippocampus helps organise memories.",
+    "The amygdala helps process emotional significance."
+   ],
+   "phrases": [
+    12
+   ],
+   "model": "The hippocampus helps organise memories, while the amygdala helps process emotional significance. Because music involves both, a song can create a rush of emotion before we understand why.",
+   "model_audio": "a2.mp3"
+  },
+  {
+   "id": "q3",
+   "type": "detail",
+   "text": "According to the text, how are memories actually stored?",
+   "audio": "q3.mp3",
+   "points": [
+    "They are not stored like photographs.",
+    "They are rebuilt from details, feelings, images and bits of information."
+   ],
+   "phrases": [
+    6,
+    7
+   ],
+   "model": "Memories aren't stored like photographs. Instead, they're rebuilt from details, feelings, images and bits of information, and later the same sound can bring those details back together.",
+   "model_audio": "a3.mp3"
+  },
+  {
+   "id": "q4",
+   "type": "inference",
+   "text": "Why can a song create a strong emotion before we understand the reason for it?",
+   "audio": "q4.mp3",
+   "points": [
+    "The brain systems for music, emotion and memory are closely connected.",
+    "Emotion can come before we explain the connection."
+   ],
+   "phrases": [
+    11,
+    14
+   ],
+   "model": "Because music, emotion and memory involve closely connected brain systems, a song can create a rush of emotion before we understand why. That's why we might smile or feel sad without knowing exactly why.",
+   "model_audio": "a4.mp3"
+  }
+ ]
+}
