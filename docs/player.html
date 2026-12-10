@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="aa5d12e589">
+<meta name="ss-build" content="6953c02225">
 <title>Lessons</title>
 <style>
   :root {
@@ -5169,9 +5169,14 @@ function downloadMarks() {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
-// Длительность и число фраз урока для списка: «2:14 · 12»
+// Подпись урока для списка: лейбл длины (SHORT/MEDIUM/LONG), а если его нет —
+// прежние длительность и число фраз («2:14 · 12»).
 function lessonMeta(item) {
   const data = (item && item.data) || {};
+  const label = String(data.length_label || '').trim().toLowerCase();
+  if (label === 'short' || label === 'medium' || label === 'long') {
+    return label.toUpperCase();
+  }
   const n = Array.isArray(data.phrases) ? data.phrases.length : 0;
   let d = Number(data.duration) || 0;
   if (!d && n) {
