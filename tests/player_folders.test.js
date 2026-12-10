@@ -133,6 +133,43 @@ setTimeout(() => {
         await wait(20);
         out.renamed = folders[0].name;
 
+        // Цвет папки: пункт «Color» → палитра → Teal
+        openFolderMenu(fid);
+        await wait(20);
+        const colorItem = Array.from(document.querySelectorAll('#menu-list .menu-item'))
+          .find(b => b.textContent === 'Color');
+        colorItem.click();
+        await wait(20);
+        out.colorTitle = document.getElementById('menu-title').textContent;
+        out.colorCount = document.querySelectorAll('#menu-list .menu-item').length;
+        Array.from(document.querySelectorAll('#menu-list .menu-item'))
+          .find(b => b.textContent === 'Teal').click();
+        await wait(30);
+        out.folderColor = folders[0].color;
+        const travelChip = Array.from(document.querySelectorAll('#folders .folder-chip'))
+          .find(x => x.textContent === 'Travel');
+        out.chipColor = travelChip ? travelChip.style.color : '';
+        out.chipBorder = travelChip ? travelChip.style.borderColor : '';
+        out.savedColor = (JSON.parse(localStorage.getItem('ss-player:folders') || '[]')[0] || {}).color;
+
+        // Свайп влево по уроку из папки → All
+        folderFilter = '';
+        refreshLessons();
+        const betaRow = Array.from(document.querySelectorAll('#lessons .lesson'))
+          .find(r => r.textContent.indexOf('Beta') >= 0);
+        out.rootAction = !!betaRow.querySelector('.lesson-action.root');
+        const betaInner = betaRow.querySelector('.lesson-inner');
+        const ptr = (type, x) => {
+          const e = new window.Event(type, { bubbles: true });
+          e.clientX = x; e.clientY = 100;
+          betaInner.dispatchEvent(e);
+        };
+        ptr('pointerdown', 220);
+        ptr('pointermove', 90);
+        ptr('pointerup', 90);
+        await wait(260);
+        out.swipeFolder = lessons.find(x => x.key === 'B').folder;
+
         // Удаление: уроки остаются, фильтр сбрасывается, чип исчезает
         folderFilter = fid;
         refreshLessons();
@@ -165,9 +202,16 @@ setTimeout(() => {
             && out.moveItems.some(x => x.indexOf('Basics') === 0)],
           ['current folder checked', out.moveChecked === true],
           ['no folder clears assignment', out.aUnfiled === true],
-          ['folder menu offers rename and delete',
-            out.folderMenu.join('|') === 'Rename folder|Delete folder'],
+          ['folder menu offers rename, color and delete',
+            out.folderMenu.join('|') === 'Rename folder|Color|Delete folder'],
           ['folder renamed', out.renamed === 'Travel'],
+          ['color picker opens', out.colorTitle === 'Folder color' && out.colorCount === 6],
+          ['folder color saved', out.folderColor === '#4ecdc4'],
+          ['chip uses folder color', /4ecdc4|78, 205, 196/i.test(out.chipColor || '')],
+          ['chip border uses folder color', /4ecdc4|78, 205, 196/i.test(out.chipBorder || '')],
+          ['color persisted locally', out.savedColor === '#4ecdc4'],
+          ['filed lesson shows All action', out.rootAction === true],
+          ['swipe left moves lesson to All', out.swipeFolder === ''],
           ['folder deleted', out.foldersAfterDelete === 0 && out.filterAfterDelete === true],
           ['all lessons stay after delete', out.allVisible === 2],
           ['chips after delete',

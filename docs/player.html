@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="3e95523906">
+<meta name="ss-build" content="aa5d12e589">
 <title>Lessons</title>
 <style>
   :root {
@@ -670,6 +670,8 @@
   .lesson-action svg { width: 17px; height: 17px; }
   .lesson-action.trash { left: 0; justify-content: flex-start; background: #c94f45; }
   .lesson-action.restore { right: 0; justify-content: flex-end; background: #2f8f83; }
+  /* Свайп влево в обычном списке: убрать урок из папки в All */
+  .lesson-action.root { right: 0; justify-content: flex-end; background: #2f8f83; }
   /* Название и счётчик — одна строка: счётчик прилеплен к названию справа.
      Строка тянется на всю ширину, поэтому метаданные и значок остаются справа. */
   .lesson-line {
@@ -4589,6 +4591,8 @@ const ICON = {
   folderPlus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6M9 14h6"/></svg>',
   pencil: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
   x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+  home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>',
+  palette: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="9" cy="9" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="9" r="1.2" fill="currentColor" stroke="none"/><circle cx="8.5" cy="14.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="14.5" cy="15" r="1.2" fill="currentColor" stroke="none"/></svg>',
 };
 
 // Фокус внутрь открытой шторки и возврат к кнопке при закрытии —
@@ -4951,7 +4955,8 @@ function loadFolders() {
     const a = JSON.parse(localStorage.getItem(FOLDERS_KEY) || '[]');
     if (Array.isArray(a)) {
       folders = a.filter(f => f && typeof f.id === 'string' && typeof f.name === 'string')
-        .map(f => ({ id: f.id, name: f.name }));
+        .map(f => ({ id: f.id, name: f.name,
+                     color: typeof f.color === 'string' ? f.color : '' }));
     }
   } catch (e) { folders = []; }
 }
@@ -5322,9 +5327,9 @@ window.addEventListener('resize', () => {
   }, 300);
 });
 
-// Свайп строки: вправо — в корзину, влево в корзине — вернуть.
-// Долгое нажатие — резервный способ без свайпа (доступность).
-function attachLessonRow(inner, key, inBin) {
+// Свайп строки: вправо — в корзину, влево — из папки в All.
+// В корзине свайп влево — вернуть. Долгое нажатие — резервный способ (доступность).
+function attachLessonRow(inner, key, inBin, canRoot) {
   const MAX = 112;
   let startX = 0, startY = 0, dx = 0, active = false, axis = null, moved = false;
   let pressTimer = null;
@@ -5371,8 +5376,9 @@ function attachLessonRow(inner, key, inBin) {
     moved = true;
     clearTimeout(pressTimer);
     pressTimer = null;
-    dx = inBin ? Math.min(0, x - startX) : Math.max(0, x - startX);
-    dx = Math.max(-MAX, Math.min(MAX, dx));
+    // В обычном списке тянем в обе стороны: вправо — Bin, влево — All
+    const leftLimit = inBin || canRoot ? -MAX : 0;
+    dx = Math.max(leftLimit, Math.min(MAX, x - startX));
     if (ev && ev.cancelable) ev.preventDefault();
     inner.style.transform = 'translateX(' + dx + 'px)';
   };
@@ -5382,14 +5388,19 @@ function attachLessonRow(inner, key, inBin) {
     pressTimer = null;
     if (!active) { reset(); return; }
     const threshold = 72;
-    const fire = inBin ? dx < -threshold : dx > threshold;
+    const fireRestore = inBin && dx < -threshold;
+    const fireTrash = !inBin && dx > threshold;
+    const fireRoot = !inBin && canRoot && dx < -threshold;
     if (moved) suppressUntil = Date.now() + 400;
-    if (fire) {
-      inner.style.transform = 'translateX(' + (inBin ? -MAX : MAX) + 'px)';
+    if (fireRestore || fireTrash || fireRoot) {
+      const to = fireTrash ? MAX : -MAX;
+      inner.style.transform = 'translateX(' + to + 'px)';
       active = false;
       axis = null;
       setTimeout(() => {
-        if (inBin) restoreLesson(key); else trashLesson(key);
+        if (fireRestore) restoreLesson(key);
+        else if (fireTrash) trashLesson(key);
+        else setLessonFolder(key, '');
       }, 120);
       return;
     }
@@ -5502,7 +5513,7 @@ function openMoveMenu(key) {
   openMenuSheet('Move to folder', items);
 }
 
-// Долгое нажатие на чип папки: переименовать или удалить
+// Долгое нажатие на чип папки: переименовать, сменить цвет или удалить
 function openFolderMenu(id) {
   const f = folderById(id);
   if (!f) return;
@@ -5514,9 +5525,66 @@ function openFolderMenu(id) {
         openFolderPrompt('Rename folder', f.name, name => renameFolder(id, name));
       },
     },
+    { icon: ICON.palette, label: 'Color',
+      run: () => openFolderColorMenu(id) },
     { icon: ICON.trash, label: 'Delete folder', danger: true,
       run: () => deleteFolder(id) },
   ]);
+}
+
+// Палитра обводки: базовый вариант — как сейчас, без своего цвета
+const FOLDER_COLORS = [
+  { value: '', name: 'Default' },
+  { value: '#f08a3c', name: 'Orange' },
+  { value: '#4ecdc4', name: 'Teal' },
+  { value: '#e8a04c', name: 'Yellow' },
+  { value: '#e05a4f', name: 'Red' },
+  { value: '#5aa9e6', name: 'Blue' },
+];
+
+function colorDot(value) {
+  if (!value) {
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="7"/></svg>';
+  }
+  const v = String(value);
+  return '<svg viewBox="0 0 24 24" fill="' + v + '" stroke="' + v
+    + '" stroke-width="1"><circle cx="12" cy="12" r="7"/></svg>';
+}
+
+// #rrggbb → rgba(...): подложка активного чипа в тон цвета папки
+function colorWithAlpha(hex, alpha) {
+  const m = /^#([0-9a-f]{6})$/i.exec(String(hex || ''));
+  if (!m) return '';
+  const n = parseInt(m[1], 16);
+  return 'rgba(' + ((n >> 16) & 255) + ', ' + ((n >> 8) & 255) + ', '
+    + (n & 255) + ', ' + alpha + ')';
+}
+
+function openFolderColorMenu(id) {
+  const f = folderById(id);
+  if (!f) return;
+  openMenuSheet('Folder color', FOLDER_COLORS.map(c => ({
+    icon: colorDot(c.value),
+    label: c.name,
+    checked: (f.color || '') === c.value,
+    run: () => setFolderColor(id, c.value),
+  })));
+}
+
+function setFolderColor(id, color) {
+  const f = folderById(id);
+  if (!f) return;
+  const value = FOLDER_COLORS.some(c => c.value === color) ? color : '';
+  if ((f.color || '') === value) return;
+  f.color = value;
+  foldersDirty = true;
+  saveFolders();
+  refreshLessons();
+  pushFolders().then(ok => {
+    if (ok) foldersDirty = false;
+    note(ok ? 'Folder color updated'
+      : 'Saved on this device. Add a token in settings to sync it.');
+  });
 }
 
 function openFolderPrompt(title, value, submit) {
@@ -5564,7 +5632,7 @@ function createFolder(name) {
   if (!clean) return null;
   const same = folders.find(f => f.name.toLowerCase() === clean.toLowerCase());
   if (same) return same;   // папка с таким именем уже есть — не плодим дубли
-  const f = { id: 'f' + Date.now().toString(36), name: clean };
+  const f = { id: 'f' + Date.now().toString(36), name: clean, color: '' };
   folders.push(f);
   foldersDirty = true;
   saveFolders();
@@ -5610,7 +5678,7 @@ async function pushFolders() {
   }
   const data = await readMarksRemote();
   if (!data) return false;
-  data.folders = folders.map(f => ({ id: f.id, name: f.name }));
+  data.folders = folders.map(f => ({ id: f.id, name: f.name, color: f.color || '' }));
   try {
     await ghPutFile(MARKS, new TextEncoder().encode(JSON.stringify(data, null, 1)),
       'Marks: folders');
@@ -5628,7 +5696,7 @@ async function setLessonFolder(key, folderId) {
   try { await dbPatch(key, { folder: id }); } catch (e) {}
   await loadLessons();
   refreshLessons();
-  const label = id ? '"' + folderById(id).name + '"' : 'No folder';
+  const label = id ? '"' + folderById(id).name + '"' : 'All';
   folderPending.add(key);
   if (!hasToken() || !gh.repo) {
     note('Saved on this device. Add a token in settings to sync folders.');
@@ -5656,13 +5724,23 @@ function renderFolderChips() {
   el.innerHTML = '';
   if (trashMode) return;
   const chips = [{ id: '', name: 'All' }];
-  folders.forEach(f => chips.push({ id: f.id, name: f.name }));
+  folders.forEach(f => chips.push({ id: f.id, name: f.name, color: f.color || '' }));
   chips.forEach(c => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'folder-chip' + (folderFilter === c.id ? ' on' : '');
     b.textContent = c.name;
     b.title = c.name;
+    // Свой цвет: обводка и название одним цветом, у выбранной — ярче
+    if (c.color) {
+      b.style.color = c.color;
+      b.style.borderColor = c.color;
+      if (folderFilter === c.id) {
+        b.style.background = colorWithAlpha(c.color, 0.12);
+      } else {
+        b.style.opacity = '.72';
+      }
+    }
     b.addEventListener('click', () => {
       folderFilter = c.id;
       refreshLessons();
@@ -5785,6 +5863,8 @@ function refreshLessons() {
     const action = document.createElement('div');
     const inner = document.createElement('div');
     inner.className = 'lesson-inner';
+    // Правое действие: свайп влево убирает урок из папки в All
+    let rootAction = null;
 
     const name = document.createElement('button');
     name.className = 'lesson-name';
@@ -5816,6 +5896,11 @@ function refreshLessons() {
     } else {
       action.className = 'lesson-action trash';
       action.innerHTML = ICON.trash + '<span>Bin</span>';
+      if (itemFolder(item)) {
+        rootAction = document.createElement('div');
+        rootAction.className = 'lesson-action root';
+        rootAction.innerHTML = ICON.home + '<span>All</span>';
+      }
 
       const star = document.createElement('button');
       star.className = 'lesson-star' + (isFav(item) ? ' on' : '');
@@ -5866,8 +5951,9 @@ function refreshLessons() {
       inner.appendChild(pr);
     }
     row.appendChild(action);
+    if (rootAction) row.appendChild(rootAction);
     row.appendChild(inner);
-    attachLessonRow(inner, item.key, trashMode);
+    attachLessonRow(inner, item.key, trashMode, !!rootAction);
     lessonsEl.appendChild(row);
   });
   startListMarquee();
@@ -6541,9 +6627,11 @@ async function syncMarksFromFile() {
   if (!foldersDirty && Array.isArray(remote.folders)) {
     const next = remote.folders
       .filter(f => f && typeof f.id === 'string' && typeof f.name === 'string')
-      .map(f => ({ id: f.id, name: f.name }));
+      .map(f => ({ id: f.id, name: f.name,
+                   color: typeof f.color === 'string' ? f.color : '' }));
     const same = next.length === folders.length
-      && next.every((f, i) => f.id === folders[i].id && f.name === folders[i].name);
+      && next.every((f, i) => f.id === folders[i].id && f.name === folders[i].name
+        && (f.color || '') === (folders[i].color || ''));
     if (!same) {
       folders = next;
       saveFolders();
