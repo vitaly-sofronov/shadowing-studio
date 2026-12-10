@@ -146,12 +146,42 @@ setTimeout(() => {
 
         // Список папок переживает перезагрузку страницы
         out.savedFolders = JSON.parse(localStorage.getItem('ss-player:folders') || '[]').length;
+
+        const checks = [
+          ['empty list shows All and +',
+            JSON.stringify(out.chipsEmpty) === JSON.stringify(['All', '+'])],
+          ['folder created', out.folderCount === 1 && out.folderName === 'Basics'],
+          ['chips have no Unfiled group',
+            JSON.stringify(out.chipsAfterCreate) === JSON.stringify(['All', 'Basics', '+'])],
+          ['new folder selected', out.filterAfterCreate === true],
+          ['lesson moved to folder', out.bFolder === true],
+          ['folder filter shows only its lesson',
+            JSON.stringify(out.visibleInFolder) === JSON.stringify(['Beta'])],
+          ['no Unfiled chip', out.noUnfiled === true],
+          ['long-press opens folder menu', out.chipHoldMenu === 'Basics'],
+          ['lesson menu opens', out.menuOpen === true && out.menuTitle === 'Alpha'],
+          ['move menu lists folders',
+            out.moveItems.indexOf('New folder…') >= 0
+            && out.moveItems.some(x => x.indexOf('Basics') === 0)],
+          ['current folder checked', out.moveChecked === true],
+          ['no folder clears assignment', out.aUnfiled === true],
+          ['folder menu offers rename and delete',
+            out.folderMenu.join('|') === 'Rename folder|Delete folder'],
+          ['folder renamed', out.renamed === 'Travel'],
+          ['folder deleted', out.foldersAfterDelete === 0 && out.filterAfterDelete === true],
+          ['all lessons stay after delete', out.allVisible === 2],
+          ['chips after delete',
+            JSON.stringify(out.chipsAfterDelete) === JSON.stringify(['All', '+'])],
+          ['folders saved locally', out.savedFolders === 0],
+        ];
+        out.checks = checks.map(x => x[0] + ': ' + (x[1] ? 'ok' : 'FAIL'));
+        out.failedChecks = checks.filter(x => !x[1]).map(x => x[0]);
         return out;
       };
     `);
     dom.window.__runFoldersTest().then(out => {
       console.log(JSON.stringify(out, null, 1));
-      process.exit(0);
+      process.exit(out.failedChecks && out.failedChecks.length ? 1 : 0);
     }).catch(e => {
       console.error('TEST FAILED:', e && e.stack || e);
       process.exit(1);

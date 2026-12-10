@@ -3566,7 +3566,7 @@ let sortMode = 'added'; // 'added' — по времени добавления,
 // Папки уроков: список лежит в localStorage и уходит в marks.json вместе
 // с пометками. В уроке хранится только id папки; удалённая папка = «без папки».
 let folders = [];       // [{id, name}] — порядок чипов
-let folderFilter = '';  // '' — все, '__none' — без папки, иначе id папки
+let folderFilter = '';  // '' — все уроки, иначе id папки
 let foldersDirty = false; // список папок изменён и ещё не записан в GitHub
 const FOLDERS_KEY = 'ss-player:folders';
 const folderPending = new Set();   // уроки, чья папка ещё не ушла в marks.json
@@ -6712,9 +6712,6 @@ function renderFolderChips() {
   if (trashMode) return;
   const chips = [{ id: '', name: 'All' }];
   folders.forEach(f => chips.push({ id: f.id, name: f.name }));
-  if (folders.length && lessons.some(x => !isTrashed(x) && !itemFolder(x))) {
-    chips.push({ id: '__none', name: 'Unfiled' });
-  }
   chips.forEach(c => {
     const b = document.createElement('button');
     b.type = 'button';
@@ -6744,7 +6741,7 @@ function renderFolderChips() {
 
 // Долгое нажатие на чип: та же логика, что у строк уроков
 function attachFolderChipHold(chip, id) {
-  if (!id || id === '__none') return;
+  if (!id) return;
   let timer = null, sx = 0, sy = 0, suppress = 0;
   const clear = () => { if (timer) { clearTimeout(timer); timer = null; } };
   chip.addEventListener('pointerdown', e => {
@@ -6782,10 +6779,8 @@ function refreshLessons() {
   const favs = lessons.filter(x => !isTrashed(x) && isFav(x));
   // Фильтр избранного не должен оставлять пустой список без возможности выйти
   if (favOnly && !favs.length) favOnly = false;
-  // Удалённая папка или опустевшая группа «Unfiled» — возвращаемся ко всем
-  if (folderFilter && folderFilter !== '__none' && !folderById(folderFilter)) folderFilter = '';
-  if (folderFilter === '__none'
-      && !lessons.some(x => !isTrashed(x) && !itemFolder(x))) folderFilter = '';
+  // Удалённая папка — возвращаемся ко всем
+  if (folderFilter && !folderById(folderFilter)) folderFilter = '';
 
   titleEl.textContent = trashMode ? 'Bin' : 'Lessons';
   favBtn.hidden = trashMode;
@@ -6819,8 +6814,7 @@ function refreshLessons() {
   lessonsEl.innerHTML = '';
   let list = trashMode ? trashed
     : lessons.filter(x => !isTrashed(x) && (!favOnly || isFav(x))
-        && (!folderFilter || (folderFilter === '__none'
-          ? !itemFolder(x) : itemFolder(x) === folderFilter)));
+        && (!folderFilter || itemFolder(x) === folderFilter));
   if (sortMode === 'plays' && !trashMode) {
     list = list.slice().sort((a, b) => playCount(a.key) - playCount(b.key)
       || (b.added || 0) - (a.added || 0));
@@ -6833,7 +6827,6 @@ function refreshLessons() {
     d.className = 'empty';
     d.textContent = trashMode ? 'Trash is empty.'
       : favOnly ? 'No favorite lessons.'
-      : folderFilter === '__none' ? 'No unfiled lessons.'
       : folderFilter ? 'This folder is empty. Long-press a lesson to move it here.'
       : 'No lessons yet. Tap "Add".';
     lessonsEl.appendChild(d);
@@ -7609,7 +7602,7 @@ async function syncMarksFromFile() {
     if (!same) {
       folders = next;
       saveFolders();
-      if (folderFilter && folderFilter !== '__none' && !folderById(folderFilter)) folderFilter = '';
+      if (folderFilter && !folderById(folderFilter)) folderFilter = '';
       changed += 1;
     }
   }
