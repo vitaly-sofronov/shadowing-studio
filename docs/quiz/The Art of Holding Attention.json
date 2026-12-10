@@ -1,0 +1,84 @@
+{
+ "version": 2,
+ "lesson": "The Art of Holding Attention",
+ "title": "The Art of Holding Attention",
+ "stamp": 1796933252,
+ "n": 63,
+ "engine": "edge",
+ "voice": "en-GB-RyanNeural",
+ "questions": [
+  {
+   "id": "q1",
+   "type": "gist",
+   "text": "According to the lesson, what does good storytelling mainly depend on?",
+   "audio": "q1.mp3",
+   "points": [
+    "Controlling the audience's attention",
+    "Raising a question early and building towards a moment",
+    "Holding something back while giving clues"
+   ],
+   "phrases": [
+    5,
+    8,
+    26,
+    62
+   ],
+   "model": "In the end, storytelling comes down to controlling attention. A strong story raises a question early and builds towards a moment that matters. It also holds something back without confusing the viewer.",
+   "model_audio": "a1.mp3"
+  },
+  {
+   "id": "q2",
+   "type": "detail",
+   "text": "Why does the lesson say a pause can be useful in a scene?",
+   "audio": "q2.mp3",
+   "points": [
+    "It lets an emotion land before the next image",
+    "It shows that a slow scene may be slow for a reason",
+    "Tension needs room to grow"
+   ],
+   "phrases": [
+    11,
+    16,
+    17
+   ],
+   "model": "A pause can let an emotion land before the next image appears. Sometimes a scene feels slow for a reason, because tension needs room to grow. So good editing isn't simply about removing pauses.",
+   "model_audio": "a2.mp3"
+  },
+  {
+   "id": "q3",
+   "type": "detail",
+   "text": "What problems does the lesson mention that can make the audience feel something is off?",
+   "audio": "q3.mp3",
+   "points": [
+    "A scene repeats information",
+    "The next moment arrives too early",
+    "Scenes don't lead anywhere"
+   ],
+   "phrases": [
+    18,
+    19,
+    20
+   ],
+   "model": "The audience may sense something's off without knowing why. Maybe a scene repeats information, or the next moment arrives too early. The story also falls down when its scenes don't lead anywhere.",
+   "model_audio": "a3.mp3"
+  },
+  {
+   "id": "q4",
+   "type": "inference",
+   "text": "Why does the lesson say the final moment should feel surprising yet earned?",
+   "audio": "q4.mp3",
+   "points": [
+    "It creates emotional satisfaction",
+    "The clues the audience followed suddenly fit together",
+    "It is the emotional payoff of the story"
+   ],
+   "phrases": [
+    23,
+    24,
+    25
+   ],
+   "model": "A good story gives the audience clues to follow, so the ending can feel surprising yet earned. That's the emotional payoff, when the pieces suddenly fit together. The satisfaction comes because the audience was given enough to follow.",
+   "model_audio": "a4.mp3"
+  }
+ ]
+}
