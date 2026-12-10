@@ -183,11 +183,13 @@
  "folders": [
   {
    "id": "fmxh8p633",
-   "name": "Новое"
+   "name": "Новое",
+   "color": "#4ecdc4"
   },
   {
    "id": "fmxhlcaxj",
-   "name": "Favorite"
+   "name": "Favorite",
+   "color": ""
   }
  ]
 }
