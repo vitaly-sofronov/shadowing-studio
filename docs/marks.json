@@ -2,7 +2,7 @@
  "version": 1,
  "lessons": {
   "Knowing a Little About a Lot": {
-   "favorite": false
+   "favorite": true
   },
   "GPT - The Small Things That Make a Family": {
    "marks": [
@@ -167,7 +167,7 @@
    "n": 75
   },
   "Retelling English Texts in Your Own Words": {
-   "favorite": false
+   "favorite": true
   },
   "I've Been Meaning To The Intentions We Keep Putting Off": {
    "folder": "fmxh8p633"
@@ -190,6 +190,12 @@
   },
   "Why Unexpected Things Make Us Laugh": {
    "folder": "fmxhlcaxj"
+  },
+  "Money The Bits Nobody Teaches You": {
+   "favorite": false
+  },
+  "Wisdom in Thirty Words": {
+   "favorite": false
   }
  },
  "folders": [
