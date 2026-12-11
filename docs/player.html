@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="6953c02225">
+<meta name="ss-build" content="756509b482">
 <title>Lessons</title>
 <style>
   :root {
@@ -17,7 +17,15 @@
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   [hidden] { display: none !important; }
-  html, body { margin: 0; height: 100%; touch-action: manipulation; }
+  html, body {
+    margin: 0; height: 100%; touch-action: manipulation;
+    /* Текст интерфейса не выделяется долгим нажатием: меню и свайпы важнее */
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  }
+  /* Поля ввода — исключение: в них текст должен выделяться как обычно */
+  input, textarea, select, [contenteditable="true"] {
+    -webkit-user-select: text; user-select: text; -webkit-touch-callout: default;
+  }
   body {
     background: var(--bg); color: var(--text);
     font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -660,18 +668,20 @@
     transition: transform .18s ease; will-change: transform;
   }
   .lesson-inner.dragging { transition: none; }
-  /* Действие под строкой: слева «в корзину», справа «вернуть» */
+  /* Действие под строкой: слева «в корзину», справа «вернуть».
+     Цветных подложек нет — при свайпе видна только иконка действия. */
   .lesson-action {
     position: absolute; top: 0; bottom: 0; width: 112px;
     display: flex; align-items: center; gap: 8px; padding: 0 16px;
-    color: #fff; font-size: 10px; font-weight: 700;
+    color: var(--muted); font-size: 10px; font-weight: 700;
     letter-spacing: .08em; text-transform: uppercase; pointer-events: none;
+    background: transparent;
   }
   .lesson-action svg { width: 17px; height: 17px; }
-  .lesson-action.trash { left: 0; justify-content: flex-start; background: #c94f45; }
-  .lesson-action.restore { right: 0; justify-content: flex-end; background: #2f8f83; }
+  .lesson-action.trash { left: 0; justify-content: flex-start; color: #c94f45; }
+  .lesson-action.restore { right: 0; justify-content: flex-end; color: #4ecdc4; }
   /* Свайп влево в обычном списке: убрать урок из папки в All */
-  .lesson-action.root { right: 0; justify-content: flex-end; background: #2f8f83; }
+  .lesson-action.root { right: 0; justify-content: flex-end; color: var(--accent); }
   /* Название и счётчик — одна строка: счётчик прилеплен к названию справа.
      Строка тянется на всю ширину, поэтому метаданные и значок остаются справа. */
   .lesson-line {
@@ -798,6 +808,50 @@
   }
   .menu-item.danger { color: #e05c5c; border-color: rgba(224, 92, 92, .35); }
   .menu-item.danger svg { color: #e05c5c; }
+
+  /* Предпросмотр текста: быстро глянуть, что внутри, и решить — оставить или удалить */
+  .preview-body { height: 76vh; max-height: 76vh; }
+  .preview-title {
+    flex: 0 0 auto; padding: 0 0 4px; text-align: center; font-size: 16px;
+    font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .preview-meta {
+    flex: 0 0 auto; padding: 0 0 10px; text-align: center;
+    font-size: 11px; color: var(--muted); letter-spacing: .02em;
+  }
+  .preview-list {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    scrollbar-width: none; -ms-overflow-style: none;
+  }
+  .preview-list::-webkit-scrollbar { width: 0; height: 0; }
+  .preview-line {
+    width: 100%; display: flex; align-items: flex-start; gap: 10px;
+    padding: 9px 2px; border: 0; border-bottom: 1px solid var(--line);
+    background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+  }
+  .preview-line:last-child { border-bottom: 0; }
+  .preview-line:active { background: var(--line); }
+  .preview-num {
+    flex: 0 0 24px; padding-top: 3px; text-align: right; font-size: 11px;
+    color: var(--muted); font-variant-numeric: tabular-nums;
+  }
+  .preview-text { flex: 1 1 auto; min-width: 0; font-size: 14px; line-height: 1.4; }
+  .preview-ru { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); }
+  .preview-actions { flex: 0 0 auto; display: flex; gap: 10px; padding-top: 12px; }
+  .preview-actions button {
+    min-height: 44px; border-radius: 12px; font: inherit; font-size: 14px; cursor: pointer;
+  }
+  .preview-open {
+    flex: 1 1 auto; border: 1px solid var(--accent); background: var(--accent);
+    color: var(--accent-ink); font-weight: 700;
+  }
+  .preview-open:active { opacity: .85; }
+  .preview-delete {
+    flex: 0 0 auto; padding: 0 16px; border: 1px solid rgba(224, 92, 92, .45);
+    background: transparent; color: #e05c5c;
+  }
+  .preview-delete:active { background: rgba(224, 92, 92, .12); }
+  .preview-empty { padding: 18px 4px; color: var(--muted); font-size: 13px; }
 
   /* Ввод имени папки: та же шторка, но с полем и двумя кнопками */
   .prompt-body { max-height: none; }
@@ -1140,6 +1194,19 @@
   </div>
 </div>
 
+<div class="sheet" id="preview-sheet" role="dialog" aria-modal="true" aria-label="Lesson text">
+  <div class="sheet-body preview-body">
+    <div class="grab" id="preview-grab"></div>
+    <div class="preview-title" id="preview-title"></div>
+    <div class="preview-meta" id="preview-meta"></div>
+    <div class="preview-list" id="preview-list"></div>
+    <div class="preview-actions">
+      <button class="preview-open" id="preview-open" type="button">Open lesson</button>
+      <button class="preview-delete" id="preview-delete" type="button">Move to bin</button>
+    </div>
+  </div>
+</div>
+
 <div class="sheet" id="prompt-sheet" role="dialog" aria-modal="true" aria-label="Folder name">
   <div class="sheet-body prompt-body">
     <div class="grab" id="prompt-grab"></div>
@@ -1177,6 +1244,7 @@ const titlePlays = document.getElementById('title-plays');
 const eyeBtn = document.getElementById('eye');
 const loopBtn = document.getElementById('loop');
 const sheet = document.getElementById('sheet');
+const previewSheet = document.getElementById('preview-sheet');
 const lessonsEl = document.getElementById('lessons');
 const fileInput = document.getElementById('file');
 
@@ -4584,6 +4652,7 @@ const ICON = {
   star: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
   trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>',
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>',
+  eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
   skull: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a8 8 0 0 0-8 8c0 2.6 1.2 4.4 3 5.6V19a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3.4c1.8-1.2 3-3 3-5.6a8 8 0 0 0-8-8z"/><circle cx="9" cy="11" r="1.4"/><circle cx="15" cy="11" r="1.4"/><path d="M10 20v-2M14 20v-2"/></svg>',
   mark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg>',
   practice: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>',
@@ -4711,7 +4780,7 @@ function sheetDrag(overlay, body, grab, onClose, onSwipeRight, onSwipeLeft) {
 
   // Тянем за содержимое; вниз — только когда список прокручен в самый верх
   body.addEventListener('touchstart', e => {
-    const list = e.target.closest('.lessons, .marks-list, .settings, .menu-list');
+    const list = e.target.closest('.lessons, .marks-list, .settings, .menu-list, .preview-list');
     begin(e.touches[0].clientX, e.touches[0].clientY, !(list && list.scrollTop > 0));
   }, { passive: true });
   body.addEventListener('touchmove', e => {
@@ -4812,7 +4881,7 @@ document.addEventListener('touchstart', e => {
   const y = e.touches[0].clientY;
   const nearBottom = y > window.innerHeight * 0.85;
   const anyOpen = sheet.classList.contains('shown') || marksSheet.classList.contains('shown')
-    || settingsSheet.classList.contains('shown');
+    || settingsSheet.classList.contains('shown') || previewSheet.classList.contains('shown');
   pullStart = (nearBottom && !anyOpen) ? y : null;
 }, { passive: true });
 document.addEventListener('touchmove', e => {
@@ -5483,11 +5552,110 @@ function closeMenuSheet() {
   }, 220);
 }
 
+// --- Предпросмотр текста урока -------------------------------------------
+// Быстро глянуть, что внутри, и решить: открыть урок или убрать в корзину.
+// Данные уже в памяти (IndexedDB), поэтому открывается мгновенно и офлайн.
+let previewKey = null;
+
+function openPreviewSheet(key) {
+  const item = lessons.find(x => x.key === key);
+  if (!item) return;
+  previewKey = key;
+  closeMenuSheet();
+  const data = item.data || {};
+  const phrases = Array.isArray(data.phrases) ? data.phrases : [];
+  document.getElementById('preview-title').textContent = item.title || key;
+  const parts = [];
+  const label = String(data.length_label || '').toLowerCase();
+  if (label === 'short' || label === 'medium' || label === 'long') {
+    parts.push(label.toUpperCase());
+  } else if (Number(data.duration) > 0) {
+    parts.push(fmt(Number(data.duration)));
+  }
+  if (phrases.length) {
+    parts.push(phrases.length + (phrases.length === 1 ? ' phrase' : ' phrases'));
+  }
+  if (item.quiz) parts.push('Practice');
+  document.getElementById('preview-meta').textContent = parts.join(' · ');
+  const list = document.getElementById('preview-list');
+  list.innerHTML = '';
+  if (!phrases.length) {
+    const empty = document.createElement('div');
+    empty.className = 'preview-empty';
+    empty.textContent = 'This lesson has no text.';
+    list.appendChild(empty);
+  } else {
+    const frag = document.createDocumentFragment();
+    phrases.forEach((p, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'preview-line';
+      const num = document.createElement('span');
+      num.className = 'preview-num';
+      num.textContent = String(i + 1);
+      const txt = document.createElement('span');
+      txt.className = 'preview-text';
+      const en = document.createElement('span');
+      en.textContent = p.en || '';
+      txt.appendChild(en);
+      const ru = String(p.ru || '').trim();
+      if (ru) {
+        const sub = document.createElement('span');
+        sub.className = 'preview-ru';
+        sub.textContent = ru;
+        txt.appendChild(sub);
+      }
+      b.appendChild(num);
+      b.appendChild(txt);
+      // Тап по фразе — урок откроется сразу на ней
+      b.addEventListener('click', () => {
+        closePreview();
+        closeSheet();
+        openLesson(key, i);
+      });
+      frag.appendChild(b);
+    });
+    list.appendChild(frag);
+  }
+  const del = document.getElementById('preview-delete');
+  del.textContent = item.trashed ? 'Delete forever' : 'Move to bin';
+  previewSheet.classList.add('open');
+  requestAnimationFrame(() => {
+    previewSheet.classList.add('shown');
+    focusSheetBody(previewSheet);
+  });
+}
+
+function closePreview() {
+  previewSheet.classList.remove('shown');
+  setTimeout(() => {
+    if (!previewSheet.classList.contains('shown')) previewSheet.classList.remove('open');
+  }, 260);
+}
+
+document.getElementById('preview-open').addEventListener('click', () => {
+  const key = previewKey;
+  closePreview();
+  if (!key) return;
+  closeSheet();
+  openLesson(key);
+});
+
+document.getElementById('preview-delete').addEventListener('click', () => {
+  const key = previewKey;
+  const item = lessons.find(x => x.key === key);
+  closePreview();
+  if (!key) return;
+  if (item && item.trashed) killLesson(key);
+  else trashLesson(key);
+});
+
 // Долгое нажатие на урок: переместить в папку или отправить в корзину
 function openLessonMenu(key) {
   const item = lessons.find(x => x.key === key);
   if (!item) return;
   openMenuSheet(item.title || key, [
+    { icon: ICON.eye, label: 'Preview text', run: () => openPreviewSheet(key) },
     { icon: ICON.folder, label: 'Move to folder…', run: () => openMoveMenu(key) },
     { icon: ICON.trash, label: 'Move to bin', danger: true, run: () => trashLesson(key) },
   ]);
@@ -5972,7 +6140,7 @@ async function loadLessons() {
   }
 }
 
-async function openLesson(key) {
+async function openLesson(key, startAt) {
   const item = lessons.find(x => x.key === key);
   if (!item) return;
   stop();
@@ -6008,7 +6176,13 @@ async function openLesson(key) {
   loadMarks();
   loadHeard();              // прогресс прослушивания переживает закрытие плеера
   state.preview = false;    // режим ознакомления не запоминаем
-  state.i = loadPos(key);   // возвращаемся на фразу, где остановились
+  if (Number.isInteger(startAt)) {
+    // Открытие с конкретной фразы (например, из предпросмотра текста)
+    const last = Math.max(0, (Array.isArray(DATA.phrases) ? DATA.phrases.length : 0) - 1);
+    state.i = Math.max(0, Math.min(startAt, last));
+  } else {
+    state.i = loadPos(key);   // возвращаемся на фразу, где остановились
+  }
   state.rep = 0;
   state.phase = 'speech';
   try { localStorage.setItem(LAST_KEY, key); } catch (e) {}
@@ -6925,6 +7099,7 @@ document.addEventListener('keydown', e => {
   if (practice.open) { closePractice(); return; }
   const pop = document.getElementById('done-pop');
   if (pop && !pop.hidden) { hideDonePopup(); return; }
+  if (previewSheet.classList.contains('shown')) { closePreview(); return; }
   const ms = document.getElementById('marks-sheet');
   if (ms && ms.classList.contains('shown')) { closeMarks(); return; }
   if (settingsSheet.classList.contains('shown')) { closeSettings(); return; }
@@ -7013,6 +7188,9 @@ marksSheet.addEventListener('click', e => { if (e.target === marksSheet) closeMa
 menuSheet.addEventListener('click', e => { if (e.target === menuSheet) closeMenuSheet(); });
 sheetDrag(menuSheet, menuSheet.querySelector('.sheet-body'),
   document.getElementById('menu-grab'), closeMenuSheet);
+previewSheet.addEventListener('click', e => { if (e.target === previewSheet) closePreview(); });
+sheetDrag(previewSheet, previewSheet.querySelector('.sheet-body'),
+  document.getElementById('preview-grab'), closePreview);
 promptSheet.addEventListener('click', e => { if (e.target === promptSheet) closePrompt(); });
 sheetDrag(promptSheet, promptSheet.querySelector('.sheet-body'),
   document.getElementById('prompt-grab'), closePrompt);

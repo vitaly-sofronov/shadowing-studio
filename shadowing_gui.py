@@ -125,9 +125,16 @@ DEFAULTS = {
     "add_player": True,
     "vlc_out": "",
     "player_out": "",
+    "lesson_out": "",
     "player_font": 30, "player_speed": 1.0, "player_show_wipa": False,
     "fav_voices": [],
     "hidden_input_files": [],
+    "input_files": [],
+    "filter_mode": "Все",
+    "search_query": "",
+    "win_geometry": "",
+    "win_zoomed": False,
+    "uploaded_map": {},
     "github_repo": GITHUB_DEFAULT_REPO,
     "github_branch": GITHUB_DEFAULT_BRANCH,
     "github_dir": GITHUB_DEFAULT_DIR,
@@ -470,7 +477,11 @@ def github_api(token, method, url, payload=None, timeout=60):
             msg = "репозиторий не найден или у токена нет к нему доступа"
         raise GitHubError(f"{e.code}: {msg}") from None
     except urllib.error.URLError as e:
-        raise GitHubError(f"нет связи с GitHub ({e.reason})") from None
+        reason = str(getattr(e, "reason", e))
+        hint = " — таймаут отправки, повторите" if "timed out" in reason.lower() else ""
+        raise GitHubError(f"нет связи с GitHub ({reason}){hint}") from None
+    except TimeoutError as e:
+        raise GitHubError(f"нет связи с GitHub (таймаут: {e}) — повторите") from None
 
 
 def git_blob_sha(content):
@@ -483,31 +494,64 @@ def git_blob_sha(content):
     return h.hexdigest()
 
 
-def github_put_file(token, repo, branch, path, content, message):
+def github_put_file(token, repo, branch, path, content, message, attempts=3):
     """Создаёт или обновляет файл в репозитории (contents API, base64).
 
     Если содержимое не изменилось, PUT не делается: GitHub не создаёт
     пустой коммит, а конвейер не тратит запросы.
+
+    Большие уроки (~25 МБ → ~35 МБ base64) на медленном канале не
+    укладываются в фиксированный таймаут, поэтому таймаут растёт с размером,
+    а обрыв связи повторяется. Перед повтором читаем sha: если запись всё-таки
+    прошла, не дублируем её, а считаем успехом.
     """
     if isinstance(content, str):
         content = content.encode("utf-8")
     url = f"https://api.github.com/repos/{repo}/contents/{urllib.parse.quote(path)}"
+    ref = f"{url}?ref={urllib.parse.quote(branch)}"
+    blob_sha = git_blob_sha(content)
     sha = None
     try:
-        code, info = github_api(token, "GET", f"{url}?ref={urllib.parse.quote(branch)}")
+        code, info = github_api(token, "GET", ref)
         if code == 200 and isinstance(info, dict):
             sha = info.get("sha")
     except GitHubError as e:
         if not str(e).startswith("404"):
             raise
-    if sha and sha == git_blob_sha(content):
+    if sha and sha == blob_sha:
         return False
-    payload = {"message": message, "branch": branch,
-               "content": base64.b64encode(content).decode("ascii")}
-    if sha:
-        payload["sha"] = sha
-    github_api(token, "PUT", url, payload)
-    return True
+    # Базовый таймаут 60 с, плюс запас на отправку: с запасом до 10 минут.
+    put_timeout = min(600, max(150, 60 + len(content) // 80_000))
+    last = None
+    for attempt in range(attempts):
+        payload = {"message": message, "branch": branch,
+                   "content": base64.b64encode(content).decode("ascii")}
+        if sha:
+            payload["sha"] = sha
+        try:
+            github_api(token, "PUT", url, payload, timeout=put_timeout)
+            return True
+        except GitHubError as e:
+            last = e
+            msg = str(e)
+            # Ошибки доступа и валидации повтором не лечатся
+            if msg.startswith(("401", "403", "404")):
+                raise
+            if not (msg.startswith("нет связи") or msg.startswith(("409", "422"))):
+                raise
+            time.sleep(2 + attempt * 4)
+            # Обрыв мог случиться уже после записи: перечитываем файл
+            try:
+                code, info = github_api(token, "GET", ref)
+            except GitHubError as ge:
+                if str(ge).startswith("404"):
+                    info = None
+                else:
+                    continue
+            if isinstance(info, dict) and info.get("sha") == blob_sha:
+                return True
+            sha = info.get("sha") if isinstance(info, dict) else None
+    raise last
 
 
 def github_delete_file(token, repo, branch, path, message):
@@ -1072,7 +1116,15 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   [hidden] { display: none !important; }
-  html, body { margin: 0; height: 100%; touch-action: manipulation; }
+  html, body {
+    margin: 0; height: 100%; touch-action: manipulation;
+    /* Текст интерфейса не выделяется долгим нажатием: меню и свайпы важнее */
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  }
+  /* Поля ввода — исключение: в них текст должен выделяться как обычно */
+  input, textarea, select, [contenteditable="true"] {
+    -webkit-user-select: text; user-select: text; -webkit-touch-callout: default;
+  }
   body {
     background: var(--bg); color: var(--text);
     font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -1715,18 +1767,20 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
     transition: transform .18s ease; will-change: transform;
   }
   .lesson-inner.dragging { transition: none; }
-  /* Действие под строкой: слева «в корзину», справа «вернуть» */
+  /* Действие под строкой: слева «в корзину», справа «вернуть».
+     Цветных подложек нет — при свайпе видна только иконка действия. */
   .lesson-action {
     position: absolute; top: 0; bottom: 0; width: 112px;
     display: flex; align-items: center; gap: 8px; padding: 0 16px;
-    color: #fff; font-size: 10px; font-weight: 700;
+    color: var(--muted); font-size: 10px; font-weight: 700;
     letter-spacing: .08em; text-transform: uppercase; pointer-events: none;
+    background: transparent;
   }
   .lesson-action svg { width: 17px; height: 17px; }
-  .lesson-action.trash { left: 0; justify-content: flex-start; background: #c94f45; }
-  .lesson-action.restore { right: 0; justify-content: flex-end; background: #2f8f83; }
+  .lesson-action.trash { left: 0; justify-content: flex-start; color: #c94f45; }
+  .lesson-action.restore { right: 0; justify-content: flex-end; color: #4ecdc4; }
   /* Свайп влево в обычном списке: убрать урок из папки в All */
-  .lesson-action.root { right: 0; justify-content: flex-end; background: #2f8f83; }
+  .lesson-action.root { right: 0; justify-content: flex-end; color: var(--accent); }
   /* Название и счётчик — одна строка: счётчик прилеплен к названию справа.
      Строка тянется на всю ширину, поэтому метаданные и значок остаются справа. */
   .lesson-line {
@@ -1853,6 +1907,50 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   }
   .menu-item.danger { color: #e05c5c; border-color: rgba(224, 92, 92, .35); }
   .menu-item.danger svg { color: #e05c5c; }
+
+  /* Предпросмотр текста: быстро глянуть, что внутри, и решить — оставить или удалить */
+  .preview-body { height: 76vh; max-height: 76vh; }
+  .preview-title {
+    flex: 0 0 auto; padding: 0 0 4px; text-align: center; font-size: 16px;
+    font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .preview-meta {
+    flex: 0 0 auto; padding: 0 0 10px; text-align: center;
+    font-size: 11px; color: var(--muted); letter-spacing: .02em;
+  }
+  .preview-list {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    scrollbar-width: none; -ms-overflow-style: none;
+  }
+  .preview-list::-webkit-scrollbar { width: 0; height: 0; }
+  .preview-line {
+    width: 100%; display: flex; align-items: flex-start; gap: 10px;
+    padding: 9px 2px; border: 0; border-bottom: 1px solid var(--line);
+    background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+  }
+  .preview-line:last-child { border-bottom: 0; }
+  .preview-line:active { background: var(--line); }
+  .preview-num {
+    flex: 0 0 24px; padding-top: 3px; text-align: right; font-size: 11px;
+    color: var(--muted); font-variant-numeric: tabular-nums;
+  }
+  .preview-text { flex: 1 1 auto; min-width: 0; font-size: 14px; line-height: 1.4; }
+  .preview-ru { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); }
+  .preview-actions { flex: 0 0 auto; display: flex; gap: 10px; padding-top: 12px; }
+  .preview-actions button {
+    min-height: 44px; border-radius: 12px; font: inherit; font-size: 14px; cursor: pointer;
+  }
+  .preview-open {
+    flex: 1 1 auto; border: 1px solid var(--accent); background: var(--accent);
+    color: var(--accent-ink); font-weight: 700;
+  }
+  .preview-open:active { opacity: .85; }
+  .preview-delete {
+    flex: 0 0 auto; padding: 0 16px; border: 1px solid rgba(224, 92, 92, .45);
+    background: transparent; color: #e05c5c;
+  }
+  .preview-delete:active { background: rgba(224, 92, 92, .12); }
+  .preview-empty { padding: 18px 4px; color: var(--muted); font-size: 13px; }
 
   /* Ввод имени папки: та же шторка, но с полем и двумя кнопками */
   .prompt-body { max-height: none; }
@@ -2195,6 +2293,19 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   </div>
 </div>
 
+<div class="sheet" id="preview-sheet" role="dialog" aria-modal="true" aria-label="Lesson text">
+  <div class="sheet-body preview-body">
+    <div class="grab" id="preview-grab"></div>
+    <div class="preview-title" id="preview-title"></div>
+    <div class="preview-meta" id="preview-meta"></div>
+    <div class="preview-list" id="preview-list"></div>
+    <div class="preview-actions">
+      <button class="preview-open" id="preview-open" type="button">Open lesson</button>
+      <button class="preview-delete" id="preview-delete" type="button">Move to bin</button>
+    </div>
+  </div>
+</div>
+
 <div class="sheet" id="prompt-sheet" role="dialog" aria-modal="true" aria-label="Folder name">
   <div class="sheet-body prompt-body">
     <div class="grab" id="prompt-grab"></div>
@@ -2232,6 +2343,7 @@ const titlePlays = document.getElementById('title-plays');
 const eyeBtn = document.getElementById('eye');
 const loopBtn = document.getElementById('loop');
 const sheet = document.getElementById('sheet');
+const previewSheet = document.getElementById('preview-sheet');
 const lessonsEl = document.getElementById('lessons');
 const fileInput = document.getElementById('file');
 
@@ -5639,6 +5751,7 @@ const ICON = {
   star: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
   trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>',
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>',
+  eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
   skull: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a8 8 0 0 0-8 8c0 2.6 1.2 4.4 3 5.6V19a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3.4c1.8-1.2 3-3 3-5.6a8 8 0 0 0-8-8z"/><circle cx="9" cy="11" r="1.4"/><circle cx="15" cy="11" r="1.4"/><path d="M10 20v-2M14 20v-2"/></svg>',
   mark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg>',
   practice: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>',
@@ -5766,7 +5879,7 @@ function sheetDrag(overlay, body, grab, onClose, onSwipeRight, onSwipeLeft) {
 
   // Тянем за содержимое; вниз — только когда список прокручен в самый верх
   body.addEventListener('touchstart', e => {
-    const list = e.target.closest('.lessons, .marks-list, .settings, .menu-list');
+    const list = e.target.closest('.lessons, .marks-list, .settings, .menu-list, .preview-list');
     begin(e.touches[0].clientX, e.touches[0].clientY, !(list && list.scrollTop > 0));
   }, { passive: true });
   body.addEventListener('touchmove', e => {
@@ -5867,7 +5980,7 @@ document.addEventListener('touchstart', e => {
   const y = e.touches[0].clientY;
   const nearBottom = y > window.innerHeight * 0.85;
   const anyOpen = sheet.classList.contains('shown') || marksSheet.classList.contains('shown')
-    || settingsSheet.classList.contains('shown');
+    || settingsSheet.classList.contains('shown') || previewSheet.classList.contains('shown');
   pullStart = (nearBottom && !anyOpen) ? y : null;
 }, { passive: true });
 document.addEventListener('touchmove', e => {
@@ -6538,11 +6651,110 @@ function closeMenuSheet() {
   }, 220);
 }
 
+// --- Предпросмотр текста урока -------------------------------------------
+// Быстро глянуть, что внутри, и решить: открыть урок или убрать в корзину.
+// Данные уже в памяти (IndexedDB), поэтому открывается мгновенно и офлайн.
+let previewKey = null;
+
+function openPreviewSheet(key) {
+  const item = lessons.find(x => x.key === key);
+  if (!item) return;
+  previewKey = key;
+  closeMenuSheet();
+  const data = item.data || {};
+  const phrases = Array.isArray(data.phrases) ? data.phrases : [];
+  document.getElementById('preview-title').textContent = item.title || key;
+  const parts = [];
+  const label = String(data.length_label || '').toLowerCase();
+  if (label === 'short' || label === 'medium' || label === 'long') {
+    parts.push(label.toUpperCase());
+  } else if (Number(data.duration) > 0) {
+    parts.push(fmt(Number(data.duration)));
+  }
+  if (phrases.length) {
+    parts.push(phrases.length + (phrases.length === 1 ? ' phrase' : ' phrases'));
+  }
+  if (item.quiz) parts.push('Practice');
+  document.getElementById('preview-meta').textContent = parts.join(' · ');
+  const list = document.getElementById('preview-list');
+  list.innerHTML = '';
+  if (!phrases.length) {
+    const empty = document.createElement('div');
+    empty.className = 'preview-empty';
+    empty.textContent = 'This lesson has no text.';
+    list.appendChild(empty);
+  } else {
+    const frag = document.createDocumentFragment();
+    phrases.forEach((p, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'preview-line';
+      const num = document.createElement('span');
+      num.className = 'preview-num';
+      num.textContent = String(i + 1);
+      const txt = document.createElement('span');
+      txt.className = 'preview-text';
+      const en = document.createElement('span');
+      en.textContent = p.en || '';
+      txt.appendChild(en);
+      const ru = String(p.ru || '').trim();
+      if (ru) {
+        const sub = document.createElement('span');
+        sub.className = 'preview-ru';
+        sub.textContent = ru;
+        txt.appendChild(sub);
+      }
+      b.appendChild(num);
+      b.appendChild(txt);
+      // Тап по фразе — урок откроется сразу на ней
+      b.addEventListener('click', () => {
+        closePreview();
+        closeSheet();
+        openLesson(key, i);
+      });
+      frag.appendChild(b);
+    });
+    list.appendChild(frag);
+  }
+  const del = document.getElementById('preview-delete');
+  del.textContent = item.trashed ? 'Delete forever' : 'Move to bin';
+  previewSheet.classList.add('open');
+  requestAnimationFrame(() => {
+    previewSheet.classList.add('shown');
+    focusSheetBody(previewSheet);
+  });
+}
+
+function closePreview() {
+  previewSheet.classList.remove('shown');
+  setTimeout(() => {
+    if (!previewSheet.classList.contains('shown')) previewSheet.classList.remove('open');
+  }, 260);
+}
+
+document.getElementById('preview-open').addEventListener('click', () => {
+  const key = previewKey;
+  closePreview();
+  if (!key) return;
+  closeSheet();
+  openLesson(key);
+});
+
+document.getElementById('preview-delete').addEventListener('click', () => {
+  const key = previewKey;
+  const item = lessons.find(x => x.key === key);
+  closePreview();
+  if (!key) return;
+  if (item && item.trashed) killLesson(key);
+  else trashLesson(key);
+});
+
 // Долгое нажатие на урок: переместить в папку или отправить в корзину
 function openLessonMenu(key) {
   const item = lessons.find(x => x.key === key);
   if (!item) return;
   openMenuSheet(item.title || key, [
+    { icon: ICON.eye, label: 'Preview text', run: () => openPreviewSheet(key) },
     { icon: ICON.folder, label: 'Move to folder…', run: () => openMoveMenu(key) },
     { icon: ICON.trash, label: 'Move to bin', danger: true, run: () => trashLesson(key) },
   ]);
@@ -7027,7 +7239,7 @@ async function loadLessons() {
   }
 }
 
-async function openLesson(key) {
+async function openLesson(key, startAt) {
   const item = lessons.find(x => x.key === key);
   if (!item) return;
   stop();
@@ -7063,7 +7275,13 @@ async function openLesson(key) {
   loadMarks();
   loadHeard();              // прогресс прослушивания переживает закрытие плеера
   state.preview = false;    // режим ознакомления не запоминаем
-  state.i = loadPos(key);   // возвращаемся на фразу, где остановились
+  if (Number.isInteger(startAt)) {
+    // Открытие с конкретной фразы (например, из предпросмотра текста)
+    const last = Math.max(0, (Array.isArray(DATA.phrases) ? DATA.phrases.length : 0) - 1);
+    state.i = Math.max(0, Math.min(startAt, last));
+  } else {
+    state.i = loadPos(key);   // возвращаемся на фразу, где остановились
+  }
   state.rep = 0;
   state.phase = 'speech';
   try { localStorage.setItem(LAST_KEY, key); } catch (e) {}
@@ -7980,6 +8198,7 @@ document.addEventListener('keydown', e => {
   if (practice.open) { closePractice(); return; }
   const pop = document.getElementById('done-pop');
   if (pop && !pop.hidden) { hideDonePopup(); return; }
+  if (previewSheet.classList.contains('shown')) { closePreview(); return; }
   const ms = document.getElementById('marks-sheet');
   if (ms && ms.classList.contains('shown')) { closeMarks(); return; }
   if (settingsSheet.classList.contains('shown')) { closeSettings(); return; }
@@ -8068,6 +8287,9 @@ marksSheet.addEventListener('click', e => { if (e.target === marksSheet) closeMa
 menuSheet.addEventListener('click', e => { if (e.target === menuSheet) closeMenuSheet(); });
 sheetDrag(menuSheet, menuSheet.querySelector('.sheet-body'),
   document.getElementById('menu-grab'), closeMenuSheet);
+previewSheet.addEventListener('click', e => { if (e.target === previewSheet) closePreview(); });
+sheetDrag(previewSheet, previewSheet.querySelector('.sheet-body'),
+  document.getElementById('preview-grab'), closePreview);
 promptSheet.addEventListener('click', e => { if (e.target === promptSheet) closePrompt(); });
 sheetDrag(promptSheet, promptSheet.querySelector('.sheet-body'),
   document.getElementById('prompt-grab'), closePrompt);
@@ -9417,6 +9639,22 @@ def quiz_slug(key):
     return slug or "lesson"
 
 
+def quiz_file_names(quiz):
+    """Файлы Practice, которые лежат на GitHub рядом с quiz.json.
+
+    Вопросы и эталонные ответы озвучиваются отдельно: qN.mp3 и aN.mp3.
+    """
+    names = []
+    for q in (quiz or {}).get("questions") or []:
+        if not isinstance(q, dict):
+            continue
+        if q.get("audio"):
+            names.append(str(q["audio"]))
+        if q.get("model_audio"):
+            names.append(str(q["model_audio"]))
+    return names
+
+
 def upload_quiz(token, repo, branch, folder, slug, quiz, audio_paths, answer_paths=None):
     """Заливает вопросы, эталоны и их озвучку. Сначала аудио, потом JSON."""
     base = (folder.strip("/") + "/quiz") if folder.strip("/") else "quiz"
@@ -10651,8 +10889,14 @@ def run_gui(problems, dnd):
     def warn(text, title="Shadowing Studio", parent=None):
         show_msg(parent or root, P(), text, title, "warning")
 
-    def err(text, title="Shadowing Studio", parent=None):
+    def err(text, title="Shadowing Studio", parent=None, to_log=True):
         log_event(text)
+        # Ошибка дублируется в журнал красным: окно можно закрыть, запись останется
+        if to_log:
+            try:
+                log_line(str(text).splitlines()[0], "err")
+            except Exception:
+                pass
         show_msg(parent or root, P(), text, title, "error")
 
     def pick_folder(title, initial, recent=()):
@@ -10800,15 +11044,18 @@ def run_gui(problems, dnd):
     dz.bind("<Configure>", lambda e: redraw_dz())
 
     # Поиск и фильтр по состоянию: список растёт, глазами искать всё труднее
-    search_var = tk.StringVar()
-    filter_var = tk.StringVar(value="Все")
+    # Поиск и фильтр переживают перезапуск: список не нужно настраивать заново
+    filter_modes = ("Все", "Нужно аудио", "Не выгружены", "В GitHub")
+    saved_filter = str(settings.get("filter_mode") or "Все")
+    search_var = tk.StringVar(value=str(settings.get("search_query") or ""))
+    filter_var = tk.StringVar(value=saved_filter if saved_filter in filter_modes else "Все")
     tools = frame(fb)
     tools.pack(fill="x", pady=(10, 0))
     label(tools, "Поиск", fg="muted", font=F_SMALL).pack(side="left")
     search_entry = ttk.Entry(tools, textvariable=search_var)
     search_entry.pack(side="left", fill="x", expand=True, padx=(8, 8))
     filter_cb = ttk.Combobox(tools, textvariable=filter_var, state="readonly", width=17,
-                             values=("Все", "Нужно аудио", "Не выгружены", "В GitHub"))
+                             values=filter_modes)
     filter_cb.pack(side="right")
 
     lw = frame(fb)
@@ -11159,7 +11406,7 @@ def run_gui(problems, dnd):
                     refresh_list()
                 elif m[0] == "err":
                     tree.set(str(m[1]), "ipa", "🔤")
-                    log_line(f"✖ Ошибка IPA для файла {Path(files[m[1]]).name}: {m[2]}")
+                    log_err(f"✖ Ошибка IPA для файла {Path(files[m[1]]).name}: {m[2]}")
         except queue.Empty:
             pass
         root.after(500, poll_ipa)
@@ -12179,6 +12426,8 @@ def run_gui(problems, dnd):
     export_menu.add_separator()
     export_menu.add_command(label="Уроки в папку (для плеера)",
                             command=lambda: export_player())
+    export_menu.add_command(label="Уроки .lesson на компьютер",
+                            command=lambda: export_lesson_files())
     export_menu.add_command(label="Уроки в GitHub (синхронизация)",
                             command=lambda: export_lesson_v2())
     export_menu.add_command(label="Обновить плеер на GitHub",
@@ -12197,6 +12446,10 @@ def run_gui(problems, dnd):
     primary_btn = ttk.Button(acts, text="Сделать всё", style="Accent.TButton",
                              command=lambda: primary_action())
     primary_btn.pack(side="left")
+    # Экспорт .lesson: в выбранной папке — папка на урок со всеми файлами
+    lesson_btn = ttk.Button(acts, text="⤓  .lesson",
+                            command=lambda: export_lesson_files())
+    lesson_btn.pack(side="left", padx=(10, 0))
     export_btn = ttk.Button(acts, text="Ещё ▾",
                             command=lambda: export_menu.tk_popup(
                                 export_btn.winfo_rootx(),
@@ -12230,20 +12483,29 @@ def run_gui(problems, dnd):
               bg="logbg", fg="text", insertbackground="text", highlightbackground="border",
               selectbackground="sel")
     log.pack(fill="both", expand=True)
+    log.tag_configure("err", foreground="#e05c5c")
 
     root.columnconfigure(0, weight=1)
     root.rowconfigure(1, weight=1)
     root.rowconfigure(2, weight=0)
 
-    def log_line(s):
+    def log_line(s, kind=None):
+        # kind="err" — строка ошибки: красная, чтобы сразу бросалась в глаза
         log.configure(state="normal")
-        log.insert("end", s + "\n")
+        if kind:
+            log.insert("end", s + "\n", kind)
+        else:
+            log.insert("end", s + "\n")
         log.see("end")
         log.configure(state="disabled")
+
+    def log_err(s):
+        log_line(s, "err")
 
     def apply_theme():
         style_ttk()
         p = P()
+        log.tag_configure("err", foreground="#e05c5c" if state["theme"] == "dark" else "#c0392b")
         for w, m in themed:
             try: w.configure(**{opt: p[key] for opt, key in m.items()})
             except tk.TclError: pass
@@ -12335,6 +12597,8 @@ def run_gui(problems, dnd):
                     status_var.set(m[3])
                 elif m[0] == "log":
                     log_line(m[1])
+                elif m[0] == "log_err":
+                    log_line(m[1], "err")
                 elif m[0] == "player_done":
                     done, total, base_dir = m[1], m[2], m[3]
                     was_cancelled = len(m) > 4 and m[4]
@@ -12359,7 +12623,7 @@ def run_gui(problems, dnd):
                                 subprocess.Popen(["open" if sys.platform == "darwin"
                                                   else "xdg-open", base_dir])
                         except Exception as e:
-                            log_line(f"Не удалось открыть папку: {e}")
+                            log_line(f"Не удалось открыть папку: {e}", "err")
                 elif m[0] == "lesson_done":
                     done, total, repo, folder = m[1], m[2], m[3], m[4]
                     was_cancelled = len(m) > 5 and m[5]
@@ -12402,14 +12666,21 @@ def run_gui(problems, dnd):
                 elif m[0] == "pipeline_done":
                     done_n, total_n, failed_n = m[1], m[2], m[3]
                     was_cancelled = len(m) > 4 and m[4]
+                    failures = m[5] if len(m) > 5 else []
                     unlock_controls()
                     all_btn.configure(state="normal")
                     if was_cancelled:
                         status_var.set(f"Остановлено: готово {done_n} из {total_n}")
                     else:
                         tail = f" · ошибок: {failed_n}" if failed_n else ""
-                        status_var.set(f"Всё готово: {done_n} из {total_n}{tail}")
-                        log_line(f"⚡ Готово: {done_n} из {total_n}{tail}")
+                        head = "Готово с ошибками" if failed_n else "Всё готово"
+                        status_var.set(f"{head}: {done_n} из {total_n}{tail}")
+                        log_line(f"⚡ {head}: {done_n} из {total_n}{tail}")
+                    # Что именно не выполнено и на каком этапе — красным
+                    if failures:
+                        log_line(f"Не выполнено ({len(failures)}):", "err")
+                        for line in failures:
+                            log_line("· " + line, "err")
                     refresh_list()
                 elif m[0] == "pipeline_error":
                     unlock_controls()
@@ -12440,7 +12711,37 @@ def run_gui(problems, dnd):
                                 subprocess.Popen(["open" if sys.platform == "darwin"
                                                   else "xdg-open", base_dir])
                         except Exception as e:
-                            log_line(f"Не удалось открыть папку: {e}")
+                            log_line(f"Не удалось открыть папку: {e}", "err")
+                elif m[0] == "lesson_export_done":
+                    done, total, base_dir = m[1], m[2], m[3]
+                    was_cancelled = len(m) > 4 and m[4]
+                    failures = m[5] if len(m) > 5 else []
+                    busy["mode"] = None
+                    cancel_btn.configure(state="disabled")
+                    lesson_btn.configure(state="normal")
+                    export_btn.configure(state="normal")
+                    primary_btn.configure(state="normal")
+                    update_primary_button()
+                    if was_cancelled:
+                        status_var.set(f"Экспорт .lesson остановлен: {done} из {total}")
+                    else:
+                        status_var.set(f"Экспорт .lesson: {done} из {total}")
+                    if failures:
+                        log_line(f"Не выполнено ({len(failures)}):", "err")
+                        for line in failures:
+                            log_line("· " + line, "err")
+                    if done == 0 and not was_cancelled:
+                        warn("Не удалось экспортировать ни одного урока.\n"
+                             "Подробности — в журнале внизу окна.")
+                    elif done and open_var.get():
+                        try:
+                            if os.name == "nt":
+                                os.startfile(base_dir)
+                            else:
+                                subprocess.Popen(["open" if sys.platform == "darwin"
+                                                  else "xdg-open", base_dir])
+                        except Exception as e:
+                            log_line(f"Не удалось открыть папку: {e}", "err")
                 elif m[0] == "gh_check":
                     for w in root.winfo_children():
                         cb = getattr(w, "_gh_check", None)
@@ -12488,7 +12789,7 @@ def run_gui(problems, dnd):
                 elif m[0] == "preview_error":
                     unlock_controls()
                     status_var.set("Предпросмотр не удался")
-                    log_line("✖ Предпросмотр: " + m[1])
+                    log_err("✖ Предпросмотр: " + m[1])
                     err(f"Не удалось открыть предпросмотр:\n{m[1]}")
                 elif m[0] == "gh_player_done":
                     for w in root.winfo_children():
@@ -12504,14 +12805,15 @@ def run_gui(problems, dnd):
                     refresh_list()
                     if m[1] and open_var.get():
                         try: reveal(m[1][-1])
-                        except Exception as e: log_line(f"Не удалось открыть папку: {e}")
+                        except Exception as e: log_line(f"Не удалось открыть папку: {e}", "err")
                 elif m[0] == "cancelled":
                     finish("Остановлено")
                     log_line("■ Остановлено пользователем")
                 elif m[0] == "error":
                     finish("Ошибка")
-                    log_line("✖ " + m[1])
-                    err(m[1])
+                    for line in str(m[1]).splitlines():
+                        log_line("✖ " + line, "err")
+                    err(m[1], to_log=False)
         except queue.Empty:
             pass
         root.after(100, poll)
@@ -12535,6 +12837,17 @@ def run_gui(problems, dnd):
             settings.update(rate=int(rate_var.get()), repeats=int(rep_var.get()),
                             pause=int(pause_var.get()))
         except (tk.TclError, ValueError): pass
+        # Список уроков, фильтр и геометрия окна: после перезапуска всё
+        # остаётся на месте, уже сделанное не нужно добавлять и искать заново
+        try:
+            settings.update(win_geometry=root.winfo_geometry(),
+                            win_zoomed=(root.state() == "zoomed"))
+        except tk.TclError:
+            pass
+        settings.update(input_files=[str(x) for x in files],
+                        filter_mode=filter_var.get(),
+                        search_query=search_var.get(),
+                        uploaded_map=dict(uploaded))
 
     def read_cfg():
         _apply_rate_entry()
@@ -12582,7 +12895,7 @@ def run_gui(problems, dnd):
             try:
                 chunks, extras, tts_hints = prepare_job(f)
             except Exception as e:
-                log_line(f"✖ Не удалось прочитать {name}: {e}")
+                log_err(f"✖ Не удалось прочитать {name}: {e}")
                 continue
             empty = [str(k).zfill(2) for k, c in enumerate(chunks, 1) if not str(c).strip()]
             if empty:
@@ -12701,10 +13014,10 @@ def run_gui(problems, dnd):
             mp3 = mp3_for(f)
             tl = sp.load_timeline(str(mp3))
             if not mp3.exists():
-                log_line(f"⚠ {Path(f).name}: аудио не создано")
+                log_err(f"✖ {Path(f).name}: экспорт не выполнен — аудио не создано")
                 continue
             if tl is None:
-                log_line(f"⚠ {Path(f).name}: нет таймингов — создайте аудио заново")
+                log_err(f"✖ {Path(f).name}: экспорт не выполнен — нет таймингов")
                 continue
             ready.append((Path(f).name, mp3, tl))
         if not ready:
@@ -12745,9 +13058,154 @@ def run_gui(problems, dnd):
                         q.put(("log", f"✔ {lesson.name} — урок для плеера"))
                     done += 1
                 except Exception as e:
-                    q.put(("log", f"✖ {name}: {e}"))
-                q.put(("progress", k, len(ready), f"Экспорт: {name}"))
+                    q.put(("log_err", f"✖ {name}: экспорт не выполнен — {e}"))
+                q.put(("progress", k, len(ready),
+                       f"Экспорт: {name} ({k} из {len(ready)})"))
             q.put(("vlc_done", done, len(ready), str(base), cancel.is_set()))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def export_lesson_files():
+        """Экспорт .lesson на компьютер.
+
+        В выбранной папке создаётся папка с названием урока: внутри сам
+        <название>.lesson (как для GitHub) и его содержимое в распакованном
+        виде — lesson.json, audio.mp3, background.ogg, preview.ogg.
+        Practice (вопросы и эталоны ответов) лежит на GitHub отдельно —
+        скачиваем его в подпапку quiz/, чтобы папка повторяла GitHub.
+        Так урок можно открыть вручную в плеере или залить на GitHub.
+        """
+        if busy["mode"]:
+            warn("Дождитесь завершения текущей операции.")
+            return
+        if not files:
+            warn("Сначала добавьте файлы .ss.")
+            return
+        sel = [int(i) for i in tree.selection()]
+        indices = sel or list(range(len(files)))
+        ready = []
+        for i in indices:
+            if not 0 <= i < len(files):
+                continue
+            f = files[i]
+            mp3 = mp3_for(f)
+            tl = sp.load_timeline(str(mp3))
+            if not mp3.exists():
+                log_err(f"✖ {Path(f).name}: экспорт не выполнен — аудио не создано")
+                continue
+            if tl is None:
+                log_err(f"✖ {Path(f).name}: экспорт не выполнен — нет таймингов, "
+                        f"соберите аудио заново")
+                continue
+            ready.append((Path(f).name, mp3, tl))
+        if not ready:
+            status_var.set("Нечего экспортировать")
+            warn("Нет готовых уроков: сначала соберите аудио.\n"
+                 "Подробности — в журнале внизу окна.")
+            return
+        initial = (settings.get("lesson_out") or settings.get("player_out")
+                   or out_var.get())
+        picked = pick_folder("Куда экспортировать .lesson", initial,
+                             [settings.get("lesson_out"), settings.get("player_out"),
+                              out_var.get()])
+        if not picked:
+            return
+        base = Path(picked)
+        settings["lesson_out"] = str(base)
+        save_settings(settings)
+        # Practice (вопросы и эталоны ответов) лежит на GitHub, а не в .lesson:
+        # скачиваем его в подпапку quiz/, чтобы папка урока повторяла GitHub
+        token = load_github_key()
+        repo = settings.get("github_repo") or GITHUB_DEFAULT_REPO
+        branch = settings.get("github_branch") or GITHUB_DEFAULT_BRANCH
+        gh_folder = (settings.get("github_dir") or GITHUB_DEFAULT_DIR).strip("/")
+        cancel.clear()
+        busy["mode"] = "lesson_export"
+        total_steps = len(ready) * 3
+        bar["value"], bar["maximum"] = 0, total_steps
+        lesson_btn.configure(state="disabled")
+        export_btn.configure(state="disabled")
+        primary_btn.configure(state="disabled")
+        cancel_btn.configure(state="normal")
+        status_var.set("Экспорт .lesson на компьютер…")
+
+        def fetch_quiz(key, folder):
+            """Скачивает вопросы и озвучку Practice в <папка урока>/quiz/.
+
+            Возвращает (сколько файлов, сообщение об ошибке или "").
+            """
+            if not token:
+                return 0, "нет токена GitHub — Practice не скачан"
+            slug = quiz_slug(key)
+            quiz_path = f"{gh_folder}/quiz/{slug}.json" if gh_folder else f"quiz/{slug}.json"
+            try:
+                quiz = github_get_json(token, repo, branch, quiz_path)
+            except Exception as e:
+                return 0, f"Practice не скачан — {e}"
+            if not isinstance(quiz, dict):
+                return 0, ""
+            qdir = folder / "quiz"
+            qdir.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(qdir / f"{slug}.json",
+                              json.dumps(quiz, ensure_ascii=False, indent=1))
+            count = 1
+            for name in quiz_file_names(quiz):
+                path = (f"{gh_folder}/quiz/{slug}/{name}" if gh_folder
+                        else f"quiz/{slug}/{name}")
+                try:
+                    blob = github_get_file(token, repo, branch, path)
+                except Exception as e:
+                    return count, f"Practice: {name} не скачан — {e}"
+                if blob is None:
+                    return count, f"Practice: {name} нет на GitHub"
+                (qdir / name).write_bytes(blob)
+                count += 1
+            return count, ""
+
+        def worker():
+            done = 0
+            failures = []
+            for k, (name, mp3, tl) in enumerate(ready, 1):
+                if cancel.is_set():
+                    break
+                # Имя папки — как у файла урока в GitHub, но без запрещённых
+                # в Windows символов
+                title = re.sub(r'[<>:"/\\|?*]+', "_", Path(mp3).stem).strip(" .")
+                title = title or "lesson"
+                folder = base / title
+                step = (k - 1) * 3
+                try:
+                    q.put(("progress", step, total_steps,
+                           f"Этап 1 из 3: .lesson · файл {k} из {len(ready)} — {name}"))
+                    folder.mkdir(parents=True, exist_ok=True)
+                    target = folder / f"{title}.lesson"
+                    build_lesson_file(mp3, tl, target)
+                    # Рядом — то же содержимое в распакованном виде
+                    q.put(("progress", step + 1, total_steps,
+                           f"Этап 2 из 3: файлы урока · {k} из {len(ready)} — {name}"))
+                    with zipfile.ZipFile(target) as z:
+                        z.extractall(folder)
+                    size = target.stat().st_size / 1024 / 1024
+                    q.put(("log", f"✔ {title}: {size:.1f} МБ, .lesson + файлы"))
+                    # Practice: вопросы, эталоны ответов и их озвучка
+                    q.put(("progress", step + 2, total_steps,
+                           f"Этап 3 из 3: Practice · {k} из {len(ready)} — {name}"))
+                    files, problem = fetch_quiz(Path(mp3).stem, folder)
+                    if problem:
+                        failures.append(f"{name}: {problem}")
+                        q.put(("log_err", f"✖ {name}: {problem}"))
+                    elif files:
+                        q.put(("log", f"✔ {title}: Practice — {files} файл(ов) в quiz/"))
+                    else:
+                        q.put(("log", f"· {title}: вопросов Practice нет"))
+                    done += 1
+                except Exception as e:
+                    failures.append(f"{name}: {e}")
+                    q.put(("log_err", f"✖ {name}: экспорт не выполнен — {e}"))
+                q.put(("progress", k * 3, total_steps,
+                       f"Готово: {name} ({k} из {len(ready)})"))
+            q.put(("lesson_export_done", done, len(ready), str(base),
+                   cancel.is_set(), failures))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -12773,10 +13231,10 @@ def run_gui(problems, dnd):
             mp3 = mp3_for(f)
             tl = sp.load_timeline(str(mp3))
             if not mp3.exists():
-                log_line(f"⚠ {Path(f).name}: аудио не создано")
+                log_err(f"✖ {Path(f).name}: экспорт не выполнен — аудио не создано")
                 continue
             if tl is None:
-                log_line(f"⚠ {Path(f).name}: нет таймингов — создайте аудио заново")
+                log_err(f"✖ {Path(f).name}: экспорт не выполнен — нет таймингов")
                 continue
             ready.append((Path(f).name, mp3, tl))
         if not ready:
@@ -12792,7 +13250,8 @@ def run_gui(problems, dnd):
         save_settings(settings)
         cancel.clear()
         busy["mode"] = "player"
-        bar["value"], bar["maximum"] = 0, len(ready)
+        # Этапы: плеер и офлайн-файлы, затем уроки
+        bar["value"], bar["maximum"] = 0, len(ready) + 1
         gen_all_btn.configure(state="disabled")
         gen_sel_btn.configure(state="disabled")
         export_btn.configure(state="disabled")
@@ -12803,6 +13262,8 @@ def run_gui(problems, dnd):
         def worker():
             done = 0
             try:
+                q.put(("progress", 0, len(ready) + 1,
+                       "Этап 1 из 2: плеер и офлайн-файлы"))
                 player = base / "player.html"
                 # Всегда перезаписываем: иначе в папке остаётся старая версия плеера
                 atomic_write_text(player, build_player_html("Lessons"))
@@ -12810,7 +13271,9 @@ def run_gui(problems, dnd):
                 write_player_files(base)
                 q.put(("log", "✔ sw.js, manifest.webmanifest — офлайн-запуск"))
             except Exception as e:
-                q.put(("log", f"✖ player.html: {e}"))
+                q.put(("log_err", f"✖ player.html: не собран — {e}"))
+            q.put(("progress", 1, len(ready) + 1,
+                   "Этап 1 из 2: плеер и офлайн-файлы готовы"))
             for k, (name, mp3, tl) in enumerate(ready, 1):
                 if cancel.is_set():
                     break
@@ -12822,8 +13285,9 @@ def run_gui(problems, dnd):
                     q.put(("log", f"✔ {target.name} ({size:.1f} МБ)"))
                     done += 1
                 except Exception as e:
-                    q.put(("log", f"✖ {name}: {e}"))
-                q.put(("progress", k, len(ready), f"Урок: {name}"))
+                    q.put(("log_err", f"✖ {name}: урок не собран — {e}"))
+                q.put(("progress", k + 1, len(ready) + 1,
+                       f"Этап 2 из 2: урок {k} из {len(ready)} — {name}"))
             q.put(("player_done", done, len(ready), str(base), cancel.is_set()))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -12932,10 +13396,10 @@ def run_gui(problems, dnd):
             mp3 = mp3_for(f)
             tl = sp.load_timeline(str(mp3))
             if not mp3.exists():
-                log_line(f"⚠ {Path(f).name}: аудио не создано")
+                log_err(f"✖ {Path(f).name}: урок не собран — аудио не создано")
                 continue
             if tl is None:
-                log_line(f"⚠ {Path(f).name}: нет таймингов — создайте аудио заново")
+                log_err(f"✖ {Path(f).name}: урок не собран — нет таймингов")
                 continue
             ready.append((Path(f).name, mp3, tl))
         if not ready:
@@ -12966,7 +13430,8 @@ def run_gui(problems, dnd):
                 q.put(("log", f"☁ {repo} / {folder} ({branch}) — формат 2"))
                 # 1. Плеер и манифест: заливаем только то, что изменилось,
                 # иначе каждый экспорт создаёт лишние коммиты.
-                q.put(("progress", 1, len(ready) + 2, "Плеер…"))
+                q.put(("progress", 0, len(ready) + 2,
+                       "Этап 1 из 3: плеер и служебные файлы"))
                 player_files = (
                     ("player.html", build_player_html("Lessons").encode("utf-8"),
                      "Плеер: обновление"),
@@ -13055,7 +13520,8 @@ def run_gui(problems, dnd):
                         if old.get("file") == fname and old.get("stamp") == stamp:
                             skipped += 1
                             q.put(("log", f"· {fname}: без изменений"))
-                            q.put(("progress", k + 1, len(ready) + 2, f"Урок v2: {name}"))
+                            q.put(("progress", k + 1, len(ready) + 2,
+                                   f"Этап 2 из 3: урок {k} из {len(ready)} — {name}"))
                             continue
                         github_put_file(token, repo, branch, f"{folder}/{fname}", blob,
                                         f"Урок v2: {key}")
@@ -13075,8 +13541,9 @@ def run_gui(problems, dnd):
                         q.put(("log", f"✔ {fname} ({len(blob) / 1024 / 1024:.1f} МБ, формат 2)"))
                         done += 1
                     except Exception as e:
-                        q.put(("log", f"✖ {name}: {e}"))
-                    q.put(("progress", k + 1, len(ready) + 2, f"Урок v2: {name}"))
+                        q.put(("log_err", f"✖ {name}: урок не собран — {e}"))
+                    q.put(("progress", k + 1, len(ready) + 2,
+                           f"Этап 2 из 3: урок {k} из {len(ready)} — {name}"))
                 # 3. Уроки, удалённые с телефона (череп в корзине плеера).
                 for key, entry in list(by_key.items()):
                     if not isinstance(entry, dict) or not entry.get("deleted"):
@@ -13089,8 +13556,10 @@ def run_gui(problems, dnd):
                         by_key.pop(key, None)
                         q.put(("log", f"🗑 {key}: удалён из GitHub"))
                     except Exception as e:
-                        q.put(("log", f"✖ {key}: не удалось удалить — {e}"))
+                        q.put(("log_err", f"✖ {key}: не удалось удалить урок — {e}"))
                 # 4. Манифест — последним, чтобы плеер не увидел урок без файла.
+                q.put(("progress", len(ready) + 1, len(ready) + 2,
+                       "Этап 3 из 3: список уроков"))
                 manifest["lessons"] = sorted(by_key.values(), key=lambda x: str(x.get("title") or ""))
                 github_put_file(token, repo, branch, f"{folder}/lessons.json",
                                 json.dumps(manifest, ensure_ascii=False, indent=1).encode("utf-8"),
@@ -13368,7 +13837,10 @@ def run_gui(problems, dnd):
         force = bool(force_reset.get())
         cancel.clear()
         busy["mode"] = "pipeline"
-        bar["value"], bar["maximum"] = 0, len(indices)
+        # Этапы: подготовка, IPA, аудио, урок .lesson, вопросы Practice,
+        # список уроков. Полоса идёт по всем этапам всех файлов.
+        total_steps = 2 + len(indices) * 4
+        bar["value"], bar["maximum"] = 0, total_steps
         for b in (gen_all_btn, gen_sel_btn, all_btn, export_btn, preview_btn,
                   primary_btn):
             b.configure(state="disabled")
@@ -13407,8 +13879,12 @@ def run_gui(problems, dnd):
 
         def worker():
             done = failed = 0
+            failures = []
+            stage = "подготовка"
             try:
                 q.put(("log", f"⚡ Всё сразу: {repo} / {folder} ({branch})"))
+                q.put(("progress", 0, total_steps,
+                       "Этап 1 из 6: подготовка — плеер и служебные файлы"))
                 # Манифест и общие пометки — один раз на весь запуск
                 manifest = {"version": 1, "lessons": []}
                 try:
@@ -13456,20 +13932,28 @@ def run_gui(problems, dnd):
                                     content, message)
                     q.put(("log", f"✔ {fname}"))
 
+                q.put(("progress", 1, total_steps,
+                       "Этап 1 из 6: подготовка — плеер и служебные файлы готовы"))
                 for k, idx in enumerate(indices, 1):
                     if cancel.is_set():
                         break
                     f = files[idx]
                     name = Path(f).name
+                    base_step = 1 + (k - 1) * 4
                     try:
                         # 1. Транскрипция IPA
-                        q.put(("progress", k - 1, len(indices), f"{name}: транскрипция"))
+                        stage = "IPA"
+                        q.put(("progress", base_step, total_steps,
+                               f"Этап 2 из 6: IPA · файл {k} из {len(indices)}"))
                         added, bad = ensure_ipa(f)
                         if added:
                             q.put(("log", f"🔤 {name}: IPA добавлена ({added})"))
                         if bad:
                             q.put(("log", f"⚠ {name}: IPA не удалась для {bad} сегм."))
                         # 2. Аудио урока
+                        stage = "аудио"
+                        q.put(("progress", base_step + 1, total_steps,
+                               f"Этап 3 из 6: аудио · файл {k} из {len(indices)}"))
                         mp3 = mp3_for(f)
                         tl = sp.load_timeline(str(mp3))
                         stale = (not mp3.exists()
@@ -13492,6 +13976,9 @@ def run_gui(problems, dnd):
                         else:
                             q.put(("log", f"· {name}: аудио без изменений"))
                         # 3. Урок и выгрузка
+                        stage = "урок .lesson"
+                        q.put(("progress", base_step + 2, total_steps,
+                               f"Этап 4 из 6: урок .lesson · файл {k} из {len(indices)}"))
                         key = Path(mp3).stem
                         fname = quiz_slug(key) + ".lesson"
                         old = by_key.get(key) or {}
@@ -13536,6 +14023,9 @@ def run_gui(problems, dnd):
                         by_key[key] = entry
                         uploaded[key] = entry["uploaded"]
                         # 4. Вопросы и эталоны
+                        stage = "вопросы Practice"
+                        q.put(("progress", base_step + 3, total_steps,
+                               f"Этап 5 из 6: вопросы Practice · файл {k} из {len(indices)}"))
                         quiz_path = f"{folder}/quiz/{quiz_slug(key)}.json"
                         old_quiz = github_get_json(token, repo, branch, quiz_path)
                         try:
@@ -13581,9 +14071,15 @@ def run_gui(problems, dnd):
                         break
                     except Exception as e:
                         failed += 1
-                        q.put(("log", f"✖ {name}: {e}"))
-                    q.put(("progress", k, len(indices), f"Готово: {name}"))
+                        failures.append(f"{name} — этап «{stage}»: {e}")
+                        q.put(("log_err",
+                               f"✖ {name}: не выполнено на этапе «{stage}» — {e}"))
+                    q.put(("progress", base_step + 4, total_steps,
+                           f"Файл {k} из {len(indices)}: {name}"))
                 # Уроки, удалённые с телефона (череп в корзине плеера)
+                stage = "список уроков"
+                q.put(("progress", 1 + len(indices) * 4, total_steps,
+                       "Этап 6 из 6: список уроков"))
                 for key, entry in list(by_key.items()):
                     if not isinstance(entry, dict) or not entry.get("deleted"):
                         continue
@@ -13596,7 +14092,7 @@ def run_gui(problems, dnd):
                         by_key.pop(key, None)
                         q.put(("log", f"🗑 {key}: удалён из GitHub"))
                     except Exception as e:
-                        q.put(("log", f"✖ {key}: не удалось удалить — {e}"))
+                        q.put(("log_err", f"✖ {key}: не удалось удалить урок — {e}"))
                 manifest["lessons"] = sorted(by_key.values(),
                                              key=lambda x: str(x.get("title") or ""))
                 github_put_file(token, repo, branch, f"{folder}/lessons.json",
@@ -13604,8 +14100,9 @@ def run_gui(problems, dnd):
                                            indent=1).encode("utf-8"),
                                 "Уроки: список обновлён")
                 q.put(("log", "✔ lessons.json"))
-                q.put(("progress", len(indices), len(indices), "Готово"))
-                q.put(("pipeline_done", done, len(indices), failed, cancel.is_set()))
+                q.put(("progress", total_steps, total_steps, "Готово: все этапы"))
+                q.put(("pipeline_done", done, len(indices), failed,
+                       cancel.is_set(), failures))
             except Cancelled:
                 # Остановка: кнопку «Всё сразу» тоже нужно вернуть в строй
                 q.put(("pipeline_done", done, len(indices), 0, True))
@@ -13632,10 +14129,10 @@ def run_gui(problems, dnd):
             mp3 = mp3_for(f)
             tl = sp.load_timeline(str(mp3))
             if not mp3.exists():
-                log_line(f"⚠ {Path(f).name}: аудио не создано")
+                log_err(f"✖ {Path(f).name}: вопросы не подготовлены — аудио не создано")
                 continue
             if tl is None:
-                log_line(f"⚠ {Path(f).name}: нет таймингов — создайте аудио заново")
+                log_err(f"✖ {Path(f).name}: вопросы не подготовлены — нет таймингов")
                 continue
             ready.append((Path(f).name, mp3, tl))
         if not ready:
@@ -13711,8 +14208,9 @@ def run_gui(problems, dnd):
                                       f"через «В плеер (GitHub)», иначе Practice не появится"))
                 except Exception as e:
                     failed += 1
-                    q.put(("log", f"✖ {key}: {e}"))
-                q.put(("progress", k, len(ready), f"Practice: {name}"))
+                    q.put(("log_err", f"✖ {key}: вопросы не подготовлены — {e}"))
+                q.put(("progress", k, len(ready),
+                       f"Вопросы Practice: {name} ({k} из {len(ready)})"))
             q.put(("quiz_done", done, len(ready), failed, cancel.is_set()))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -13740,6 +14238,26 @@ def run_gui(problems, dnd):
         for p in sorted(inp.iterdir()):
             if p.is_file() and p.suffix.lower() in SUPPORTED_EXT and p.name not in hidden_input:
                 files.append(str(p))
+    # Файлы, добавленные в прошлый раз (в т.ч. из других папок): возвращаем
+    # в список, чтобы после перезапуска не собирать уроки заново
+    known = {str(Path(f)) for f in files}
+    for raw in settings.get("input_files") or []:
+        try:
+            p = Path(str(raw))
+            hidden = p.parent == inp and p.name in hidden_input
+            if (p.is_file() and p.suffix.lower() in SUPPORTED_EXT
+                    and not hidden and str(p) not in known):
+                files.append(str(p))
+                known.add(str(p))
+        except OSError:
+            continue
+    # Даты выгрузки из прошлого запуска: этап «В GitHub» виден сразу,
+    # даже если сейчас нет связи — фоновое обновление потом уточнит
+    for key, ts in (settings.get("uploaded_map") or {}).items():
+        try:
+            uploaded[str(key)] = float(ts)
+        except (TypeError, ValueError):
+            continue
     refresh_list()
     update_eleven_ui()
     update_rate_range()
@@ -13754,15 +14272,32 @@ def run_gui(problems, dnd):
     auto_update_player()
     refresh_uploaded_async()
 
-    # Размер окна — по содержимому, чтобы все элементы помещались сразу
+    # Размер окна — по содержимому, чтобы все элементы помещались сразу.
+    # Если окно уже открывали, возвращаем его прежний размер и позицию.
     root.update_idletasks()
     need_w = max(1040, root.winfo_reqwidth())
     need_h = max(640, root.winfo_reqheight())
     screen_w = root.winfo_screenwidth()
     screen_h = root.winfo_screenheight()
-    win_w = min(need_w, screen_w - 40)
-    win_h = min(need_h, screen_h - 90)
-    root.geometry(f"{win_w}x{win_h}+{max(0, (screen_w - win_w) // 2)}+{max(0, (screen_h - win_h) // 2 - 20)}")
+    saved_geo = re.fullmatch(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)",
+                             str(settings.get("win_geometry") or "").strip())
+    if saved_geo:
+        win_w = min(max(int(saved_geo.group(1)), 900), screen_w - 40)
+        win_h = min(max(int(saved_geo.group(2)), 600), screen_h - 90)
+        x, y = int(saved_geo.group(3)), int(saved_geo.group(4))
+        if x < -40 or y < -40 or x > screen_w - 160 or y > screen_h - 120:
+            x = max(0, (screen_w - win_w) // 2)
+            y = max(0, (screen_h - win_h) // 2 - 20)
+        root.geometry(f"{win_w}x{win_h}+{x}+{y}")
+    else:
+        win_w = min(need_w, screen_w - 40)
+        win_h = min(need_h, screen_h - 90)
+        root.geometry(f"{win_w}x{win_h}+{max(0, (screen_w - win_w) // 2)}+{max(0, (screen_h - win_h) // 2 - 20)}")
+    if settings.get("win_zoomed"):
+        try:
+            root.state("zoomed")
+        except tk.TclError:
+            pass
 
     root.mainloop()
 

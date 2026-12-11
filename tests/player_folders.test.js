@@ -161,6 +161,18 @@ setTimeout(() => {
         const betaRow = Array.from(document.querySelectorAll('#lessons .lesson'))
           .find(r => r.textContent.indexOf('Beta') >= 0);
         out.rootAction = !!betaRow.querySelector('.lesson-action.root');
+        // Оформление действий: оранжевый All, без цветных полос, без выделения
+        const css = document.querySelector('style').textContent;
+        const cssRule = sel => {
+          const i = css.indexOf(sel);
+          return i < 0 ? '' : css.slice(i, css.indexOf('}', i) + 1);
+        };
+        out.actionAccent = cssRule('.lesson-action.root').indexOf('var(--accent)') >= 0;
+        out.noStripeBg = ['.lesson-action.trash', '.lesson-action.restore', '.lesson-action.root']
+          .every(s => cssRule(s).indexOf('background: #') < 0
+            && cssRule(s).indexOf('background:#') < 0);
+        out.noSelect = cssRule('html, body').indexOf('user-select: none') >= 0
+          && cssRule('html, body').indexOf('touch-callout: none') >= 0;
         const betaInner = betaRow.querySelector('.lesson-inner');
         const ptr = (type, x) => {
           const e = new window.Event(type, { bubbles: true });
@@ -172,6 +184,19 @@ setTimeout(() => {
         ptr('pointerup', 90);
         await wait(260);
         out.swipeFolder = lessons.find(x => x.key === 'B').folder;
+
+        // Предпросмотр текста: быстро глянуть фразы перед решением
+        openPreviewSheet('B');
+        await wait(30);
+        out.previewTitle = document.getElementById('preview-title').textContent;
+        out.previewMeta = document.getElementById('preview-meta').textContent;
+        out.previewLines = document.querySelectorAll('#preview-list .preview-line').length;
+        out.previewFirst = document.querySelector('#preview-list .preview-line').textContent;
+        out.previewOpen = document.getElementById('preview-open').textContent;
+        out.previewDelete = document.getElementById('preview-delete').textContent;
+        out.previewShown = document.getElementById('preview-sheet').classList.contains('shown');
+        closePreview();
+        await wait(20);
 
         // Удаление: уроки остаются, фильтр сбрасывается, чип исчезает
         folderFilter = fid;
@@ -202,6 +227,7 @@ setTimeout(() => {
           ['no Unfiled chip', out.noUnfiled === true],
           ['long-press opens folder menu', out.chipHoldMenu === 'Basics'],
           ['lesson menu opens', out.menuOpen === true && out.menuTitle === 'Alpha'],
+          ['menu offers text preview', out.menuItems[0] === 'Preview text'],
           ['move menu lists folders',
             out.moveItems.indexOf('New folder…') >= 0
             && out.moveItems.some(x => x.indexOf('Basics') === 0)],
@@ -216,7 +242,18 @@ setTimeout(() => {
           ['chip border uses folder color', /4ecdc4|78, 205, 196/i.test(out.chipBorder || '')],
           ['color persisted locally', out.savedColor === '#4ecdc4'],
           ['filed lesson shows All action', out.rootAction === true],
+          ['swipe All action is accent orange', out.actionAccent === true],
+          ['swipe actions have no colored stripe', out.noStripeBg === true],
+          ['UI text cannot be selected', out.noSelect === true],
           ['swipe left moves lesson to All', out.swipeFolder === ''],
+          ['preview opens with lesson title and phrases',
+            out.previewTitle === 'Beta' && out.previewLines === 3
+            && out.previewFirst.indexOf('x') >= 0],
+          ['preview meta shows time and phrase count',
+            out.previewMeta === '1:02 · 3 phrases'],
+          ['preview offers open and delete actions',
+            out.previewOpen === 'Open lesson' && out.previewDelete === 'Move to bin'
+            && out.previewShown === true],
           ['folder deleted', out.foldersAfterDelete === 0 && out.filterAfterDelete === true],
           ['all lessons stay after delete', out.allVisible === 2],
           ['chips after delete',
