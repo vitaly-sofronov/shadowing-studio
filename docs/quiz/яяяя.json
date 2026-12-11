@@ -1,0 +1,75 @@
+{
+ "version": 2,
+ "lesson": "яяяя",
+ "title": "яяяя",
+ "stamp": 1797008754,
+ "n": 4,
+ "engine": "edge",
+ "voice": "en-GB-RyanNeural",
+ "questions": [
+  {
+   "id": "q1",
+   "type": "gist",
+   "text": "What is the main point the speaker is making about telling a joke?",
+   "audio": "q1.mp3",
+   "points": [
+    "The words are only half of what makes a joke work",
+    "You need to feel it, not just think about it"
+   ],
+   "phrases": [
+    3,
+    4
+   ],
+   "model": "The words are only half of it. You probably just need to feel the joke more than you think about it.",
+   "model_audio": "a1.mp3"
+  },
+  {
+   "id": "q2",
+   "type": "detail",
+   "text": "What happens when someone tells a joke that seemed funny in their head but nobody laughs?",
+   "audio": "q2.mp3",
+   "points": [
+    "Nobody laughs when it is said out loud",
+    "The joke worked perfectly only in their head"
+   ],
+   "phrases": [
+    1,
+    2
+   ],
+   "model": "It works perfectly in your head, but when you say it out loud, nobody laughs.",
+   "model_audio": "a2.mp3"
+  },
+  {
+   "id": "q3",
+   "type": "detail",
+   "text": "According to the speaker, how much of a joke depends on the words themselves?",
+   "audio": "q3.mp3",
+   "points": [
+    "The words are only half of it",
+    "The other half is about feeling it"
+   ],
+   "phrases": [
+    3,
+    4
+   ],
+   "model": "The words are only half of it. The rest comes from feeling it more than thinking about it.",
+   "model_audio": "a3.mp3"
+  },
+  {
+   "id": "q4",
+   "type": "inference",
+   "text": "Why does the speaker suggest feeling a joke more than thinking about it?",
+   "audio": "q4.mp3",
+   "points": [
+    "Thinking alone does not make people laugh",
+    "Feeling it helps the joke land when you say it out loud"
+   ],
+   "phrases": [
+    2,
+    4
+   ],
+   "model": "If you only think about the words, nobody laughs when you say it out loud. Feeling it more than thinking about it probably helps.",
+   "model_audio": "a4.mp3"
+  }
+ ]
+}
