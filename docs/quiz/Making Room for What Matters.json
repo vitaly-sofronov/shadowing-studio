@@ -1,0 +1,78 @@
+{
+ "version": 2,
+ "lesson": "Making Room for What Matters",
+ "title": "Making Room for What Matters",
+ "stamp": 1797009795,
+ "n": 162,
+ "engine": "edge",
+ "voice": "en-GB-RyanNeural",
+ "questions": [
+  {
+   "id": "q1",
+   "type": "gist",
+   "text": "What is the main idea of this lesson?",
+   "audio": "q1.mp3",
+   "points": [
+    "Organisation is about choosing what deserves attention, not controlling everything.",
+    "Capture tasks, pick a few priorities, and leave room for life."
+   ],
+   "phrases": [
+    7,
+    91,
+    93
+   ],
+   "model": "The lesson says organisation isn't about controlling every minute. It's more about making sensible choices, like capturing what's on your mind, choosing a few priorities, and leaving room for life.",
+   "model_audio": "a1.mp3"
+  },
+  {
+   "id": "q2",
+   "type": "detail",
+   "text": "According to the speaker, why should you write things down instead of keeping them in your head?",
+   "audio": "q2.mp3",
+   "points": [
+    "The brain is better at thinking than storing reminders.",
+    "Unfinished tasks you keep rehearsing take up attention even when you're doing something else."
+   ],
+   "phrases": [
+    14,
+    15
+   ],
+   "model": "The speaker explains that the brain is much better at thinking than storing reminders. If you keep rehearsing unfinished tasks in your head, they occupy your attention even when you're busy with something else.",
+   "model_audio": "a2.mp3"
+  },
+  {
+   "id": "q3",
+   "type": "detail",
+   "text": "What does the speaker suggest doing when a new request arrives while you are working on something?",
+   "audio": "q3.mp3",
+   "points": [
+    "Don't automatically abandon what you're doing; pause and ask if it's genuinely urgent.",
+    "If it can wait, write it down and return to your current task."
+   ],
+   "phrases": [
+    48,
+    49,
+    50
+   ],
+   "model": "When a new request comes in, you shouldn't automatically drop what you're doing. Pause and ask whether it's really urgent, and if it can wait, just write it down and go back to your current task.",
+   "model_audio": "a3.mp3"
+  },
+  {
+   "id": "q4",
+   "type": "inference",
+   "text": "Why does the speaker say a repeated problem is useful information?",
+   "audio": "q4.mp3",
+   "points": [
+    "It may show the system needs changing rather than more effort.",
+    "The task might be too large or unclear, or the routine may need adjusting."
+   ],
+   "phrases": [
+    84,
+    85,
+    86
+   ],
+   "model": "The speaker suggests a repeated problem is useful information because it may mean the system needs changing, not that you need to try harder. For example, a task that keeps getting postponed might simply be too large or unclear.",
+   "model_audio": "a4.mp3"
+  }
+ ]
+}
