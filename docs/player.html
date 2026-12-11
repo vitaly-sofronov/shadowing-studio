@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="6953c02225">
+<meta name="ss-build" content="a0bfe24510">
 <title>Lessons</title>
 <style>
   :root {
@@ -17,7 +17,15 @@
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   [hidden] { display: none !important; }
-  html, body { margin: 0; height: 100%; touch-action: manipulation; }
+  html, body {
+    margin: 0; height: 100%; touch-action: manipulation;
+    /* Текст интерфейса не выделяется долгим нажатием: меню и свайпы важнее */
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  }
+  /* Поля ввода — исключение: в них текст должен выделяться как обычно */
+  input, textarea, select, [contenteditable="true"] {
+    -webkit-user-select: text; user-select: text; -webkit-touch-callout: default;
+  }
   body {
     background: var(--bg); color: var(--text);
     font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -660,18 +668,20 @@
     transition: transform .18s ease; will-change: transform;
   }
   .lesson-inner.dragging { transition: none; }
-  /* Действие под строкой: слева «в корзину», справа «вернуть» */
+  /* Действие под строкой: слева «в корзину», справа «вернуть».
+     Цветных подложек нет — при свайпе видна только иконка действия. */
   .lesson-action {
     position: absolute; top: 0; bottom: 0; width: 112px;
     display: flex; align-items: center; gap: 8px; padding: 0 16px;
-    color: #fff; font-size: 10px; font-weight: 700;
+    color: var(--muted); font-size: 10px; font-weight: 700;
     letter-spacing: .08em; text-transform: uppercase; pointer-events: none;
+    background: transparent;
   }
   .lesson-action svg { width: 17px; height: 17px; }
-  .lesson-action.trash { left: 0; justify-content: flex-start; background: #c94f45; }
-  .lesson-action.restore { right: 0; justify-content: flex-end; background: #2f8f83; }
+  .lesson-action.trash { left: 0; justify-content: flex-start; color: #c94f45; }
+  .lesson-action.restore { right: 0; justify-content: flex-end; color: #4ecdc4; }
   /* Свайп влево в обычном списке: убрать урок из папки в All */
-  .lesson-action.root { right: 0; justify-content: flex-end; background: #2f8f83; }
+  .lesson-action.root { right: 0; justify-content: flex-end; color: var(--accent); }
   /* Название и счётчик — одна строка: счётчик прилеплен к названию справа.
      Строка тянется на всю ширину, поэтому метаданные и значок остаются справа. */
   .lesson-line {
