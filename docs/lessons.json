@@ -250,6 +250,15 @@
    "stamp": "07c6064a32f3a951",
    "uploaded": 1796309528.455957,
    "favorite": true
+  },
+  {
+   "key": "яяяя",
+   "title": "яяяя",
+   "file": "яяяя.lesson",
+   "stamp": "c3d46ccaa1b41677",
+   "uploaded": 1797008732.691933,
+   "quiz": true,
+   "quiz_stamp": "1797008754"
   }
  ],
  "repo": "vitaly-sofronov/shadowing-studio",
