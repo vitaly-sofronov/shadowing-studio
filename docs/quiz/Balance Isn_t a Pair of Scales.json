@@ -1,0 +1,84 @@
+{
+ "version": 2,
+ "lesson": "Balance Isn't a Pair of Scales",
+ "title": "Balance Isn't a Pair of Scales",
+ "stamp": 1797106736,
+ "n": 64,
+ "engine": "edge",
+ "voice": "en-GB-RyanNeural",
+ "questions": [
+  {
+   "id": "q1",
+   "type": "gist",
+   "text": "What is the speaker's main point about what real balance means?",
+   "audio": "q1.mp3",
+   "points": [
+    "It is not about equal hours on each side.",
+    "It is about what needs you most at that moment.",
+    "It is more like adjusting as you go, not a still pair of scales."
+   ],
+   "phrases": [
+    7,
+    8,
+    26,
+    27
+   ],
+   "model": "The speaker says balance isn't about splitting hours equally. It's about giving your attention to whatever needs you most right now. In the end, it's more like riding a bike than a pair of scales.",
+   "model_audio": "a1.mp3"
+  },
+  {
+   "id": "q2",
+   "type": "detail",
+   "text": "According to the speaker, what often gets pushed aside when the same thing keeps winning every week?",
+   "audio": "q2.mp3",
+   "points": [
+    "Your hobbies usually take a back seat.",
+    "You tell yourself you'll return to them later.",
+    "Things rarely calm down by themselves."
+   ],
+   "phrases": [
+    13,
+    14,
+    15
+   ],
+   "model": "When one thing keeps winning week after week, it's usually your hobbies that take a back seat. You promise yourself you'll get back to them when things calm down, but things rarely calm down on their own.",
+   "model_audio": "a2.mp3"
+  },
+  {
+   "id": "q3",
+   "type": "detail",
+   "text": "What two things does the speaker say are within their control?",
+   "audio": "q3.mp3",
+   "points": [
+    "Protecting one evening a week.",
+    "Making time for something just for themselves.",
+    "Even twenty minutes with the guitar counts."
+   ],
+   "phrases": [
+    17,
+    18,
+    19
+   ],
+   "model": "The speaker can't stop the boiler from breaking, but they can protect one evening a week. They can also make time for something just for themselves, like twenty minutes with the guitar.",
+   "model_audio": "a3.mp3"
+  },
+  {
+   "id": "q4",
+   "type": "inference",
+   "text": "Why does the speaker say it's worth having an honest chat with the people you love?",
+   "audio": "q4.mp3",
+   "points": [
+    "So they understand what you're trying to protect.",
+    "To stop anyone from starting to feel resentful.",
+    "Being physically present isn't enough on its own."
+   ],
+   "phrases": [
+    22,
+    24,
+    25
+   ],
+   "model": "Being at home but not really there isn't enough, so the people you love need to know what you're trying to protect. An honest chat helps stop anyone from starting to feel resentful.",
+   "model_audio": "a4.mp3"
+  }
+ ]
+}
