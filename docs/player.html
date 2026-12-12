@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="189aa02447">
+<meta name="ss-build" content="f058b6ad35">
 <title>Lessons</title>
 <style>
   :root {
@@ -141,13 +141,20 @@
   .sub.ipa { color: var(--accent); font-size: calc(var(--size, 26px) * 0.5); }
   .sub.notes { font-style: italic; font-size: calc(var(--size, 26px) * 0.45); }
 
-  .tracks { display: flex; gap: 8px; justify-content: center; flex-wrap: nowrap; margin-top: 26px; }
+  /* Ряд Rus/IPA/Notes и плашка Explain делят одну ячейку: ряд гаснет,
+     плашка проявляется ровно на его месте, в том же стиле кнопок */
+  .tracks { display: grid; margin-top: 26px; }
+  .tracks > * { grid-area: 1 / 1; min-width: 0; }
+  .tracks-row { align-self: center; display: flex; gap: 8px; justify-content: center; flex-wrap: nowrap; }
   .track {
     flex: 1 1 0; min-width: 0; max-width: 96px;
     border: 1px solid var(--line); background: transparent; color: var(--muted);
     border-radius: 999px; padding: 8px 6px; font: inherit; font-size: 13px;
     text-align: center; white-space: nowrap; cursor: pointer;
+    transition: opacity .18s ease, transform .18s ease;
   }
+  /* Пока текст выделен, ряд Rus/IPA/Notes уступает место плашке Explain */
+  body.selecting-text .tracks-row .track { opacity: 0; transform: scale(.96); pointer-events: none; }
   .track[aria-pressed="true"] {
     background: var(--card); border-color: var(--line); color: var(--text); font-weight: 600;
   }
@@ -164,10 +171,7 @@
   .ctrl {
     width: 64px; height: 64px; border-radius: 50%; border: 1px solid var(--line);
     background: var(--card); color: var(--text); display: grid; place-items: center; cursor: pointer;
-    transition: opacity .18s ease, transform .18s ease;
   }
-  /* Пока текст выделен, ряд кнопок плавно уступает место плашке Explain */
-  body.selecting-text .controls .ctrl { opacity: 0; transform: scale(.9); pointer-events: none; }
   .ctrl:active { background: var(--line); }
   .ctrl.play { width: 88px; height: 88px; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
   /* Режим ознакомления: бирюзовая обводка, появляется плавно */
@@ -856,19 +860,18 @@
   .preview-delete:active { background: rgba(224, 92, 92, .12); }
   .preview-empty { padding: 18px 4px; color: var(--muted); font-size: 13px; }
 
-  /* --- Объяснение слова: плашка после выделения и карточка --------------- */
+  /* --- Объяснение слова: плашка вместо ряда Rus/IPA/Notes и карточка ------ */
   .sel-chip {
-    position: absolute; left: 50%; top: 50%;
-    z-index: 18; display: flex; align-items: center; justify-content: center;
-    height: 60px; max-width: 92vw; padding: 0 26px;
-    border-radius: 999px; border: 1px solid var(--accent);
-    background: var(--accent); color: var(--accent-ink);
-    font: inherit; font-size: 15px; font-weight: 700; cursor: pointer;
-    transform: translate(-50%, -50%) scale(.96); opacity: 0; pointer-events: none;
+    align-self: center; justify-self: center; max-width: 100%; z-index: 1;
+    display: flex; align-items: center; justify-content: center;
+    padding: 8px 18px; border-radius: 999px;
+    border: 1px solid var(--accent); background: var(--card); color: var(--accent);
+    font: inherit; font-size: 13px; font-weight: 600; line-height: 1.35; cursor: pointer;
+    opacity: 0; pointer-events: none; transform: scale(.96);
     transition: opacity .18s ease, transform .18s ease;
   }
-  .sel-chip.shown { opacity: 1; pointer-events: auto; transform: translate(-50%, -50%) scale(1); }
-  .sel-chip .sel-chip-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sel-chip.shown { opacity: 1; pointer-events: auto; transform: scale(1); }
+  .sel-chip .sel-chip-text { max-width: 100%; text-align: center; overflow-wrap: anywhere; }
 
   .explain-body { height: 82vh; max-height: 82vh; }
   .explain-head { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 0 0 8px; }
@@ -1068,6 +1071,7 @@
 </main>
 
 <div class="tracks" id="tracks">
+  <div class="tracks-row">
   <button class="track loop" id="eye" aria-pressed="false" aria-label="Hide text" title="Hide text">
     <svg class="ico-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>
     <svg class="ico-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" hidden><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
@@ -1077,6 +1081,10 @@
   <button class="track" data-track="notes" aria-pressed="false">Notes</button>
   <button class="track loop" id="loop" aria-pressed="false" aria-label="Loop this phrase" title="Loop this phrase">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+  </button>
+  </div>
+  <button class="sel-chip" id="sel-chip" type="button">
+    <span class="sel-chip-text" id="sel-chip-text">Explain</span>
   </button>
 </div>
 
@@ -1089,9 +1097,6 @@
   </button>
   <button class="ctrl" id="next" aria-label="Next phrase">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
-  </button>
-  <button class="sel-chip" id="sel-chip" type="button">
-    <span class="sel-chip-text" id="sel-chip-text">Explain</span>
   </button>
 </div>
 
@@ -2564,7 +2569,7 @@ phraseEl.addEventListener('pointermove', e => {
   // Выделение уже началось: тянем его вправо или влево, захватывая соседние слова
   if (phraseHeld) {
     // Мелкое дрожание пальца не должно обрезать слово — ждём заметного сдвига
-    if (!phMoved && Math.abs(e.clientX - phStartX) < 10 && Math.abs(e.clientY - phStartY) < 10) return;
+    if (!phMoved && Math.abs(e.clientX - phStartX) < 8 && Math.abs(e.clientY - phStartY) < 8) return;
     phMoved = true;
     if (e.cancelable) e.preventDefault();
     extendSelectionAt(e.clientX, e.clientY);
@@ -6525,8 +6530,10 @@ function updateSelectionChip() {
   const sel = window.getSelection && window.getSelection();
   const text = sel && !sel.isCollapsed ? dictNorm(sel.toString()) : '';
   if (!text || !phraseHasSelection()) { hideSelectionChip(); return; }
-  const short = text.length > 42 ? text.slice(0, 41).trim() + '…' : text;
-  document.getElementById('sel-chip-text').textContent = 'Explain “' + short + '”';
+  // Показываем всё выделение целиком: при протяжке текст плашки обновляется сразу
+  const label = 'Explain “' + text + '”';
+  const textEl = document.getElementById('sel-chip-text');
+  if (textEl.textContent !== label) textEl.textContent = label;
   // Запоминаем выделение: на телефоне касание плашки может снять выделение
   selChip.dataset.text = text;
   selChip.dataset.context = (phrase() || {}).en || '';
@@ -6539,6 +6546,9 @@ function showSelectionChip() { updateSelectionChip(); }
 function hideSelectionChip() {
   selChip.classList.remove('shown');
   document.body.classList.remove('selecting-text');
+  // Длинный текст прошлого выделения не должен растягивать ряд, пока плашка скрыта
+  const textEl = document.getElementById('sel-chip-text');
+  if (textEl.textContent !== 'Explain') textEl.textContent = 'Explain';
 }
 
 document.getElementById('explain-back').addEventListener('click', dictBack);
@@ -6569,6 +6579,10 @@ document.addEventListener('pointerdown', e => {
   if (e.target.closest('#sel-chip')) return;
   if (selChip.classList.contains('shown')) hideSelectionChip();
 }, true);
+// Выделение могло измениться и без pointermove (браузер сам поправил границы)
+document.addEventListener('selectionchange', () => {
+  if (phraseSel) updateSelectionChip();
+});
 explainSheet.addEventListener('click', e => { if (e.target === explainSheet) closeExplain(); });
 sheetDrag(explainSheet, explainSheet.querySelector('.sheet-body'),
   document.getElementById('explain-grab'), closeExplain);
