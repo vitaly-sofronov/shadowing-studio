@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="f3e234910d">
+<meta name="ss-build" content="189aa02447">
 <title>Lessons</title>
 <style>
   :root {
@@ -160,11 +160,14 @@
   .track.loop svg { width: 17px; height: 17px; }
   .track.loop[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 
-  .controls { display: flex; align-items: center; justify-content: center; gap: 26px; padding: 34px 0 4px; }
+  .controls { position: relative; display: flex; align-items: center; justify-content: center; gap: 26px; padding: 34px 0 4px; }
   .ctrl {
     width: 64px; height: 64px; border-radius: 50%; border: 1px solid var(--line);
     background: var(--card); color: var(--text); display: grid; place-items: center; cursor: pointer;
+    transition: opacity .18s ease, transform .18s ease;
   }
+  /* Пока текст выделен, ряд кнопок плавно уступает место плашке Explain */
+  body.selecting-text .controls .ctrl { opacity: 0; transform: scale(.9); pointer-events: none; }
   .ctrl:active { background: var(--line); }
   .ctrl.play { width: 88px; height: 88px; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
   /* Режим ознакомления: бирюзовая обводка, появляется плавно */
@@ -855,15 +858,16 @@
 
   /* --- Объяснение слова: плашка после выделения и карточка --------------- */
   .sel-chip {
-    position: fixed; left: 50%; bottom: calc(92px + env(safe-area-inset-bottom));
-    z-index: 18; display: flex; align-items: center; max-width: 86vw;
-    padding: 10px 16px; border-radius: 999px; border: 1px solid var(--accent);
+    position: absolute; left: 50%; top: 50%;
+    z-index: 18; display: flex; align-items: center; justify-content: center;
+    height: 60px; max-width: 92vw; padding: 0 26px;
+    border-radius: 999px; border: 1px solid var(--accent);
     background: var(--accent); color: var(--accent-ink);
-    font: inherit; font-size: 13px; font-weight: 700; cursor: pointer;
-    transform: translateX(-50%) translateY(8px); opacity: 0; pointer-events: none;
-    transition: opacity .15s ease, transform .15s ease;
+    font: inherit; font-size: 15px; font-weight: 700; cursor: pointer;
+    transform: translate(-50%, -50%) scale(.96); opacity: 0; pointer-events: none;
+    transition: opacity .18s ease, transform .18s ease;
   }
-  .sel-chip.shown { opacity: 1; pointer-events: auto; transform: translateX(-50%) translateY(0); }
+  .sel-chip.shown { opacity: 1; pointer-events: auto; transform: translate(-50%, -50%) scale(1); }
   .sel-chip .sel-chip-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .explain-body { height: 82vh; max-height: 82vh; }
@@ -896,7 +900,12 @@
   }
   .explain-scroll::-webkit-scrollbar { width: 0; height: 0; }
   .dict-def { font-size: 15px; line-height: 1.45; }
-  .dict-context { margin-top: 8px; font-size: 12px; color: var(--muted); line-height: 1.4; }
+  .dict-quote {
+    margin: 8px 0 6px; padding-left: 10px;
+    border-left: 2px solid var(--accent);
+    color: var(--text); font-size: 13px; line-height: 1.45;
+  }
+  .dict-context { margin-top: 6px; font-size: 12px; color: var(--muted); line-height: 1.4; }
   .dict-label {
     margin: 14px 0 6px; font-size: 10px; letter-spacing: .06em;
     text-transform: uppercase; color: var(--muted);
@@ -1080,6 +1089,9 @@
   </button>
   <button class="ctrl" id="next" aria-label="Next phrase">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+  </button>
+  <button class="sel-chip" id="sel-chip" type="button">
+    <span class="sel-chip-text" id="sel-chip-text">Explain</span>
   </button>
 </div>
 
@@ -1387,10 +1399,6 @@
     <div class="lookup-list" id="lookup-list"></div>
   </div>
 </div>
-
-<button class="sel-chip" id="sel-chip" type="button">
-  <span class="sel-chip-text" id="sel-chip-text">Explain</span>
-</button>
 
 <div class="sheet" id="prompt-sheet" role="dialog" aria-modal="true" aria-label="Folder name">
   <div class="sheet-body prompt-body">
@@ -2541,6 +2549,7 @@ phraseEl.addEventListener('pointerdown', e => {
     if (selectWordAt(hx, hy)) {
       phraseHeld = true;
       phActive = false;   // свайп фразы отменён: идёт выделение
+      showSelectionChip();   // ряд кнопок уступает место «Explain»
       // Захватываем палец: дальше тянем выделение, а не фразу
       try { phraseEl.setPointerCapture(e.pointerId); } catch (err) {}
     }
@@ -2559,6 +2568,8 @@ phraseEl.addEventListener('pointermove', e => {
     phMoved = true;
     if (e.cancelable) e.preventDefault();
     extendSelectionAt(e.clientX, e.clientY);
+    // Выделение растёт — плашка сразу показывает весь выделенный текст
+    updateSelectionChip();
     return;
   }
   if (!phActive) return;
@@ -5868,6 +5879,7 @@ const DICT_BASE_PROMPT = [
   '  "frequency": "common" | "less common" | "rare",',
   '  "definition": string (1-2 short sentences in simple English),',
   '  "in_context": string (what it means in the given sentence, in simple English; empty if there is no sentence),',
+  '  "fixed_expression": true|false (true for a single word, idiom or stable collocation; false for a free phrase or a sentence),',
   '  "synonyms": string[] (3-5 common English words or phrases),',
   '  "antonyms": string[] (2-4, empty if none),',
   '  "collocations": string[] (3-5 natural word combinations; empty for a full sentence),',
@@ -6017,6 +6029,7 @@ function dictBaseObj(obj, text) {
     frequency: dictStr(obj.frequency, 20).toLowerCase(),
     definition: dictStr(obj.definition, 400),
     in_context: dictStr(obj.in_context, 400),
+    fixed_expression: obj.fixed_expression !== false,
     synonyms: dictList(obj.synonyms, 6),
     antonyms: dictList(obj.antonyms, 5),
     collocations: dictList(obj.collocations, 6),
@@ -6149,14 +6162,18 @@ function dictUpdateActions() {
   const origin = document.getElementById('explain-origin');
   const map = document.getElementById('explain-map');
   const isSentence = !base || base.type === 'sentence';
+  const originOff = isSentence || !base || base.fixed_expression === false
+    || !!(st && st.originUnavailable);
+  const mapOff = isSentence || !base || base.fixed_expression === false
+    || !!(st && st.mapUnavailable);
   if (rus) rus.disabled = !base;
   if (origin) {
     origin.hidden = isSentence;
-    origin.disabled = !base || isSentence;
+    origin.disabled = originOff;
   }
   if (map) {
     map.hidden = isSentence;
-    map.disabled = !base || isSentence;
+    map.disabled = mapOff;
   }
 }
 
@@ -6258,8 +6275,12 @@ function dictRenderBase() {
     if (t) tags.appendChild(dictEl('span', 'tag', t));
   });
   wrap.appendChild(dictEl('div', 'dict-def', base.definition));
+  if (st.context) {
+    wrap.appendChild(dictEl('div', 'dict-quote', '“' + st.context + '”'));
+  }
   if (base.in_context) {
-    wrap.appendChild(dictEl('div', 'dict-context', 'In this sentence: ' + base.in_context));
+    wrap.appendChild(dictEl('div', 'dict-context',
+      (st.context ? 'In this sentence: ' : '') + base.in_context));
   }
   if (base.type === 'sentence') {
     wrap.appendChild(dictEl('div', 'dict-note',
@@ -6347,6 +6368,13 @@ async function dictToggleSection(kind) {
     st[kind] = data;
     st.open = st.open || {};
     st.open[kind] = true;
+    if (kind === 'origin'
+        && (!data.is_fixed_expression || (!data.summary && !data.detail))) {
+      st.originUnavailable = true;
+    }
+    if (kind === 'map' && (!data.is_expression || !data.core)) {
+      st.mapUnavailable = true;
+    }
     btn.classList.add('on');
     dictRenderSections();
     dictRefreshSaved(st);
@@ -6493,19 +6521,25 @@ function dictLookupSubmit() {
   dictOpen(text, '');
 }
 
-function showSelectionChip() {
+function updateSelectionChip() {
   const sel = window.getSelection && window.getSelection();
   const text = sel && !sel.isCollapsed ? dictNorm(sel.toString()) : '';
   if (!text || !phraseHasSelection()) { hideSelectionChip(); return; }
-  const short = text.length > 34 ? text.slice(0, 33).trim() + '…' : text;
+  const short = text.length > 42 ? text.slice(0, 41).trim() + '…' : text;
   document.getElementById('sel-chip-text').textContent = 'Explain “' + short + '”';
   // Запоминаем выделение: на телефоне касание плашки может снять выделение
   selChip.dataset.text = text;
   selChip.dataset.context = (phrase() || {}).en || '';
   selChip.classList.add('shown');
+  document.body.classList.add('selecting-text');
 }
 
-function hideSelectionChip() { selChip.classList.remove('shown'); }
+function showSelectionChip() { updateSelectionChip(); }
+
+function hideSelectionChip() {
+  selChip.classList.remove('shown');
+  document.body.classList.remove('selecting-text');
+}
 
 document.getElementById('explain-back').addEventListener('click', dictBack);
 document.getElementById('explain-save').addEventListener('click', dictToggleSaved);
