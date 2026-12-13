@@ -1,0 +1,82 @@
+{
+ "version": 2,
+ "lesson": "What Makes Someone a Good Person",
+ "title": "What Makes Someone a Good Person",
+ "stamp": 1797175249,
+ "n": 51,
+ "engine": "edge",
+ "voice": "en-GB-RyanNeural",
+ "questions": [
+  {
+   "id": "q1",
+   "type": "gist",
+   "text": "What is the main point the speaker makes about what it means to be a good person?",
+   "audio": "q1.mp3",
+   "points": [
+    "Goodness is not a permanent label you earn once.",
+    "It is a pattern of noticing, taking responsibility and trying again.",
+    "It requires judgement rather than a perfect record."
+   ],
+   "phrases": [
+    16,
+    21,
+    22
+   ],
+   "model": "The speaker says goodness isn't a label you earn once. Instead, it's a pattern of noticing things, taking responsibility and trying again, so it needs judgement rather than a perfect record.",
+   "model_audio": "a1.mp3"
+  },
+  {
+   "id": "q2",
+   "type": "detail",
+   "text": "According to the speaker, what should we judge someone by, and what should we not rely on?",
+   "audio": "q2.mp3",
+   "points": [
+    "We should judge someone by their actions.",
+    "We should not judge them by promises.",
+    "Good intentions don't automatically make the consequences harmless."
+   ],
+   "phrases": [
+    3,
+    6
+   ],
+   "model": "We should judge someone by their actions, not by promises. Good intentions alone don't make the consequences harmless, so what people actually do matters more.",
+   "model_audio": "a2.mp3"
+  },
+  {
+   "id": "q3",
+   "type": "detail",
+   "text": "What does the speaker say a sincere apology is, and what else do people need to do?",
+   "audio": "q3.mp3",
+   "points": [
+    "A sincere apology is only a start, not the whole job.",
+    "People need to make amends when their behaviour hurts someone.",
+    "Owning up to a mistake is what matters."
+   ],
+   "phrases": [
+    9,
+    10,
+    11
+   ],
+   "model": "A sincere apology is a start, but it isn't the whole job. People also need to make amends when their behaviour hurts someone, and owning up to a mistake is what matters.",
+   "model_audio": "a3.mp3"
+  },
+  {
+   "id": "q4",
+   "type": "inference",
+   "text": "Why does the speaker suggest that staying silent to avoid conflict may not be the right choice?",
+   "audio": "q4.mp3",
+   "points": [
+    "Silence has consequences.",
+    "We shouldn't turn a blind eye to cruelty.",
+    "Doing the right thing may not please everyone."
+   ],
+   "phrases": [
+    12,
+    13,
+    14
+   ],
+   "model": "Avoiding conflict can feel easier, but silence has consequences. We shouldn't turn a blind eye to cruelty, and sometimes doing the right thing means not pleasing everyone.",
+   "model_audio": "a4.mp3"
+  }
+ ]
+}
