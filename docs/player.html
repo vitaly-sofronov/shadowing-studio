@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="b470231e45">
+<meta name="ss-build" content="eb21d83d73">
 <title>Lessons</title>
 <style>
   :root {
@@ -149,6 +149,11 @@
   /* В повёрнутом виде вертикаль плеера — это физическая ширина (vw),
      а горизонталь — физическая высота (vh): возвращаем те же пропорции полей */
   html.rot-focus body.focus main { padding: 4vw 5vh; }
+  /* На время смены ориентации вида переходы выключены — переключение мгновенное */
+  html.rot-switching header, html.rot-switching .tracks, html.rot-switching .controls,
+  html.rot-switching .status, html.rot-switching main, html.rot-switching .phrase-block {
+    transition: none !important;
+  }
   .sub { font-size: calc(var(--size, 26px) * 0.55); line-height: 1.4; color: var(--muted); text-align: center; }
   .sub:empty { display: none; }
   .sub.ipa { color: var(--accent); font-size: calc(var(--size, 26px) * 0.5); }
@@ -5193,6 +5198,10 @@ function applyFocusOrientation() {
   const rot = focusPinned && document.body.classList.contains('focus')
     && window.innerHeight > window.innerWidth;
   const root = document.documentElement;
+  const was = root.classList.contains('rot-focus');
+  // Смена ориентации вида мгновенная: на время переключения гасим CSS-переходы
+  // отступов и текста, чтобы не было видно «проезда» раскладки
+  if (was !== rot) root.classList.add('rot-switching');
   if (rot) {
     root.style.setProperty('--rot-w', window.innerHeight + 'px');
     root.style.setProperty('--rot-h', window.innerWidth + 'px');
@@ -5201,6 +5210,10 @@ function applyFocusOrientation() {
     root.style.removeProperty('--rot-h');
   }
   root.classList.toggle('rot-focus', rot);
+  if (was !== rot) {
+    void root.offsetWidth;   // раскладка уже новая, переходы ещё выключены
+    requestAnimationFrame(() => root.classList.remove('rot-switching'));
+  }
 }
 
 function setFocus(on) {
@@ -5215,14 +5228,15 @@ function setFocus(on) {
     block.style.transform = blockTransform(0);
     return;
   }
-  if (!document.body.classList.contains('focus')) {
+  const wasFocused = document.body.classList.contains('focus');
+  if (!wasFocused) {
     // Вошли в концентрацию из горизонтали — вид зафиксирован за горизонталью
     focusPinned = window.innerWidth > window.innerHeight;
     if (focusPinned) lockLandscapeOrientation();
   }
   document.body.classList.add('focus');
   applyFocusOrientation();
-  refitFocus();
+  refitFocus(!wasFocused);
 }
 
 // Подгоняет увеличенный текст под экран: если фраза не помещается по высоте,
@@ -5238,13 +5252,19 @@ function fitFocusText() {
   }
 }
 
-// Пересчитывает размер шрифта и сдвиг блока, чтобы его центр совпал с центром экрана
-function refitFocus() {
+// Пересчитывает размер шрифта и сдвиг блока, чтобы его центр совпал с центром экрана.
+// animate=true — плавно переехать (вход в режим), иначе сдвиг ставится мгновенно.
+function refitFocus(animate) {
   if (!document.body.classList.contains('focus')) return;
   const block = document.getElementById('phrase-block');
+  // Замеряем без перехода transform: иначе getBoundingClientRect() вернёт
+  // ещё старое (анимированное) положение и сдвиг посчитается неверно
+  const prevTransition = block.style.transition;
+  block.style.transition = 'none';
   focusShift = 0;
   block.style.transform = '';
   fitFocusText();
+  void block.offsetHeight;
   const r = block.getBoundingClientRect();
   // Оптический центр: поднимаем текст на полстроки — так композиция
   // кажется ровнее, хотя геометрически блок оказывается чуть выше центра.
@@ -5253,7 +5273,14 @@ function refitFocus() {
   // В повёрнутом виде вертикаль блока — это его экранная горизонталь
   const cy = isRotFocus() ? window.innerWidth - r.left - r.width / 2 : r.top + r.height / 2;
   focusShift = Math.round(uiH() / 2 - cy - line);
-  block.style.transform = blockTransform(0);
+  if (animate) {
+    block.style.transition = prevTransition;
+    block.style.transform = blockTransform(0);
+  } else {
+    block.style.transform = blockTransform(0);
+    void block.offsetHeight;
+    block.style.transition = prevTransition;
+  }
 }
 
 // Поворот экрана или изменение размера окна — пересчитываем сдвиг
@@ -5275,6 +5302,12 @@ function autoFocusOnRotate() {
   if (state.autoFocus) setFocus(landscape.matches);
 }
 landscape.addEventListener('change', autoFocusOnRotate);
+// Самые ранние события поворота: применяем зафиксированный вид сразу,
+// чтобы браузер не успел отрисовать вертикальную раскладку
+window.addEventListener('orientationchange', autoFocusOnRotate);
+if (screen.orientation && typeof screen.orientation.addEventListener === 'function') {
+  screen.orientation.addEventListener('change', autoFocusOnRotate);
+}
 
 // Кнопка в настройках: включить/выключить авто-концентрацию
 document.getElementById('auto-focus').addEventListener('click', () => {
