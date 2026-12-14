@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="f058b6ad35">
+<meta name="ss-build" content="be9da82ec9">
 <title>Lessons</title>
 <style>
   :root {
@@ -136,6 +136,19 @@
   body.focus .sub { font-size: calc(var(--size, 26px) * var(--focus-k, 1.18) * 0.55); }
   body.focus .sub.ipa { font-size: calc(var(--size, 26px) * var(--focus-k, 1.18) * 0.5); }
   body.focus .sub.notes { font-size: calc(var(--size, 26px) * var(--focus-k, 1.18) * 0.45); }
+  /* Зафиксированная горизонталь: телефон повернули в вертикаль, а плеер
+     остаётся горизонтальным — весь экран повёрнут на 90°, стороны поменяны */
+  html.rot-focus {
+    position: fixed; top: 0; left: 0;
+    width: var(--rot-w); height: var(--rot-h);
+    transform: rotate(90deg) translateY(-100%);
+    transform-origin: top left;
+    overflow: hidden;
+  }
+  html.rot-focus body { padding: 12px 16px; height: 100%; }
+  /* В повёрнутом виде вертикаль плеера — это физическая ширина (vw),
+     а горизонталь — физическая высота (vh): возвращаем те же пропорции полей */
+  html.rot-focus body.focus main { padding: 4vw 5vh; }
   .sub { font-size: calc(var(--size, 26px) * 0.55); line-height: 1.4; color: var(--muted); text-align: center; }
   .sub:empty { display: none; }
   .sub.ipa { color: var(--accent); font-size: calc(var(--size, 26px) * 0.5); }
@@ -2466,6 +2479,11 @@ function slidePhrase(dir, startOffset) {
 
   // Снимок старой фразы (вместе с подписями), чтобы она уезжала за край
   const rect = phraseBlock.getBoundingClientRect();
+  // В повёрнутом виде координаты блока для position: fixed — в системе плеера
+  const grect = isRotFocus()
+    ? { left: rect.top, top: window.innerWidth - rect.left - rect.width,
+        width: rect.height, height: rect.width }
+    : rect;
   const ghost = phraseBlock.cloneNode(true);
   ghost.removeAttribute('id');
   ghost.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
@@ -2478,9 +2496,9 @@ function slidePhrase(dir, startOffset) {
   ghost.setAttribute('aria-hidden', 'true');
   Object.assign(ghost.style, {
     position: 'fixed',
-    left: rect.left + 'px',
-    top: rect.top + 'px',
-    width: rect.width + 'px',
+    left: grect.left + 'px',
+    top: grect.top + 'px',
+    width: grect.width + 'px',
     margin: '0',
     pointerEvents: 'none',
     zIndex: '5',
@@ -2490,7 +2508,7 @@ function slidePhrase(dir, startOffset) {
   document.body.appendChild(ghost);
 
   // Новая фраза ждёт за противоположным краем экрана
-  const w = window.innerWidth;
+  const w = uiW();
   phraseBlock.style.transition = 'none';
   phraseBlock.style.transform = blockTransform(dir > 0 ? w : -w);
 
@@ -2578,7 +2596,9 @@ phraseEl.addEventListener('pointermove', e => {
     return;
   }
   if (!phActive) return;
-  const dx = e.clientX - phStartX, dy = e.clientY - phStartY;
+  // В повёрнутом виде «горизонталь» плеера — это экранная вертикаль
+  const p0 = uiPt(phStartX, phStartY), p = uiPt(e.clientX, e.clientY);
+  const dx = p.x - p0.x, dy = p.y - p0.y;
   if (!phAxis) {
     // Запас на дрожание пальца: иначе лёгкое смещение отменяет долгое нажатие
     if (Math.abs(dx) < 14 && Math.abs(dy) < 14) return;
@@ -3559,7 +3579,10 @@ function seekPracticeRecording(e) {
   const au = practiceAudioEl();
   if (!au || !au.src) return;
   const rect = e.currentTarget.getBoundingClientRect();
-  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  // В повёрнутом виде полоса прогресса идёт по экранной вертикали
+  const ratio = isRotFocus()
+    ? Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height))
+    : Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
   let dur = 0;
   try { dur = isFinite(au.duration) && au.duration > 0 ? au.duration : 0; } catch (err) {}
   if (!dur) dur = (practice.elapsed || 0) / 1000;
@@ -4976,12 +4999,14 @@ function sheetDrag(overlay, body, grab, onClose, onSwipeRight, onSwipeLeft) {
 
   // Тянем за ручку
   grab.addEventListener('touchstart', e => {
-    if (begin(e.touches[0].clientX, e.touches[0].clientY, true)) e.preventDefault();
+    const p = uiPt(e.touches[0].clientX, e.touches[0].clientY);
+    if (begin(p.x, p.y, true)) e.preventDefault();
   }, { passive: false });
   grab.addEventListener('touchmove', e => {
     if (!active) return;
     e.preventDefault();
-    move(e.touches[0].clientX, e.touches[0].clientY);
+    const p = uiPt(e.touches[0].clientX, e.touches[0].clientY);
+    move(p.x, p.y);
   }, { passive: false });
   grab.addEventListener('touchend', end);
   grab.addEventListener('touchcancel', end);
@@ -4989,11 +5014,13 @@ function sheetDrag(overlay, body, grab, onClose, onSwipeRight, onSwipeLeft) {
   // Тянем за содержимое; вниз — только когда список прокручен в самый верх
   body.addEventListener('touchstart', e => {
     const list = e.target.closest('.lessons, .marks-list, .settings, .menu-list, .preview-list, .explain-scroll, .lookup-list');
-    begin(e.touches[0].clientX, e.touches[0].clientY, !(list && list.scrollTop > 0));
+    const p = uiPt(e.touches[0].clientX, e.touches[0].clientY);
+    begin(p.x, p.y, !(list && list.scrollTop > 0));
   }, { passive: true });
   body.addEventListener('touchmove', e => {
     if (!active) return;
-    const x = e.touches[0].clientX, y = e.touches[0].clientY;
+    const pt = uiPt(e.touches[0].clientX, e.touches[0].clientY);
+    const x = pt.x, y = pt.y;
     if (!axis) {
       const adx = Math.abs(x - startX), ady = Math.abs(y - startY);
       if (adx < 6 && ady < 6) return;
@@ -5086,8 +5113,8 @@ settingsSheet.addEventListener('click', e => { if (e.target === settingsSheet) c
 let pullStart = null;
 document.addEventListener('touchstart', e => {
   if (e.touches.length !== 1) { pullStart = null; return; }
-  const y = e.touches[0].clientY;
-  const nearBottom = y > window.innerHeight * 0.85;
+  const y = uiPt(e.touches[0].clientX, e.touches[0].clientY).y;
+  const nearBottom = y > uiH() * 0.85;
   const anyOpen = sheet.classList.contains('shown') || marksSheet.classList.contains('shown')
     || settingsSheet.classList.contains('shown') || previewSheet.classList.contains('shown')
     || explainSheet.classList.contains('shown') || lookupSheet.classList.contains('shown');
@@ -5095,7 +5122,7 @@ document.addEventListener('touchstart', e => {
 }, { passive: true });
 document.addEventListener('touchmove', e => {
   if (pullStart === null) return;
-  const dy = pullStart - e.touches[0].clientY;
+  const dy = pullStart - uiPt(e.touches[0].clientX, e.touches[0].clientY).y;
   if (dy > 60) {
     pullStart = null;
     openSheet();
@@ -5125,16 +5152,52 @@ function blockTransform(x) {
   return parts.join(' ');
 }
 
+// --- Концентрация из горизонтали: горизонтальный вид фиксируется ----------
+// Если режим включили, держа телефон горизонтально, поворот в вертикаль его
+// не выключает и не перестраивает: плеер остаётся горизонтальным (экран
+// повёрнут на 90°) до целенаправленного выхода — два пальца или двойной тап.
+let focusPinned = false;
+function isRotFocus() { return document.documentElement.classList.contains('rot-focus'); }
+// Стороны плеера в его собственной системе координат (в повёрнутом виде — наоборот)
+function uiW() { return isRotFocus() ? window.innerHeight : window.innerWidth; }
+function uiH() { return isRotFocus() ? window.innerWidth : window.innerHeight; }
+// Экранные координаты указателя → координаты плеера: в повёрнутом виде оси меняются
+function uiPt(x, y) {
+  if (!isRotFocus()) return { x: x, y: y };
+  return { x: y, y: window.innerWidth - x };
+}
+
+function applyFocusOrientation() {
+  const rot = focusPinned && document.body.classList.contains('focus')
+    && window.innerHeight > window.innerWidth;
+  const root = document.documentElement;
+  if (rot) {
+    root.style.setProperty('--rot-w', window.innerHeight + 'px');
+    root.style.setProperty('--rot-h', window.innerWidth + 'px');
+  } else {
+    root.style.removeProperty('--rot-w');
+    root.style.removeProperty('--rot-h');
+  }
+  root.classList.toggle('rot-focus', rot);
+}
+
 function setFocus(on) {
   const block = document.getElementById('phrase-block');
   if (!on) {
+    focusPinned = false;
     focusShift = 0;
     document.body.classList.remove('focus');
     document.body.style.removeProperty('--focus-k');
+    applyFocusOrientation();
     block.style.transform = blockTransform(0);
     return;
   }
+  if (!document.body.classList.contains('focus')) {
+    // Вошли в концентрацию из горизонтали — вид зафиксирован за горизонталью
+    focusPinned = window.innerWidth > window.innerHeight;
+  }
   document.body.classList.add('focus');
+  applyFocusOrientation();
   refitFocus();
 }
 
@@ -5143,7 +5206,7 @@ function setFocus(on) {
 function fitFocusText() {
   document.body.style.setProperty('--focus-k', '1.18');
   const block = document.getElementById('phrase-block');
-  const avail = window.innerHeight * 0.86;
+  const avail = uiH() * 0.86;
   const h = block.offsetHeight;   // замер уже с увеличенным шрифтом
   if (h > avail) {
     const k = Math.max(0.6, 1.18 * avail / h);
@@ -5163,7 +5226,9 @@ function refitFocus() {
   // кажется ровнее, хотя геометрически блок оказывается чуть выше центра.
   const fs = parseFloat(getComputedStyle(phraseEl).fontSize) || 26;
   const line = fs * 1.35 * 0.5;
-  focusShift = Math.round(window.innerHeight / 2 - (r.top + r.height / 2) - line);
+  // В повёрнутом виде вертикаль блока — это его экранная горизонталь
+  const cy = isRotFocus() ? window.innerWidth - r.left - r.width / 2 : r.top + r.height / 2;
+  focusShift = Math.round(uiH() / 2 - cy - line);
   block.style.transform = blockTransform(0);
 }
 
@@ -5176,6 +5241,13 @@ window.addEventListener('resize', () => {
 // вернул вертикально — выключился. Срабатывает только на смене ориентации.
 const landscape = window.matchMedia('(orientation: landscape)');
 function autoFocusOnRotate() {
+  // Зафиксированная горизонталь: поворот ничего не выключает — только
+  // перестраиваем вид (в вертикали плеер остаётся горизонтальным, на 90°)
+  if (focusPinned && document.body.classList.contains('focus')) {
+    applyFocusOrientation();
+    refitFocus();
+    return;
+  }
   if (state.autoFocus) setFocus(landscape.matches);
 }
 landscape.addEventListener('change', autoFocusOnRotate);
@@ -5693,14 +5765,18 @@ function attachLessonRow(inner, key, inBin, canRoot) {
   inner.addEventListener('pointerdown', e => {
     if (e.target.closest('.lesson-practice, .lesson-star, .lesson-kill')) return;
     if (e.button !== undefined && e.button !== 0) return;
-    startX = e.clientX; startY = e.clientY; dx = 0;
+    const p = uiPt(e.clientX, e.clientY);
+    startX = p.x; startY = p.y; dx = 0;
     active = true; axis = null; moved = false;
     inner.classList.add('dragging');
     try { inner.setPointerCapture(e.pointerId); } catch (err) {}
     clearTimeout(pressTimer);
     pressTimer = setTimeout(openFallback, 550);
   });
-  inner.addEventListener('pointermove', e => onMove(e.clientX, e.clientY, e));
+  inner.addEventListener('pointermove', e => {
+    const p = uiPt(e.clientX, e.clientY);
+    onMove(p.x, p.y, e);
+  });
   inner.addEventListener('pointerup', onEnd);
   inner.addEventListener('pointercancel', onEnd);
   // Клик после свайпа или долгого нажатия не должен открывать урок
@@ -8241,11 +8317,13 @@ document.getElementById('practice-text-check').addEventListener('click', checkPr
     if (!practice.open) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (e.target.closest('textarea, input, a, audio, .practice-player, .practice-track')) return;
-    sx = e.clientX; sy = e.clientY; active = true; axis = null;
+    const p = uiPt(e.clientX, e.clientY);
+    sx = p.x; sy = p.y; active = true; axis = null;
   });
   zone.addEventListener('pointermove', e => {
     if (!active) return;
-    const dx = e.clientX - sx, dy = e.clientY - sy;
+    const p = uiPt(e.clientX, e.clientY);
+    const dx = p.x - sx, dy = p.y - sy;
     if (!axis) {
       if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
       axis = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : 'y';
@@ -8254,7 +8332,8 @@ document.getElementById('practice-text-check').addEventListener('click', checkPr
   });
   zone.addEventListener('pointerup', e => {
     if (!active) return;
-    const dx = e.clientX - sx, dy = e.clientY - sy;
+    const p = uiPt(e.clientX, e.clientY);
+    const dx = p.x - sx, dy = p.y - sy;
     const wasX = axis === 'x';
     active = false;
     axis = null;
