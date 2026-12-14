@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="be9da82ec9">
+<meta name="ss-build" content="b470231e45">
 <title>Lessons</title>
 <style>
   :root {
@@ -5154,10 +5154,32 @@ function blockTransform(x) {
 
 // --- Концентрация из горизонтали: горизонтальный вид фиксируется ----------
 // Если режим включили, держа телефон горизонтально, поворот в вертикаль его
-// не выключает и не перестраивает: плеер остаётся горизонтальным (экран
-// повёрнут на 90°) до целенаправленного выхода — два пальца или двойной тап.
+// не выключает и не перестраивает: ориентация фиксируется нативно через
+// screen.orientation.lock('landscape'), а там, где API недоступен или требует
+// полноэкранный режим, — плеер остаётся горизонтальным поворотом экрана на 90°.
+// Выход только целенаправленный: два пальца или двойной тап.
 let focusPinned = false;
 function isRotFocus() { return document.documentElement.classList.contains('rot-focus'); }
+
+// Нативная фиксация ориентации: телефон остаётся в горизонтали при повороте.
+// Браузер может отклонить вызов (нет поддержки или не полноэкранный режим) —
+// тогда срабатывает запасной поворот вида (applyFocusOrientation).
+function lockLandscapeOrientation() {
+  try {
+    if (screen.orientation && typeof screen.orientation.lock === 'function') {
+      const res = screen.orientation.lock('landscape');
+      if (res && typeof res.catch === 'function') res.catch(() => {});
+    }
+  } catch (e) {}
+}
+
+function unlockOrientation() {
+  try {
+    if (screen.orientation && typeof screen.orientation.unlock === 'function') {
+      screen.orientation.unlock();
+    }
+  } catch (e) {}
+}
 // Стороны плеера в его собственной системе координат (в повёрнутом виде — наоборот)
 function uiW() { return isRotFocus() ? window.innerHeight : window.innerWidth; }
 function uiH() { return isRotFocus() ? window.innerWidth : window.innerHeight; }
@@ -5185,6 +5207,7 @@ function setFocus(on) {
   const block = document.getElementById('phrase-block');
   if (!on) {
     focusPinned = false;
+    unlockOrientation();
     focusShift = 0;
     document.body.classList.remove('focus');
     document.body.style.removeProperty('--focus-k');
@@ -5195,6 +5218,7 @@ function setFocus(on) {
   if (!document.body.classList.contains('focus')) {
     // Вошли в концентрацию из горизонтали — вид зафиксирован за горизонталью
     focusPinned = window.innerWidth > window.innerHeight;
+    if (focusPinned) lockLandscapeOrientation();
   }
   document.body.classList.add('focus');
   applyFocusOrientation();
