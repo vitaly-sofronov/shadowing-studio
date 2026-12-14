@@ -1,0 +1,79 @@
+{
+ "version": 2,
+ "lesson": "The Curious Logic of Murphy's Law",
+ "title": "The Curious Logic of Murphy's Law",
+ "stamp": 1797244172,
+ "n": 39,
+ "engine": "edge",
+ "voice": "en-GB-RyanNeural",
+ "questions": [
+  {
+   "id": "q1",
+   "type": "gist",
+   "text": "What is the main point the speaker makes about Murphy's Law?",
+   "audio": "q1.mp3",
+   "points": [
+    "It is not really about bad luck.",
+    "It is about how we notice problems more than successes.",
+    "The lesson is to prepare and stay flexible."
+   ],
+   "phrases": [
+    10,
+    11,
+    15
+   ],
+   "model": "The speaker says Murphy's Law isn't really about bad luck. It's more about how we notice problems more than ordinary successes. So the lesson is to leave extra time, check the basics and stay flexible.",
+   "model_audio": "a1.mp3"
+  },
+  {
+   "id": "q2",
+   "type": "detail",
+   "text": "According to the text, what happens when everything works well compared to when one thing fails?",
+   "audio": "q2.mp3",
+   "points": [
+    "When everything works, we barely think about it.",
+    "When one thing fails, we remember every detail."
+   ],
+   "phrases": [
+    12,
+    13
+   ],
+   "model": "When everything works, we barely think about it at all. But when one thing fails, we remember every detail. That's why problems feel bigger than they really are.",
+   "model_audio": "a2.mp3"
+  },
+  {
+   "id": "q3",
+   "type": "detail",
+   "text": "What examples of connected problems does the speaker give in the car situation?",
+   "audio": "q3.mp3",
+   "points": [
+    "You miss a meeting.",
+    "Your phone battery dies.",
+    "The rain starts."
+   ],
+   "phrases": [
+    5,
+    6,
+    7
+   ],
+   "model": "The car breaks down at the worst possible moment, and one small misfortune turns into a chain of events. You miss a meeting, your phone battery dies, and then the rain starts.",
+   "model_audio": "a3.mp3"
+  },
+  {
+   "id": "q4",
+   "type": "inference",
+   "text": "Why does the speaker say a sense of humour helps on days like that?",
+   "audio": "q4.mp3",
+   "points": [
+    "Things will go wrong from time to time.",
+    "Laughing helps when problems pile up."
+   ],
+   "phrases": [
+    16,
+    17
+   ],
+   "model": "The speaker admits that things will go wrong from time to time, so expecting disaster everywhere isn't the answer. A sense of humour helps because it makes those difficult days easier to handle.",
+   "model_audio": "a4.mp3"
+  }
+ ]
+}
