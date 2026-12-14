@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="756509b482">
+<meta name="ss-build" content="65d9452fe3">
 <title>Lessons</title>
 <style>
   :root {
@@ -136,18 +136,47 @@
   body.focus .sub { font-size: calc(var(--size, 26px) * var(--focus-k, 1.18) * 0.55); }
   body.focus .sub.ipa { font-size: calc(var(--size, 26px) * var(--focus-k, 1.18) * 0.5); }
   body.focus .sub.notes { font-size: calc(var(--size, 26px) * var(--focus-k, 1.18) * 0.45); }
+  /* Зафиксированная горизонталь: телефон повернули в вертикаль, а плеер
+     остаётся горизонтальным — весь экран повёрнут на 90°, стороны поменяны */
+  html.rot-focus {
+    position: fixed; top: 0; left: 0;
+    width: var(--rot-w); height: var(--rot-h);
+    transform: rotate(90deg) translateY(-100%);
+    transform-origin: top left;
+    overflow: hidden;
+  }
+  /* Против часовой: тот же горизонтальный вид, повёрнутый в другую сторону */
+  html.rot-focus.rot-ccw {
+    transform: rotate(-90deg) translateX(-100%);
+  }
+  html.rot-focus body { padding: 12px 16px; height: 100%; }
+  /* В повёрнутом виде вертикаль плеера — это физическая ширина (vw),
+     а горизонталь — физическая высота (vh): возвращаем те же пропорции полей */
+  html.rot-focus body.focus main { padding: 4vw 5vh; }
+  /* На время смены ориентации вида переходы выключены — переключение мгновенное */
+  html.rot-switching header, html.rot-switching .tracks, html.rot-switching .controls,
+  html.rot-switching .status, html.rot-switching main, html.rot-switching .phrase-block {
+    transition: none !important;
+  }
   .sub { font-size: calc(var(--size, 26px) * 0.55); line-height: 1.4; color: var(--muted); text-align: center; }
   .sub:empty { display: none; }
   .sub.ipa { color: var(--accent); font-size: calc(var(--size, 26px) * 0.5); }
   .sub.notes { font-style: italic; font-size: calc(var(--size, 26px) * 0.45); }
 
-  .tracks { display: flex; gap: 8px; justify-content: center; flex-wrap: nowrap; margin-top: 26px; }
+  /* Ряд Rus/IPA/Notes и плашка Explain делят одну ячейку: ряд гаснет,
+     плашка проявляется ровно на его месте, в том же стиле кнопок */
+  .tracks { display: grid; margin-top: 26px; }
+  .tracks > * { grid-area: 1 / 1; min-width: 0; }
+  .tracks-row { align-self: center; display: flex; gap: 8px; justify-content: center; flex-wrap: nowrap; }
   .track {
     flex: 1 1 0; min-width: 0; max-width: 96px;
     border: 1px solid var(--line); background: transparent; color: var(--muted);
     border-radius: 999px; padding: 8px 6px; font: inherit; font-size: 13px;
     text-align: center; white-space: nowrap; cursor: pointer;
+    transition: opacity .18s ease, transform .18s ease;
   }
+  /* Пока текст выделен, ряд Rus/IPA/Notes уступает место плашке Explain */
+  body.selecting-text .tracks-row .track { opacity: 0; transform: scale(.96); pointer-events: none; }
   .track[aria-pressed="true"] {
     background: var(--card); border-color: var(--line); color: var(--text); font-weight: 600;
   }
@@ -160,7 +189,7 @@
   .track.loop svg { width: 17px; height: 17px; }
   .track.loop[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 
-  .controls { display: flex; align-items: center; justify-content: center; gap: 26px; padding: 34px 0 4px; }
+  .controls { position: relative; display: flex; align-items: center; justify-content: center; gap: 26px; padding: 34px 0 4px; }
   .ctrl {
     width: 64px; height: 64px; border-radius: 50%; border: 1px solid var(--line);
     background: var(--card); color: var(--text); display: grid; place-items: center; cursor: pointer;
@@ -539,6 +568,9 @@
   }
   .chip:disabled { opacity: .45; cursor: default; }
   .chip.on { border-color: var(--accent); color: var(--accent); }
+  /* Маленькие кнопки-стрелки: выбор направления поворота в горизонтальном фокусе */
+  .chip.arrow { width: 34px; height: 34px; min-width: 0; padding: 0; display: grid; place-items: center; }
+  .chip.arrow svg { width: 17px; height: 17px; }
   .label { font-size: 12px; color: var(--muted); }
   .gh-input {
     flex: 1 1 140px; min-width: 0; border: 1px solid var(--line); background: var(--card);
@@ -853,6 +885,149 @@
   .preview-delete:active { background: rgba(224, 92, 92, .12); }
   .preview-empty { padding: 18px 4px; color: var(--muted); font-size: 13px; }
 
+  /* --- Объяснение слова: плашка вместо ряда Rus/IPA/Notes и карточка ------ */
+  .sel-chip {
+    align-self: center; justify-self: center; max-width: 100%; z-index: 1;
+    display: flex; align-items: center; justify-content: center;
+    padding: 8px 18px; border-radius: 999px;
+    border: 1px solid var(--accent); background: var(--card); color: var(--accent);
+    font: inherit; font-size: 13px; font-weight: 600; line-height: 1.35; cursor: pointer;
+    opacity: 0; pointer-events: none; transform: scale(.96);
+    transition: opacity .18s ease, transform .18s ease;
+  }
+  .sel-chip.shown { opacity: 1; pointer-events: auto; transform: scale(1); }
+  .sel-chip .sel-chip-text { max-width: 100%; text-align: center; overflow-wrap: anywhere; }
+
+  .explain-body { height: 82vh; max-height: 82vh; }
+  .explain-head { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 0 0 8px; }
+  .explain-back {
+    flex: 0 0 auto; width: 34px; height: 34px; border-radius: 9px;
+    border: 1px solid var(--line); background: transparent; color: var(--text);
+    font-size: 16px; cursor: pointer;
+  }
+  .explain-word {
+    flex: 1 1 auto; min-width: 0; font-size: 20px; font-weight: 700;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .explain-ipa { margin-left: 8px; font-size: 13px; font-weight: 400; color: var(--muted); white-space: nowrap; }
+  .explain-save {
+    flex: 0 0 auto; width: 38px; height: 38px; border-radius: 9px;
+    border: 1px solid var(--line); background: transparent; color: var(--muted);
+    font-size: 18px; line-height: 1; cursor: pointer;
+  }
+  .explain-save.on { color: var(--accent); border-color: var(--accent); }
+  .explain-save:disabled { opacity: .35; cursor: default; }
+  .explain-chips { flex: 0 0 auto; display: flex; flex-wrap: wrap; gap: 6px; padding: 0 0 10px; }
+  .explain-chips .tag {
+    border: 1px solid var(--line); border-radius: 999px; padding: 3px 9px;
+    font-size: 10px; color: var(--muted); letter-spacing: .03em;
+  }
+  .explain-scroll {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    scrollbar-width: none; -ms-overflow-style: none;
+  }
+  .explain-scroll::-webkit-scrollbar { width: 0; height: 0; }
+  .dict-def { font-size: 15px; line-height: 1.45; }
+  .dict-quote {
+    margin: 8px 0 6px; padding-left: 10px;
+    border-left: 2px solid var(--accent);
+    color: var(--text); font-size: 13px; line-height: 1.45;
+  }
+  .dict-context { margin-top: 6px; font-size: 12px; color: var(--muted); line-height: 1.4; }
+  .dict-label {
+    margin: 14px 0 6px; font-size: 10px; letter-spacing: .06em;
+    text-transform: uppercase; color: var(--muted);
+  }
+  .dict-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .dict-chip {
+    border: 1px solid var(--line); background: var(--card); color: var(--text);
+    border-radius: 999px; padding: 6px 11px; font: inherit; font-size: 13px; cursor: pointer;
+  }
+  .dict-chip:active { background: var(--line); }
+  .dict-chip.ant { color: var(--muted); }
+  .dict-colloc { font-size: 13px; line-height: 1.5; }
+  .dict-example {
+    margin-top: 6px; padding-left: 10px; border-left: 2px solid var(--line);
+    font-size: 13px; line-height: 1.45; color: var(--muted);
+  }
+  .dict-note { margin-top: 10px; font-size: 12px; color: #e8a04c; line-height: 1.4; }
+  .dict-error { margin-top: 10px; font-size: 12px; color: #e05c5c; line-height: 1.4; }
+  .dict-mini {
+    margin-top: 6px; margin-right: 6px; border: 1px solid var(--line);
+    background: transparent; color: var(--text); border-radius: 8px;
+    padding: 6px 10px; font: inherit; font-size: 12px; cursor: pointer;
+  }
+  .dict-section { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .dict-section h4 {
+    margin: 0 0 6px; font-size: 10px; letter-spacing: .06em;
+    text-transform: uppercase; color: var(--accent); font-weight: 700;
+  }
+  .dict-section p { margin: 0 0 6px; font-size: 13px; line-height: 1.45; }
+  .dict-sub {
+    margin: 9px 0 3px; font-size: 10px; letter-spacing: .06em;
+    text-transform: uppercase; color: var(--muted);
+  }
+  .dict-loading { padding: 8px 0; font-size: 13px; color: var(--muted); }
+  .dict-rus { display: flex; flex-direction: column; gap: 5px; }
+  .dict-ru-row { display: flex; gap: 8px; align-items: baseline; font-size: 14px; }
+  .dict-ru-row .nuance { font-size: 11px; color: var(--muted); }
+  .explain-actions { flex: 0 0 auto; display: flex; gap: 8px; padding-top: 10px; }
+  .explain-actions button {
+    flex: 1 1 0; min-height: 40px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--card); color: var(--text); font: inherit;
+    font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .explain-actions button.on { border-color: var(--accent); color: var(--accent); }
+  .explain-actions button:disabled { opacity: .4; cursor: default; }
+  .explain-actions button[hidden] { display: none; }
+
+  /* --- Look up: свои слова и фразы + история и словарь ------------------- */
+  .dict-btn {
+    flex: 0 0 auto; min-width: 48px; border: 1px solid var(--line);
+    background: transparent; color: var(--text); border-radius: 12px;
+    padding: 13px 10px; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
+  }
+  .dict-btn:active { background: var(--line); }
+  .lookup-body { height: 72vh; max-height: 72vh; }
+  .lookup-title { flex: 0 0 auto; text-align: center; font-size: 12px; color: var(--muted); padding: 0 0 10px; }
+  .lookup-row { flex: 0 0 auto; display: flex; gap: 8px; }
+  .lookup-input {
+    flex: 1 1 auto; min-width: 0; border: 1px solid var(--line); background: var(--bg);
+    color: var(--text); border-radius: 12px; padding: 11px 13px;
+    font: inherit; font-size: 16px; outline: none;
+  }
+  .lookup-input:focus { border-color: var(--accent); }
+  .lookup-go {
+    flex: 0 0 auto; width: 46px; border-radius: 12px; border: 1px solid var(--accent);
+    background: var(--accent); color: var(--accent-ink); font: inherit;
+    font-size: 18px; font-weight: 700; cursor: pointer;
+  }
+  .lookup-tabs { flex: 0 0 auto; display: flex; gap: 8px; padding: 10px 0 6px; }
+  .lookup-tabs button {
+    border: 1px solid var(--line); background: transparent; color: var(--muted);
+    border-radius: 999px; padding: 5px 12px; font: inherit; font-size: 12px; cursor: pointer;
+  }
+  .lookup-tabs button.on { border-color: var(--accent); color: var(--accent); }
+  .lookup-list {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    scrollbar-width: none; -ms-overflow-style: none;
+  }
+  .lookup-list::-webkit-scrollbar { width: 0; height: 0; }
+  .lookup-item-row { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); }
+  .lookup-item {
+    flex: 1 1 auto; min-width: 0; text-align: left; background: none; border: 0;
+    color: var(--text); font: inherit; padding: 11px 2px; cursor: pointer;
+  }
+  .lookup-item small {
+    display: block; margin-top: 2px; color: var(--muted); font-size: 11px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .lookup-del {
+    flex: 0 0 auto; width: 34px; height: 34px; border: 0; background: transparent;
+    color: var(--muted); font-size: 15px; cursor: pointer;
+  }
+  .lookup-empty { padding: 16px 2px; color: var(--muted); font-size: 13px; }
+
   /* Ввод имени папки: та же шторка, но с полем и двумя кнопками */
   .prompt-body { max-height: none; }
   .prompt-title {
@@ -921,6 +1096,7 @@
 </main>
 
 <div class="tracks" id="tracks">
+  <div class="tracks-row">
   <button class="track loop" id="eye" aria-pressed="false" aria-label="Hide text" title="Hide text">
     <svg class="ico-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>
     <svg class="ico-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" hidden><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
@@ -930,6 +1106,10 @@
   <button class="track" data-track="notes" aria-pressed="false">Notes</button>
   <button class="track loop" id="loop" aria-pressed="false" aria-label="Loop this phrase" title="Loop this phrase">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+  </button>
+  </div>
+  <button class="sel-chip" id="sel-chip" type="button">
+    <span class="sel-chip-text" id="sel-chip-text">Explain</span>
   </button>
 </div>
 
@@ -1030,6 +1210,16 @@
           <button class="chip" id="auto-focus" aria-pressed="false">Focus in landscape</button>
           <span class="set-hint">Turn it on when you rotate the phone sideways</span>
         </div>
+        <div class="set-row">
+          <button class="chip" id="h-focus" aria-pressed="false">Horizontal focus</button>
+          <button class="chip arrow" id="h-focus-ccw" aria-pressed="false" aria-label="Rotate counterclockwise" title="Rotate counterclockwise">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+          </button>
+          <button class="chip arrow" id="h-focus-cw" aria-pressed="false" aria-label="Rotate clockwise" title="Rotate clockwise">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+        </div>
+        <div class="set-hint">Always keeps the focus view horizontal, whatever the phone position. Pick the turn direction with the arrows.</div>
         <div class="set-row">
           <button class="chip" id="app-update" aria-label="Check for a new player version">Check for updates</button>
         </div>
@@ -1162,6 +1352,7 @@
     <div class="folders" id="folders" hidden></div>
     <div class="lessons" id="lessons"></div>
     <div class="sheet-foot">
+      <button class="dict-btn" id="dict-open" title="Look up a word or phrase" aria-label="Look up a word or phrase">Aa</button>
       <button class="add-btn" id="add">Add</button>
       <button class="sync-btn" id="sync" title="Load lessons uploaded from the computer" aria-label="Sync lessons">
         <svg class="ico-sync" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
@@ -1207,6 +1398,48 @@
   </div>
 </div>
 
+<!-- Объяснение слова/фразы: простой английский, Rus/Origin/Meaning map -->
+<div class="sheet" id="explain-sheet" role="dialog" aria-modal="true" aria-label="Word explanation">
+  <div class="sheet-body explain-body">
+    <div class="grab" id="explain-grab"></div>
+    <div class="explain-head">
+      <button class="explain-back" id="explain-back" type="button" aria-label="Back" hidden>←</button>
+      <div class="explain-word"><span id="explain-word"></span><span class="explain-ipa" id="explain-ipa"></span></div>
+      <button class="explain-save" id="explain-save" type="button"
+              title="Save to My words" aria-label="Save to My words" aria-pressed="false">☆</button>
+    </div>
+    <div class="explain-chips" id="explain-chips"></div>
+    <div class="explain-scroll" id="explain-scroll">
+      <div id="explain-base"></div>
+      <div id="explain-sections"></div>
+    </div>
+    <div class="explain-actions">
+      <button id="explain-rus" type="button">Rus</button>
+      <button id="explain-origin" type="button">Origin</button>
+      <button id="explain-map" type="button">Meaning map</button>
+    </div>
+  </div>
+</div>
+
+<!-- Свои слова и фразы: ввод, история, мой словарь -->
+<div class="sheet" id="lookup-sheet" role="dialog" aria-modal="true" aria-label="Look up">
+  <div class="sheet-body lookup-body">
+    <div class="grab" id="lookup-grab"></div>
+    <div class="lookup-title">Look up a word or phrase</div>
+    <div class="lookup-row">
+      <input class="lookup-input" id="lookup-input" type="text" maxlength="120"
+             autocomplete="off" spellcheck="false" enterkeyhint="search"
+             aria-label="Word or phrase">
+      <button class="lookup-go" id="lookup-go" type="button" aria-label="Explain">→</button>
+    </div>
+    <div class="lookup-tabs">
+      <button id="lookup-recent" type="button" class="on">Recent</button>
+      <button id="lookup-saved" type="button">Saved</button>
+    </div>
+    <div class="lookup-list" id="lookup-list"></div>
+  </div>
+</div>
+
 <div class="sheet" id="prompt-sheet" role="dialog" aria-modal="true" aria-label="Folder name">
   <div class="sheet-body prompt-body">
     <div class="grab" id="prompt-grab"></div>
@@ -1245,6 +1478,9 @@ const eyeBtn = document.getElementById('eye');
 const loopBtn = document.getElementById('loop');
 const sheet = document.getElementById('sheet');
 const previewSheet = document.getElementById('preview-sheet');
+const explainSheet = document.getElementById('explain-sheet');
+const lookupSheet = document.getElementById('lookup-sheet');
+const selChip = document.getElementById('sel-chip');
 const lessonsEl = document.getElementById('lessons');
 const fileInput = document.getElementById('file');
 
@@ -1320,6 +1556,8 @@ const state = {
   hidden: false,   // текст фразы скрыт (глазик в шапке)
   loop: false,     // зациклить текущую фразу
   autoFocus: false, // включать режим концентрации в горизонтальной ориентации
+  hFocus: false,     // всегда показывать концентрацию горизонтально, при любой ориентации
+  hFocusDir: 'cw',   // направление поворота: 'cw' — по часовой, 'ccw' — против
   playing: false,
   settings: false,
   rep: 0,          // текущий повтор фразы (с 0)
@@ -1414,6 +1652,8 @@ function load() {
     if (typeof saved.hidden === 'boolean') state.hidden = saved.hidden;
     if (typeof saved.loop === 'boolean') state.loop = saved.loop;
     if (typeof saved.autoFocus === 'boolean') state.autoFocus = saved.autoFocus;
+    if (typeof saved.hFocus === 'boolean') state.hFocus = saved.hFocus;
+    if (saved.hFocusDir === 'cw' || saved.hFocusDir === 'ccw') state.hFocusDir = saved.hFocusDir;
   } catch (e) {}
 }
 
@@ -1423,6 +1663,7 @@ function save() {
       tracks: state.tracks, auto: state.auto, size: state.size, speed: state.speed,
       repeats: state.repeats, pause: state.pause,
       hidden: state.hidden, loop: state.loop, autoFocus: state.autoFocus,
+      hFocus: state.hFocus, hFocusDir: state.hFocusDir,
     }));
   } catch (e) {}
 }
@@ -1626,6 +1867,16 @@ function render() {
   const afBtn = document.getElementById('auto-focus');
   afBtn.setAttribute('aria-pressed', state.autoFocus ? 'true' : 'false');
   afBtn.classList.toggle('on', state.autoFocus);
+  // Горизонтальный фокус и направление его поворота
+  const hfBtn = document.getElementById('h-focus');
+  hfBtn.setAttribute('aria-pressed', state.hFocus ? 'true' : 'false');
+  hfBtn.classList.toggle('on', state.hFocus);
+  const hfCw = document.getElementById('h-focus-cw');
+  const hfCcw = document.getElementById('h-focus-ccw');
+  hfCw.setAttribute('aria-pressed', state.hFocusDir === 'cw' ? 'true' : 'false');
+  hfCw.classList.toggle('on', state.hFocusDir === 'cw');
+  hfCcw.setAttribute('aria-pressed', state.hFocusDir === 'ccw' ? 'true' : 'false');
+  hfCcw.classList.toggle('on', state.hFocusDir === 'ccw');
   document.querySelectorAll('.track').forEach(b => {
     const k = b.dataset.track;
     if (!k) return;
@@ -2101,6 +2352,7 @@ function loadPos(key) {
 function go(delta) {
   const wasPlaying = state.playing;
   stop();
+  clearPhraseSelection();
   state.i = Math.min(DATA.phrases.length - 1, Math.max(0, state.i + delta));
   state.rep = 0;
   savePos();
@@ -2114,6 +2366,7 @@ function go(delta) {
 
 function toStart() {
   stop();
+  clearPhraseSelection();
   state.i = 0;
   state.rep = 0;
   savePos();
@@ -2237,6 +2490,7 @@ function clearPhraseSelection() {
   if (sel && !sel.isCollapsed && phraseHasSelection()) sel.removeAllRanges();
   phraseEl.classList.remove('selecting');
   phraseSel = null;
+  hideSelectionChip();
 }
 
 function clearPhraseHold() {
@@ -2262,6 +2516,15 @@ function slidePhrase(dir, startOffset) {
 
   // Снимок старой фразы (вместе с подписями), чтобы она уезжала за край
   const rect = phraseBlock.getBoundingClientRect();
+  // В повёрнутом виде координаты блока для position: fixed — в системе плеера
+  let grect = rect;
+  if (isRotFocus() && rotCcw()) {
+    grect = { left: window.innerHeight - rect.top - rect.height, top: rect.left,
+              width: rect.height, height: rect.width };
+  } else if (isRotFocus()) {
+    grect = { left: rect.top, top: window.innerWidth - rect.left - rect.width,
+              width: rect.height, height: rect.width };
+  }
   const ghost = phraseBlock.cloneNode(true);
   ghost.removeAttribute('id');
   ghost.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
@@ -2274,9 +2537,9 @@ function slidePhrase(dir, startOffset) {
   ghost.setAttribute('aria-hidden', 'true');
   Object.assign(ghost.style, {
     position: 'fixed',
-    left: rect.left + 'px',
-    top: rect.top + 'px',
-    width: rect.width + 'px',
+    left: grect.left + 'px',
+    top: grect.top + 'px',
+    width: grect.width + 'px',
     margin: '0',
     pointerEvents: 'none',
     zIndex: '5',
@@ -2286,7 +2549,7 @@ function slidePhrase(dir, startOffset) {
   document.body.appendChild(ghost);
 
   // Новая фраза ждёт за противоположным краем экрана
-  const w = window.innerWidth;
+  const w = uiW();
   phraseBlock.style.transition = 'none';
   phraseBlock.style.transform = blockTransform(dir > 0 ? w : -w);
 
@@ -2350,6 +2613,7 @@ phraseEl.addEventListener('pointerdown', e => {
     if (selectWordAt(hx, hy)) {
       phraseHeld = true;
       phActive = false;   // свайп фразы отменён: идёт выделение
+      showSelectionChip();   // ряд кнопок уступает место «Explain»
       // Захватываем палец: дальше тянем выделение, а не фразу
       try { phraseEl.setPointerCapture(e.pointerId); } catch (err) {}
     }
@@ -2364,14 +2628,18 @@ phraseEl.addEventListener('pointermove', e => {
   // Выделение уже началось: тянем его вправо или влево, захватывая соседние слова
   if (phraseHeld) {
     // Мелкое дрожание пальца не должно обрезать слово — ждём заметного сдвига
-    if (!phMoved && Math.abs(e.clientX - phStartX) < 10 && Math.abs(e.clientY - phStartY) < 10) return;
+    if (!phMoved && Math.abs(e.clientX - phStartX) < 8 && Math.abs(e.clientY - phStartY) < 8) return;
     phMoved = true;
     if (e.cancelable) e.preventDefault();
     extendSelectionAt(e.clientX, e.clientY);
+    // Выделение растёт — плашка сразу показывает весь выделенный текст
+    updateSelectionChip();
     return;
   }
   if (!phActive) return;
-  const dx = e.clientX - phStartX, dy = e.clientY - phStartY;
+  // В повёрнутом виде «горизонталь» плеера — это экранная вертикаль
+  const p0 = uiPt(phStartX, phStartY), p = uiPt(e.clientX, e.clientY);
+  const dx = p.x - p0.x, dy = p.y - p0.y;
   if (!phAxis) {
     // Запас на дрожание пальца: иначе лёгкое смещение отменяет долгое нажатие
     if (Math.abs(dx) < 14 && Math.abs(dy) < 14) return;
@@ -2398,8 +2666,9 @@ function endPhraseSwipe(e) {
   try { phraseEl.releasePointerCapture(e.pointerId); } catch (err) {}
   if (phraseSel) {
     // Отпустили палец после выделения. Короткий тап снимает выделение,
-    // долгое нажатие и протяжка — оставляют. Закладку не ставим.
+    // долгое нажатие и протяжка — оставляют и предлагают объяснить.
     if (!phMoved && Date.now() - phraseDownAt < 350) clearPhraseSelection();
+    else showSelectionChip();
     suppressPhraseClick = true;
     setTimeout(() => { suppressPhraseClick = false; }, 400);
     phraseHeld = false;
@@ -3351,7 +3620,10 @@ function seekPracticeRecording(e) {
   const au = practiceAudioEl();
   if (!au || !au.src) return;
   const rect = e.currentTarget.getBoundingClientRect();
-  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  // В повёрнутом виде полоса прогресса идёт по экранной вертикали
+  const ratio = isRotFocus()
+    ? Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height))
+    : Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
   let dur = 0;
   try { dur = isFinite(au.duration) && au.duration > 0 ? au.duration : 0; } catch (err) {}
   if (!dur) dur = (practice.elapsed || 0) / 1000;
@@ -4768,24 +5040,28 @@ function sheetDrag(overlay, body, grab, onClose, onSwipeRight, onSwipeLeft) {
 
   // Тянем за ручку
   grab.addEventListener('touchstart', e => {
-    if (begin(e.touches[0].clientX, e.touches[0].clientY, true)) e.preventDefault();
+    const p = uiPt(e.touches[0].clientX, e.touches[0].clientY);
+    if (begin(p.x, p.y, true)) e.preventDefault();
   }, { passive: false });
   grab.addEventListener('touchmove', e => {
     if (!active) return;
     e.preventDefault();
-    move(e.touches[0].clientX, e.touches[0].clientY);
+    const p = uiPt(e.touches[0].clientX, e.touches[0].clientY);
+    move(p.x, p.y);
   }, { passive: false });
   grab.addEventListener('touchend', end);
   grab.addEventListener('touchcancel', end);
 
   // Тянем за содержимое; вниз — только когда список прокручен в самый верх
   body.addEventListener('touchstart', e => {
-    const list = e.target.closest('.lessons, .marks-list, .settings, .menu-list, .preview-list');
-    begin(e.touches[0].clientX, e.touches[0].clientY, !(list && list.scrollTop > 0));
+    const list = e.target.closest('.lessons, .marks-list, .settings, .menu-list, .preview-list, .explain-scroll, .lookup-list');
+    const p = uiPt(e.touches[0].clientX, e.touches[0].clientY);
+    begin(p.x, p.y, !(list && list.scrollTop > 0));
   }, { passive: true });
   body.addEventListener('touchmove', e => {
     if (!active) return;
-    const x = e.touches[0].clientX, y = e.touches[0].clientY;
+    const pt = uiPt(e.touches[0].clientX, e.touches[0].clientY);
+    const x = pt.x, y = pt.y;
     if (!axis) {
       const adx = Math.abs(x - startX), ady = Math.abs(y - startY);
       if (adx < 6 && ady < 6) return;
@@ -4878,15 +5154,16 @@ settingsSheet.addEventListener('click', e => { if (e.target === settingsSheet) c
 let pullStart = null;
 document.addEventListener('touchstart', e => {
   if (e.touches.length !== 1) { pullStart = null; return; }
-  const y = e.touches[0].clientY;
-  const nearBottom = y > window.innerHeight * 0.85;
+  const y = uiPt(e.touches[0].clientX, e.touches[0].clientY).y;
+  const nearBottom = y > uiH() * 0.85;
   const anyOpen = sheet.classList.contains('shown') || marksSheet.classList.contains('shown')
-    || settingsSheet.classList.contains('shown') || previewSheet.classList.contains('shown');
+    || settingsSheet.classList.contains('shown') || previewSheet.classList.contains('shown')
+    || explainSheet.classList.contains('shown') || lookupSheet.classList.contains('shown');
   pullStart = (nearBottom && !anyOpen) ? y : null;
 }, { passive: true });
 document.addEventListener('touchmove', e => {
   if (pullStart === null) return;
-  const dy = pullStart - e.touches[0].clientY;
+  const dy = pullStart - uiPt(e.touches[0].clientX, e.touches[0].clientY).y;
   if (dy > 60) {
     pullStart = null;
     openSheet();
@@ -4916,17 +5193,64 @@ function blockTransform(x) {
   return parts.join(' ');
 }
 
+// --- Горизонтальный фокус: режим концентрации всегда в горизонтальном виде ---
+// Включается кнопкой «Horizontal focus» в настройках. Если телефон вертикально,
+// весь экран повёрнут на 90° (направление выбирается стрелками в настройках).
+// Поворот телефона режим не выключает: в горизонтали раскладка обычная,
+// в вертикали — тот же горизонтальный вид, повёрнутый на 90°. Выход из режима —
+// два пальца или двойной тап.
+function isRotFocus() { return document.documentElement.classList.contains('rot-focus'); }
+function rotCcw() { return document.documentElement.classList.contains('rot-ccw'); }
+// Стороны плеера в его собственной системе координат (в повёрнутом виде — наоборот)
+function uiW() { return isRotFocus() ? window.innerHeight : window.innerWidth; }
+function uiH() { return isRotFocus() ? window.innerWidth : window.innerHeight; }
+// Экранные координаты указателя → координаты плеера: в повёрнутом виде оси меняются
+function uiPt(x, y) {
+  if (!isRotFocus()) return { x: x, y: y };
+  // Против часовой: вертикаль плеера — это экранная горизонталь слева направо
+  if (rotCcw()) return { x: window.innerHeight - y, y: x };
+  return { x: y, y: window.innerWidth - x };
+}
+
+function applyFocusOrientation() {
+  const root = document.documentElement;
+  const rot = state.hFocus && document.body.classList.contains('focus')
+    && window.innerHeight > window.innerWidth;
+  const ccw = rot && state.hFocusDir === 'ccw';
+  const was = root.classList.contains('rot-focus');
+  const wasCcw = root.classList.contains('rot-ccw');
+  // Смена ориентации вида мгновенная: на время переключения гасим CSS-переходы
+  // отступов и текста, чтобы не было видно «проезда» раскладки
+  if (was !== rot || wasCcw !== ccw) root.classList.add('rot-switching');
+  if (rot) {
+    root.style.setProperty('--rot-w', window.innerHeight + 'px');
+    root.style.setProperty('--rot-h', window.innerWidth + 'px');
+  } else {
+    root.style.removeProperty('--rot-w');
+    root.style.removeProperty('--rot-h');
+  }
+  root.classList.toggle('rot-focus', rot);
+  root.classList.toggle('rot-ccw', ccw);
+  if (was !== rot || wasCcw !== ccw) {
+    void root.offsetWidth;   // раскладка уже новая, переходы ещё выключены
+    requestAnimationFrame(() => root.classList.remove('rot-switching'));
+  }
+}
+
 function setFocus(on) {
   const block = document.getElementById('phrase-block');
   if (!on) {
     focusShift = 0;
     document.body.classList.remove('focus');
     document.body.style.removeProperty('--focus-k');
+    applyFocusOrientation();
     block.style.transform = blockTransform(0);
     return;
   }
+  const wasFocused = document.body.classList.contains('focus');
   document.body.classList.add('focus');
-  refitFocus();
+  applyFocusOrientation();
+  refitFocus(!wasFocused);
 }
 
 // Подгоняет увеличенный текст под экран: если фраза не помещается по высоте,
@@ -4934,7 +5258,7 @@ function setFocus(on) {
 function fitFocusText() {
   document.body.style.setProperty('--focus-k', '1.18');
   const block = document.getElementById('phrase-block');
-  const avail = window.innerHeight * 0.86;
+  const avail = uiH() * 0.86;
   const h = block.offsetHeight;   // замер уже с увеличенным шрифтом
   if (h > avail) {
     const k = Math.max(0.6, 1.18 * avail / h);
@@ -4942,20 +5266,39 @@ function fitFocusText() {
   }
 }
 
-// Пересчитывает размер шрифта и сдвиг блока, чтобы его центр совпал с центром экрана
-function refitFocus() {
+// Пересчитывает размер шрифта и сдвиг блока, чтобы его центр совпал с центром экрана.
+// animate=true — плавно переехать (вход в режим), иначе сдвиг ставится мгновенно.
+function refitFocus(animate) {
   if (!document.body.classList.contains('focus')) return;
   const block = document.getElementById('phrase-block');
+  // Замеряем без перехода transform: иначе getBoundingClientRect() вернёт
+  // ещё старое (анимированное) положение и сдвиг посчитается неверно
+  const prevTransition = block.style.transition;
+  block.style.transition = 'none';
   focusShift = 0;
   block.style.transform = '';
   fitFocusText();
+  void block.offsetHeight;
   const r = block.getBoundingClientRect();
   // Оптический центр: поднимаем текст на полстроки — так композиция
   // кажется ровнее, хотя геометрически блок оказывается чуть выше центра.
   const fs = parseFloat(getComputedStyle(phraseEl).fontSize) || 26;
   const line = fs * 1.35 * 0.5;
-  focusShift = Math.round(window.innerHeight / 2 - (r.top + r.height / 2) - line);
-  block.style.transform = blockTransform(0);
+  // В повёрнутом виде вертикаль блока — это его экранная горизонталь:
+  // по часовой — с зеркальным отсчётом от правого края, против — слева направо
+  let cy = r.top + r.height / 2;
+  if (isRotFocus()) {
+    cy = rotCcw() ? r.left + r.width / 2 : window.innerWidth - r.left - r.width / 2;
+  }
+  focusShift = Math.round(uiH() / 2 - cy - line);
+  if (animate) {
+    block.style.transition = prevTransition;
+    block.style.transform = blockTransform(0);
+  } else {
+    block.style.transform = blockTransform(0);
+    void block.offsetHeight;
+    block.style.transition = prevTransition;
+  }
 }
 
 // Поворот экрана или изменение размера окна — пересчитываем сдвиг
@@ -4967,9 +5310,25 @@ window.addEventListener('resize', () => {
 // вернул вертикально — выключился. Срабатывает только на смене ориентации.
 const landscape = window.matchMedia('(orientation: landscape)');
 function autoFocusOnRotate() {
-  if (state.autoFocus) setFocus(landscape.matches);
+  if (state.autoFocus) {
+    // Авто-режим как раньше: горизонталь включает, вертикаль выключает
+    setFocus(landscape.matches);
+    return;
+  }
+  // Авто выключено: режим не трогаем, только перестраиваем вид под ориентацию.
+  // При включённом «Horizontal focus» в вертикали экран остаётся горизонтальным.
+  if (document.body.classList.contains('focus')) {
+    applyFocusOrientation();
+    refitFocus();
+  }
 }
 landscape.addEventListener('change', autoFocusOnRotate);
+// Самые ранние события поворота: применяем горизонтальный вид сразу,
+// чтобы браузер не успел отрисовать вертикальную раскладку
+window.addEventListener('orientationchange', autoFocusOnRotate);
+if (screen.orientation && typeof screen.orientation.addEventListener === 'function') {
+  screen.orientation.addEventListener('change', autoFocusOnRotate);
+}
 
 // Кнопка в настройках: включить/выключить авто-концентрацию
 document.getElementById('auto-focus').addEventListener('click', () => {
@@ -4977,6 +5336,24 @@ document.getElementById('auto-focus').addEventListener('click', () => {
   render();
   // Включили, а телефон уже лежит горизонтально — сразу переходим в режим
   if (state.autoFocus) setFocus(landscape.matches);
+});
+
+// Кнопка в настройках: горизонтальный фокус — всегда горизонтально в концентрации
+document.getElementById('h-focus').addEventListener('click', () => {
+  state.hFocus = !state.hFocus;
+  applyFocusOrientation();   // до render(): он пересчитает текст под новый вид
+  render();
+});
+// Стрелки: направление поворота горизонтального вида (по часовой / против)
+document.getElementById('h-focus-cw').addEventListener('click', () => {
+  state.hFocusDir = 'cw';
+  applyFocusOrientation();
+  render();
+});
+document.getElementById('h-focus-ccw').addEventListener('click', () => {
+  state.hFocusDir = 'ccw';
+  applyFocusOrientation();
+  render();
 });
 
 document.addEventListener('touchstart', e => {
@@ -5484,14 +5861,18 @@ function attachLessonRow(inner, key, inBin, canRoot) {
   inner.addEventListener('pointerdown', e => {
     if (e.target.closest('.lesson-practice, .lesson-star, .lesson-kill')) return;
     if (e.button !== undefined && e.button !== 0) return;
-    startX = e.clientX; startY = e.clientY; dx = 0;
+    const p = uiPt(e.clientX, e.clientY);
+    startX = p.x; startY = p.y; dx = 0;
     active = true; axis = null; moved = false;
     inner.classList.add('dragging');
     try { inner.setPointerCapture(e.pointerId); } catch (err) {}
     clearTimeout(pressTimer);
     pressTimer = setTimeout(openFallback, 550);
   });
-  inner.addEventListener('pointermove', e => onMove(e.clientX, e.clientY, e));
+  inner.addEventListener('pointermove', e => {
+    const p = uiPt(e.clientX, e.clientY);
+    onMove(p.x, p.y, e);
+  });
   inner.addEventListener('pointerup', onEnd);
   inner.addEventListener('pointercancel', onEnd);
   // Клик после свайпа или долгого нажатия не должен открывать урок
@@ -5649,6 +6030,737 @@ document.getElementById('preview-delete').addEventListener('click', () => {
   if (item && item.trashed) killLesson(key);
   else trashLesson(key);
 });
+
+// --- Объяснение слова/фразы: карточка, секции, кэш, история ---------------
+// Смысл объясняется простым английским; русский, этимология и разбор —
+// по кнопкам и только тогда, когда действительно нужны.
+const DICT_CACHE_KEY = 'ss-player:dict:cache';
+const DICT_SAVED_KEY = 'ss-player:dict:saved';
+const DICT_RECENT_KEY = 'ss-player:dict:recent';
+const DICT_CACHE_LIMIT = 300;
+const DICT_SAVED_LIMIT = 300;
+const DICT_RECENT_LIMIT = 50;
+
+const DICT_BASE_PROMPT = [
+  "You are a concise English learner's dictionary for a Russian speaker.",
+  'Explain the English fragment accurately in PLAIN B1 ENGLISH. Use short, clear sentences.',
+  'Never use circular definitions and never invent facts. Do not use Russian in this answer.',
+  'Return only JSON with this shape:',
+  '{',
+  '  "text": string,',
+  '  "type": "word" | "collocation" | "idiom" | "sentence",',
+  '  "ipa": string (British IPA, empty if unsure),',
+  '  "pos": string (noun, verb, adjective, phrase...),',
+  '  "register": "neutral" | "informal" | "formal" | "slang",',
+  '  "level": "A2" | "B1" | "B2" | "C1",',
+  '  "frequency": "common" | "less common" | "rare",',
+  '  "definition": string (1-2 short sentences in simple English),',
+  '  "in_context": string (what it means in the given sentence, in simple English; empty if there is no sentence),',
+  '  "fixed_expression": true|false (true for a single word, idiom or stable collocation; false for a free phrase or a sentence),',
+  '  "synonyms": string[] (3-5 common English words or phrases),',
+  '  "antonyms": string[] (2-4, empty if none),',
+  '  "collocations": string[] (3-5 natural word combinations; empty for a full sentence),',
+  '  "examples": string[] (2 natural everyday sentences)',
+  '}',
+  'If the fragment is a free sentence, set type to "sentence", collocations to [], and in_context to "".',
+].join('\n');
+
+const DICT_RU_PROMPT = [
+  'You translate English words and phrases into natural Russian, using the sentence context.',
+  'Return only JSON: {"translations":[{"text":"...","nuance":"short English label such as neutral, figurative, informal"}]}',
+  'Give 2 to 4 options, the most natural first. Keep Russian short: no explanations in Russian.',
+].join('\n');
+
+const DICT_ORIGIN_PROMPT = [
+  'You explain the origin of English words and fixed expressions in PLAIN B1 ENGLISH, accurately.',
+  'Return only JSON: {"is_fixed_expression": true|false, "summary": string, "detail": string, "certainty": "confident"|"uncertain"}',
+  'Only for a single word or a fixed expression or idiom. For a free combination or a sentence set is_fixed_expression to false and leave summary and detail empty.',
+  'summary: one short sentence. detail: 2-4 short sentences.',
+  'Never invent: if the origin is unknown or disputed, set certainty to "uncertain" and say so honestly.',
+].join('\n');
+
+const DICT_MAP_PROMPT = [
+  'You give a cognitive-semantic analysis of an English word or fixed expression.',
+  'Write in PLAIN B1 ENGLISH: short sentences, accurate, practical, no mysticism.',
+  'Return only JSON: {"is_expression": true|false, "core": string, "image": string, "structure": string, "etymology": string, "pragmatic": string, "boundaries": string, "usage": string}',
+  'Each field: 1-2 short sentences.',
+  'core: the core meaning. image: a mental picture that helps feel the meaning. structure: how the situation is organised (who does what, with what result). etymology: brief origin, mark uncertainty if disputed. pragmatic: why and when people say it. boundaries: what makes it different from close synonyms. usage: 1-2 natural real-life examples in English.',
+  'If the fragment is a free sentence, set is_expression to false and all fields to "".',
+].join('\n');
+
+let dictState = null;
+let dictLookupTab = 'recent';
+
+function dictNorm(s) {
+  return String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+}
+
+function dictRead(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const val = JSON.parse(raw);
+    return val == null ? fallback : val;
+  } catch (e) { return fallback; }
+}
+
+function dictWrite(key, val) {
+  try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {}
+}
+
+function dictCache() { return dictRead(DICT_CACHE_KEY, {}); }
+
+function dictCacheGet(key) {
+  const c = dictCache();
+  return c[key] ? c[key].data : null;
+}
+
+function dictCacheSet(key, data) {
+  const c = dictCache();
+  c[key] = { ts: Date.now(), data: data };
+  const keys = Object.keys(c);
+  if (keys.length > DICT_CACHE_LIMIT) {
+    keys.sort((a, b) => (c[a].ts || 0) - (c[b].ts || 0));
+    for (let i = 0; i < keys.length - DICT_CACHE_LIMIT; i++) delete c[keys[i]];
+  }
+  dictWrite(DICT_CACHE_KEY, c);
+}
+
+function dictBaseKey(text, context) {
+  return 'b|' + text.toLowerCase() + '|' + (context || '').toLowerCase();
+}
+
+function dictSectionKey(kind, text) { return kind + '|' + text.toLowerCase(); }
+
+function dictSavedList() { return dictRead(DICT_SAVED_KEY, []); }
+function dictRecentList() { return dictRead(DICT_RECENT_KEY, []); }
+function dictSavedWrite(list) { dictWrite(DICT_SAVED_KEY, list.slice(0, DICT_SAVED_LIMIT)); }
+
+async function dictAsk(system, user, timeout) {
+  const keys = aiKeys();
+  if (!keys.deepseek) {
+    const err = new Error('no-key');
+    err.code = 'no-key';
+    throw err;
+  }
+  const r = await fetchAi(DEEPSEEK_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + keys.deepseek },
+    body: JSON.stringify({
+      model: DEEPSEEK_MODEL,
+      temperature: 0.2,
+      max_tokens: 900,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+      ],
+    }),
+  }, 'DeepSeek', timeout || 30000);
+  if (!r.ok) throw new Error(await apiError(r, 'DeepSeek'));
+  const data = await r.json();
+  let raw = '';
+  try { raw = data.choices[0].message.content || ''; } catch (e) {}
+  raw = String(raw).trim();
+  let obj = null;
+  try { obj = JSON.parse(raw); } catch (e) {
+    const m = raw.match(/\{[\s\S]*\}/);
+    if (m) { try { obj = JSON.parse(m[0]); } catch (e2) {} }
+  }
+  if (!obj || typeof obj !== 'object') throw new Error('The answer was not valid JSON. Try again.');
+  return obj;
+}
+
+function dictStr(v, max) {
+  let s = dictNorm(v);
+  if (max && s.length > max) s = s.slice(0, max).trim();
+  return s;
+}
+
+// Кавычки внутри выделенного текста не должны ломать разметку запроса
+function dictQuote(s) { return String(s == null ? '' : s).replace(/"/g, "'"); }
+
+function dictList(v, maxItems) {
+  if (!Array.isArray(v)) return [];
+  const out = [];
+  v.forEach(x => {
+    const s = dictStr(x, 80);
+    if (s && out.indexOf(s) < 0) out.push(s);
+  });
+  return out.slice(0, maxItems || 6);
+}
+
+function dictPick(v, allowed, fallback) {
+  const s = String(v || '').toLowerCase().trim();
+  return allowed.indexOf(s) >= 0 ? s : fallback;
+}
+
+function dictBaseObj(obj, text) {
+  return {
+    text: dictStr(obj.text || text, 120) || text,
+    type: dictPick(obj.type, ['word', 'collocation', 'idiom', 'sentence'], 'word'),
+    ipa: dictStr(obj.ipa, 60),
+    pos: dictStr(obj.pos, 40),
+    register: dictPick(obj.register, ['neutral', 'informal', 'formal', 'slang'], 'neutral'),
+    level: dictPick(obj.level, ['a2', 'b1', 'b2', 'c1'], 'b1').toUpperCase(),
+    frequency: dictStr(obj.frequency, 20).toLowerCase(),
+    definition: dictStr(obj.definition, 400),
+    in_context: dictStr(obj.in_context, 400),
+    fixed_expression: obj.fixed_expression !== false,
+    synonyms: dictList(obj.synonyms, 6),
+    antonyms: dictList(obj.antonyms, 5),
+    collocations: dictList(obj.collocations, 6),
+    examples: dictList(obj.examples, 3),
+  };
+}
+
+async function dictGetBase(text, context) {
+  const hit = dictCacheGet(dictBaseKey(text, context));
+  if (hit && hit.definition) return hit;
+  let user = 'Fragment: "' + dictQuote(text) + '"';
+  user += context ? '\nSentence: "' + dictQuote(context) + '"' : '\nSentence: (none)';
+  const obj = await dictAsk(DICT_BASE_PROMPT, user, 30000);
+  const base = dictBaseObj(obj, text);
+  if (!base.definition) throw new Error('No definition in the answer. Try again.');
+  dictCacheSet(dictBaseKey(text, context), base);
+  return base;
+}
+
+async function dictGetSection(kind, text, context) {
+  const key = kind === 'ru'
+    ? dictSectionKey('ru', text + '|' + (context || ''))
+    : dictSectionKey(kind, text);
+  const hit = dictCacheGet(key);
+  if (hit) return hit;
+  let user = 'Fragment: "' + dictQuote(text) + '"';
+  if (kind === 'ru' && context) user += '\nSentence: "' + dictQuote(context) + '"';
+  const prompt = kind === 'ru' ? DICT_RU_PROMPT
+    : kind === 'origin' ? DICT_ORIGIN_PROMPT : DICT_MAP_PROMPT;
+  const obj = await dictAsk(prompt, user, 30000);
+  let data;
+  if (kind === 'ru') {
+    data = { translations: [] };
+    const arr = Array.isArray(obj.translations) ? obj.translations : [];
+    arr.forEach(x => {
+      if (!x || typeof x !== 'object') return;
+      const ru = dictStr(x.text, 120);
+      if (ru) data.translations.push({ text: ru, nuance: dictStr(x.nuance, 40) });
+    });
+    data.translations = data.translations.slice(0, 4);
+    if (!data.translations.length) throw new Error('No translation in the answer. Try again.');
+  } else if (kind === 'origin') {
+    data = {
+      is_fixed_expression: obj.is_fixed_expression !== false,
+      summary: dictStr(obj.summary, 300),
+      detail: dictStr(obj.detail, 800),
+      certainty: obj.certainty === 'uncertain' ? 'uncertain' : 'confident',
+    };
+  } else {
+    data = {
+      is_expression: obj.is_expression !== false,
+      core: dictStr(obj.core, 400),
+      image: dictStr(obj.image, 400),
+      structure: dictStr(obj.structure, 400),
+      etymology: dictStr(obj.etymology, 400),
+      pragmatic: dictStr(obj.pragmatic, 400),
+      boundaries: dictStr(obj.boundaries, 400),
+      usage: dictStr(obj.usage, 400),
+    };
+  }
+  dictCacheSet(key, data);
+  return data;
+}
+
+function dictEl(tag, cls, text) {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (text != null) el.textContent = text;
+  return el;
+}
+
+function dictIsSaved(text) {
+  const t = dictNorm(text).toLowerCase();
+  return dictSavedList().some(x => dictNorm(x.text).toLowerCase() === t);
+}
+
+function dictUpdateSaved() {
+  if (!dictState) return;
+  const on = dictIsSaved(dictState.text);
+  dictState.saved = on;
+  const b = document.getElementById('explain-save');
+  b.disabled = !dictState.base;
+  b.classList.toggle('on', on);
+  b.textContent = on ? '★' : '☆';
+  b.setAttribute('aria-pressed', on ? 'true' : 'false');
+}
+
+function dictRefreshSaved(st) {
+  const list = dictSavedList();
+  const t = dictNorm(st.text).toLowerCase();
+  const i = list.findIndex(x => dictNorm(x.text).toLowerCase() === t);
+  if (i < 0) return;
+  list[i].data = { base: st.base, ru: st.ru, origin: st.origin, map: st.map };
+  dictSavedWrite(list);
+}
+
+function dictToggleSaved() {
+  const st = dictState;
+  if (!st) return;
+  let list = dictSavedList();
+  const t = dictNorm(st.text).toLowerCase();
+  const idx = list.findIndex(x => dictNorm(x.text).toLowerCase() === t);
+  if (idx >= 0) {
+    list.splice(idx, 1);
+    note('Removed from My words');
+  } else {
+    list.unshift({
+      text: st.text, context: st.context, ts: Date.now(),
+      data: { base: st.base, ru: st.ru, origin: st.origin, map: st.map },
+    });
+    note('Saved to My words');
+  }
+  dictSavedWrite(list);
+  dictUpdateSaved();
+  if (dictLookupTab === 'saved' && lookupSheet.classList.contains('shown')) dictRenderLookup();
+}
+
+function dictAddRecent(text, context) {
+  let list = dictRecentList();
+  const t = dictNorm(text).toLowerCase();
+  list = list.filter(x => dictNorm(x.text).toLowerCase() !== t);
+  list.unshift({ text: dictNorm(text), context: dictNorm(context || ''), ts: Date.now() });
+  dictWrite(DICT_RECENT_KEY, list.slice(0, DICT_RECENT_LIMIT));
+}
+
+function dictUpdateActions() {
+  const st = dictState;
+  const base = st && st.base;
+  const rus = document.getElementById('explain-rus');
+  const origin = document.getElementById('explain-origin');
+  const map = document.getElementById('explain-map');
+  const isSentence = !base || base.type === 'sentence';
+  const originOff = isSentence || !base || base.fixed_expression === false
+    || !!(st && st.originUnavailable);
+  const mapOff = isSentence || !base || base.fixed_expression === false
+    || !!(st && st.mapUnavailable);
+  if (rus) rus.disabled = !base;
+  if (origin) {
+    origin.hidden = isSentence;
+    origin.disabled = originOff;
+  }
+  if (map) {
+    map.hidden = isSentence;
+    map.disabled = mapOff;
+  }
+}
+
+function dictChip(word, ant, target) {
+  const b = dictEl('button', 'dict-chip' + (ant ? ' ant' : ''), word);
+  b.type = 'button';
+  b.addEventListener('click', () => dictLookupWord(word));
+  target.appendChild(b);
+}
+
+function dictRenderShell() {
+  const st = dictState;
+  document.getElementById('explain-word').textContent = st.text;
+  document.getElementById('explain-ipa').textContent = '';
+  document.getElementById('explain-chips').textContent = '';
+  document.getElementById('explain-sections').textContent = '';
+  const back = document.getElementById('explain-back');
+  back.hidden = !st.stack.length;
+  const rus = document.getElementById('explain-rus');
+  const origin = document.getElementById('explain-origin');
+  const map = document.getElementById('explain-map');
+  [rus, origin, map].forEach(b => {
+    b.classList.remove('on');
+    b.disabled = true;
+    b.textContent = b.id === 'explain-rus' ? 'Rus'
+      : b.id === 'explain-origin' ? 'Origin' : 'Meaning map';
+  });
+  rus.hidden = false;
+  origin.hidden = false;
+  map.hidden = false;
+  const baseEl = document.getElementById('explain-base');
+  baseEl.textContent = '';
+  baseEl.appendChild(dictEl('div', 'dict-loading', 'Looking it up…'));
+  dictUpdateActions();
+  dictUpdateSaved();
+}
+
+function dictRenderSections() {
+  const st = dictState;
+  if (!st) return;
+  const wrap = document.getElementById('explain-sections');
+  wrap.textContent = '';
+  ['ru', 'origin', 'map'].forEach(kind => {
+    if (!st[kind] || !st.open || !st.open[kind]) return;
+    const sec = dictEl('div', 'dict-section');
+    if (kind === 'ru') {
+      sec.appendChild(dictEl('h4', null, 'Russian'));
+      const box = dictEl('div', 'dict-rus');
+      st.ru.translations.forEach(tr => {
+        const row = dictEl('div', 'dict-ru-row');
+        row.appendChild(dictEl('span', null, tr.text));
+        if (tr.nuance) row.appendChild(dictEl('span', 'nuance', tr.nuance));
+        box.appendChild(row);
+      });
+      sec.appendChild(box);
+    } else if (kind === 'origin') {
+      sec.appendChild(dictEl('h4', null, 'Origin'));
+      if (!st.origin.is_fixed_expression) {
+        sec.appendChild(dictEl('p', null, 'Not a fixed expression, so there is no separate origin.'));
+      } else {
+        if (st.origin.summary) sec.appendChild(dictEl('p', null, st.origin.summary));
+        if (st.origin.detail) sec.appendChild(dictEl('p', null, st.origin.detail));
+        if (st.origin.certainty === 'uncertain') {
+          sec.appendChild(dictEl('div', 'dict-note', 'The origin is uncertain or disputed.'));
+        }
+      }
+    } else {
+      sec.appendChild(dictEl('h4', null, 'Meaning map'));
+      if (!st.map.is_expression) {
+        sec.appendChild(dictEl('p', null, 'Not a fixed expression, so there is no meaning map.'));
+      } else {
+        [
+          ['core', 'Core meaning'], ['image', 'Mental image'],
+          ['structure', 'Conceptual structure'], ['etymology', 'Etymology'],
+          ['pragmatic', 'Pragmatic meaning'], ['boundaries', 'Semantic boundaries'],
+          ['usage', 'Real-life usage'],
+        ].forEach(pair => {
+          const v = st.map[pair[0]];
+          if (!v) return;
+          sec.appendChild(dictEl('div', 'dict-sub', pair[1]));
+          sec.appendChild(dictEl('p', null, v));
+        });
+      }
+    }
+    wrap.appendChild(sec);
+  });
+}
+
+function dictRenderBase() {
+  const st = dictState;
+  const base = st.base;
+  const wrap = document.getElementById('explain-base');
+  wrap.textContent = '';
+  document.getElementById('explain-ipa').textContent = base.ipa ? '/ ' + base.ipa + ' /' : '';
+  const tags = document.getElementById('explain-chips');
+  tags.textContent = '';
+  [base.pos, base.register !== 'neutral' ? base.register : '',
+   base.level, base.frequency].forEach(t => {
+    if (t) tags.appendChild(dictEl('span', 'tag', t));
+  });
+  wrap.appendChild(dictEl('div', 'dict-def', base.definition));
+  if (st.context) {
+    wrap.appendChild(dictEl('div', 'dict-quote', '“' + st.context + '”'));
+  }
+  if (base.in_context) {
+    wrap.appendChild(dictEl('div', 'dict-context',
+      (st.context ? 'In this sentence: ' : '') + base.in_context));
+  }
+  if (base.type === 'sentence') {
+    wrap.appendChild(dictEl('div', 'dict-note',
+      'This is a free sentence, not a fixed expression. General meaning only.'));
+  }
+  if (base.synonyms.length) {
+    wrap.appendChild(dictEl('div', 'dict-label', 'Synonyms'));
+    const chips = dictEl('div', 'dict-chips');
+    base.synonyms.forEach(s => dictChip(s, false, chips));
+    wrap.appendChild(chips);
+  }
+  if (base.antonyms.length) {
+    wrap.appendChild(dictEl('div', 'dict-label', 'Antonyms'));
+    const chips = dictEl('div', 'dict-chips');
+    base.antonyms.forEach(s => dictChip(s, true, chips));
+    wrap.appendChild(chips);
+  }
+  if (base.collocations.length) {
+    wrap.appendChild(dictEl('div', 'dict-label', 'Collocations'));
+    wrap.appendChild(dictEl('div', 'dict-colloc', base.collocations.join(' · ')));
+  }
+  if (base.examples.length) {
+    wrap.appendChild(dictEl('div', 'dict-label', 'Examples'));
+    base.examples.forEach(x => wrap.appendChild(dictEl('div', 'dict-example', x)));
+  }
+  dictUpdateActions();
+  dictRenderSections();
+  dictUpdateSaved();
+}
+
+function dictRenderError(box, e, retry) {
+  box.textContent = '';
+  const noKey = e && e.code === 'no-key';
+  box.appendChild(dictEl('div', 'dict-error',
+    noKey ? 'Add a DeepSeek API key in Settings to use explanations.'
+          : 'Could not load: ' + ((e && e.message) || 'connection problem') + '.'));
+  const b = dictEl('button', 'dict-mini', noKey ? 'Open Settings' : 'Try again');
+  b.type = 'button';
+  b.addEventListener('click', noKey ? () => { closeExplain(); openSettings(); } : retry);
+  box.appendChild(b);
+  dictUpdateActions();
+}
+
+async function dictLoadBase() {
+  const st = dictState;
+  try {
+    let base = st.preload && st.preload.base;
+    if (!base) base = await dictGetBase(st.text, st.context);
+    if (dictState !== st) return;
+    st.base = base;
+    if (st.preload) {
+      ['ru', 'origin', 'map'].forEach(k => {
+        if (st.preload[k]) {
+          st[k] = st.preload[k];
+          st.open = st.open || {};
+          st.open[k] = true;
+        }
+      });
+    }
+    dictRenderBase();
+  } catch (e) {
+    if (dictState !== st) return;
+    dictRenderError(document.getElementById('explain-base'), e, dictLoadBase);
+  }
+}
+
+async function dictToggleSection(kind) {
+  const st = dictState;
+  if (!st || !st.base) return;
+  const btn = document.getElementById(kind === 'ru' ? 'explain-rus'
+    : kind === 'origin' ? 'explain-origin' : 'explain-map');
+  if (st[kind]) {
+    st.open = st.open || {};
+    st.open[kind] = !st.open[kind];
+    btn.classList.toggle('on', !!st.open[kind]);
+    dictRenderSections();
+    return;
+  }
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '…';
+  try {
+    const data = await dictGetSection(kind, st.text, kind === 'ru' ? st.context : '');
+    if (dictState !== st) return;
+    st[kind] = data;
+    st.open = st.open || {};
+    st.open[kind] = true;
+    if (kind === 'origin'
+        && (!data.is_fixed_expression || (!data.summary && !data.detail))) {
+      st.originUnavailable = true;
+    }
+    if (kind === 'map' && (!data.is_expression || !data.core)) {
+      st.mapUnavailable = true;
+    }
+    btn.classList.add('on');
+    dictRenderSections();
+    dictRefreshSaved(st);
+  } catch (e) {
+    if (dictState !== st) return;
+    const wrap = document.getElementById('explain-sections');
+    const old = wrap.querySelector('[data-err="' + kind + '"]');
+    if (old) old.remove();
+    const box = dictEl('div', 'dict-section');
+    box.setAttribute('data-err', kind);
+    box.appendChild(dictEl('h4', null, kind === 'ru' ? 'Russian'
+      : kind === 'origin' ? 'Origin' : 'Meaning map'));
+    const noKey = e && e.code === 'no-key';
+    box.appendChild(dictEl('div', 'dict-error',
+      noKey ? 'Add a DeepSeek API key in Settings for this section.'
+            : 'Could not load: ' + ((e && e.message) || 'connection problem') + '.'));
+    const retry = dictEl('button', 'dict-mini', 'Try again');
+    retry.type = 'button';
+    retry.addEventListener('click', () => { box.remove(); dictToggleSection(kind); });
+    box.appendChild(retry);
+    wrap.appendChild(box);
+  } finally {
+    if (dictState === st) {
+      btn.disabled = false;
+      btn.textContent = label;
+      dictUpdateActions();
+      if (st[kind] && st.open && st.open[kind]) btn.classList.add('on');
+    }
+  }
+}
+
+function dictShow(text, context, stack, preload) {
+  text = dictNorm(text).slice(0, 200);
+  if (!text) return;
+  hideSelectionChip();
+  dictState = {
+    text: text,
+    context: dictNorm(context || '').slice(0, 500),
+    stack: stack || [],
+    base: null, ru: null, origin: null, map: null,
+    open: {}, preload: preload || null,
+  };
+  dictRenderShell();
+  if (!explainSheet.classList.contains('shown')) {
+    explainSheet.classList.add('open');
+    requestAnimationFrame(() => {
+      explainSheet.classList.add('shown');
+      focusSheetBody(explainSheet);
+    });
+  }
+  dictAddRecent(dictState.text, dictState.context);
+  dictLoadBase();
+}
+
+function dictOpen(text, context) { dictShow(text, context, [], null); }
+
+function dictLookupWord(word) {
+  if (!dictState) { dictOpen(word, ''); return; }
+  const stack = dictState.stack.concat([{ text: dictState.text, context: dictState.context }]);
+  dictShow(word, '', stack, null);
+}
+
+function dictBack() {
+  if (!dictState || !dictState.stack.length) return;
+  const prev = dictState.stack[dictState.stack.length - 1];
+  dictShow(prev.text, prev.context, dictState.stack.slice(0, -1), null);
+}
+
+function closeExplain() {
+  explainSheet.classList.remove('shown');
+  setTimeout(() => {
+    if (!explainSheet.classList.contains('shown')) explainSheet.classList.remove('open');
+  }, 260);
+  hideSelectionChip();
+}
+
+function dictRenderLookup() {
+  const list = document.getElementById('lookup-list');
+  list.textContent = '';
+  document.getElementById('lookup-recent').classList.toggle('on', dictLookupTab === 'recent');
+  document.getElementById('lookup-saved').classList.toggle('on', dictLookupTab === 'saved');
+  const items = dictLookupTab === 'saved' ? dictSavedList() : dictRecentList();
+  if (!items.length) {
+    list.appendChild(dictEl('div', 'lookup-empty', dictLookupTab === 'saved'
+      ? 'No saved words yet. Tap the star in a word card.'
+      : 'No lookups yet. Type a word or use a lesson text.'));
+    return;
+  }
+  items.forEach(item => {
+    const row = dictEl('div', 'lookup-item-row');
+    const b = dictEl('button', 'lookup-item');
+    b.type = 'button';
+    b.appendChild(dictEl('span', null, item.text));
+    const sub = item.context
+      || (item.data && item.data.base && item.data.base.definition) || '';
+    if (sub) b.appendChild(dictEl('small', null, sub));
+    b.addEventListener('click', () => {
+      closeLookup();
+      dictShow(item.text, item.context || '', [], item.data || null);
+    });
+    row.appendChild(b);
+    if (dictLookupTab === 'saved') {
+      const del = dictEl('button', 'lookup-del', '×');
+      del.type = 'button';
+      del.title = 'Remove';
+      del.setAttribute('aria-label', 'Remove from My words');
+      del.addEventListener('click', () => {
+        const t = dictNorm(item.text).toLowerCase();
+        dictSavedWrite(dictSavedList().filter(x => dictNorm(x.text).toLowerCase() !== t));
+        if (dictState && dictNorm(dictState.text).toLowerCase() === t) dictUpdateSaved();
+        dictRenderLookup();
+      });
+      row.appendChild(del);
+    }
+    list.appendChild(row);
+  });
+}
+
+function openLookup() {
+  dictLookupTab = 'recent';
+  dictRenderLookup();
+  lookupSheet.classList.add('open');
+  requestAnimationFrame(() => {
+    lookupSheet.classList.add('shown');
+    focusSheetBody(lookupSheet);
+    const inp = document.getElementById('lookup-input');
+    try { inp.focus({ preventScroll: true }); } catch (e) {}
+  });
+}
+
+function closeLookup() {
+  lookupSheet.classList.remove('shown');
+  setTimeout(() => {
+    if (!lookupSheet.classList.contains('shown')) lookupSheet.classList.remove('open');
+  }, 260);
+}
+
+function dictLookupSubmit() {
+  const inp = document.getElementById('lookup-input');
+  const text = dictNorm(inp.value);
+  if (!text) return;
+  inp.value = '';
+  closeLookup();
+  dictOpen(text, '');
+}
+
+function updateSelectionChip() {
+  const sel = window.getSelection && window.getSelection();
+  const text = sel && !sel.isCollapsed ? dictNorm(sel.toString()) : '';
+  if (!text || !phraseHasSelection()) { hideSelectionChip(); return; }
+  // Показываем всё выделение целиком: при протяжке текст плашки обновляется сразу
+  const label = 'Explain “' + text + '”';
+  const textEl = document.getElementById('sel-chip-text');
+  if (textEl.textContent !== label) textEl.textContent = label;
+  // Запоминаем выделение: на телефоне касание плашки может снять выделение
+  selChip.dataset.text = text;
+  selChip.dataset.context = (phrase() || {}).en || '';
+  selChip.classList.add('shown');
+  document.body.classList.add('selecting-text');
+}
+
+function showSelectionChip() { updateSelectionChip(); }
+
+function hideSelectionChip() {
+  selChip.classList.remove('shown');
+  document.body.classList.remove('selecting-text');
+  // Длинный текст прошлого выделения не должен растягивать ряд, пока плашка скрыта
+  const textEl = document.getElementById('sel-chip-text');
+  if (textEl.textContent !== 'Explain') textEl.textContent = 'Explain';
+}
+
+document.getElementById('explain-back').addEventListener('click', dictBack);
+document.getElementById('explain-save').addEventListener('click', dictToggleSaved);
+document.getElementById('explain-rus').addEventListener('click', () => dictToggleSection('ru'));
+document.getElementById('explain-origin').addEventListener('click', () => dictToggleSection('origin'));
+document.getElementById('explain-map').addEventListener('click', () => dictToggleSection('map'));
+document.getElementById('dict-open').addEventListener('click', openLookup);
+document.getElementById('lookup-go').addEventListener('click', dictLookupSubmit);
+document.getElementById('lookup-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); dictLookupSubmit(); }
+});
+document.getElementById('lookup-recent').addEventListener('click', () => {
+  dictLookupTab = 'recent'; dictRenderLookup();
+});
+document.getElementById('lookup-saved').addEventListener('click', () => {
+  dictLookupTab = 'saved'; dictRenderLookup();
+});
+selChip.addEventListener('click', () => {
+  const sel = window.getSelection && window.getSelection();
+  const text = selChip.dataset.text || (sel && !sel.isCollapsed ? sel.toString() : '');
+  const ctx = selChip.dataset.context !== undefined ? selChip.dataset.context
+    : ((phrase() || {}).en || '');
+  clearPhraseSelection();
+  dictOpen(text, ctx);
+});
+document.addEventListener('pointerdown', e => {
+  if (e.target.closest('#sel-chip')) return;
+  if (selChip.classList.contains('shown')) hideSelectionChip();
+}, true);
+// Выделение могло измениться и без pointermove (браузер сам поправил границы)
+document.addEventListener('selectionchange', () => {
+  if (phraseSel) updateSelectionChip();
+});
+explainSheet.addEventListener('click', e => { if (e.target === explainSheet) closeExplain(); });
+sheetDrag(explainSheet, explainSheet.querySelector('.sheet-body'),
+  document.getElementById('explain-grab'), closeExplain);
+lookupSheet.addEventListener('click', e => { if (e.target === lookupSheet) closeLookup(); });
+sheetDrag(lookupSheet, lookupSheet.querySelector('.sheet-body'),
+  document.getElementById('lookup-grab'), closeLookup);
 
 // Долгое нажатие на урок: переместить в папку или отправить в корзину
 function openLessonMenu(key) {
@@ -6143,6 +7255,7 @@ async function loadLessons() {
 async function openLesson(key, startAt) {
   const item = lessons.find(x => x.key === key);
   if (!item) return;
+  clearPhraseSelection();
   stop();
   if (audioUrl) { URL.revokeObjectURL(audioUrl); audioUrl = null; }
   if (bgUrl) { URL.revokeObjectURL(bgUrl); bgUrl = null; }
@@ -7099,6 +8212,8 @@ document.addEventListener('keydown', e => {
   if (practice.open) { closePractice(); return; }
   const pop = document.getElementById('done-pop');
   if (pop && !pop.hidden) { hideDonePopup(); return; }
+  if (lookupSheet.classList.contains('shown')) { closeLookup(); return; }
+  if (explainSheet.classList.contains('shown')) { closeExplain(); return; }
   if (previewSheet.classList.contains('shown')) { closePreview(); return; }
   const ms = document.getElementById('marks-sheet');
   if (ms && ms.classList.contains('shown')) { closeMarks(); return; }
@@ -7298,11 +8413,13 @@ document.getElementById('practice-text-check').addEventListener('click', checkPr
     if (!practice.open) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (e.target.closest('textarea, input, a, audio, .practice-player, .practice-track')) return;
-    sx = e.clientX; sy = e.clientY; active = true; axis = null;
+    const p = uiPt(e.clientX, e.clientY);
+    sx = p.x; sy = p.y; active = true; axis = null;
   });
   zone.addEventListener('pointermove', e => {
     if (!active) return;
-    const dx = e.clientX - sx, dy = e.clientY - sy;
+    const p = uiPt(e.clientX, e.clientY);
+    const dx = p.x - sx, dy = p.y - sy;
     if (!axis) {
       if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
       axis = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : 'y';
@@ -7311,7 +8428,8 @@ document.getElementById('practice-text-check').addEventListener('click', checkPr
   });
   zone.addEventListener('pointerup', e => {
     if (!active) return;
-    const dx = e.clientX - sx, dy = e.clientY - sy;
+    const p = uiPt(e.clientX, e.clientY);
+    const dx = p.x - sx, dy = p.y - sy;
     const wasX = axis === 'x';
     active = false;
     axis = null;
