@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="eb21d83d73">
+<meta name="ss-build" content="65d9452fe3">
 <title>Lessons</title>
 <style>
   :root {
@@ -144,6 +144,10 @@
     transform: rotate(90deg) translateY(-100%);
     transform-origin: top left;
     overflow: hidden;
+  }
+  /* Против часовой: тот же горизонтальный вид, повёрнутый в другую сторону */
+  html.rot-focus.rot-ccw {
+    transform: rotate(-90deg) translateX(-100%);
   }
   html.rot-focus body { padding: 12px 16px; height: 100%; }
   /* В повёрнутом виде вертикаль плеера — это физическая ширина (vw),
@@ -564,6 +568,9 @@
   }
   .chip:disabled { opacity: .45; cursor: default; }
   .chip.on { border-color: var(--accent); color: var(--accent); }
+  /* Маленькие кнопки-стрелки: выбор направления поворота в горизонтальном фокусе */
+  .chip.arrow { width: 34px; height: 34px; min-width: 0; padding: 0; display: grid; place-items: center; }
+  .chip.arrow svg { width: 17px; height: 17px; }
   .label { font-size: 12px; color: var(--muted); }
   .gh-input {
     flex: 1 1 140px; min-width: 0; border: 1px solid var(--line); background: var(--card);
@@ -1204,6 +1211,16 @@
           <span class="set-hint">Turn it on when you rotate the phone sideways</span>
         </div>
         <div class="set-row">
+          <button class="chip" id="h-focus" aria-pressed="false">Horizontal focus</button>
+          <button class="chip arrow" id="h-focus-ccw" aria-pressed="false" aria-label="Rotate counterclockwise" title="Rotate counterclockwise">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+          </button>
+          <button class="chip arrow" id="h-focus-cw" aria-pressed="false" aria-label="Rotate clockwise" title="Rotate clockwise">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+        </div>
+        <div class="set-hint">Always keeps the focus view horizontal, whatever the phone position. Pick the turn direction with the arrows.</div>
+        <div class="set-row">
           <button class="chip" id="app-update" aria-label="Check for a new player version">Check for updates</button>
         </div>
         <div class="set-hint" id="app-status">Player version: <span id="app-ver">—</span></div>
@@ -1539,6 +1556,8 @@ const state = {
   hidden: false,   // текст фразы скрыт (глазик в шапке)
   loop: false,     // зациклить текущую фразу
   autoFocus: false, // включать режим концентрации в горизонтальной ориентации
+  hFocus: false,     // всегда показывать концентрацию горизонтально, при любой ориентации
+  hFocusDir: 'cw',   // направление поворота: 'cw' — по часовой, 'ccw' — против
   playing: false,
   settings: false,
   rep: 0,          // текущий повтор фразы (с 0)
@@ -1633,6 +1652,8 @@ function load() {
     if (typeof saved.hidden === 'boolean') state.hidden = saved.hidden;
     if (typeof saved.loop === 'boolean') state.loop = saved.loop;
     if (typeof saved.autoFocus === 'boolean') state.autoFocus = saved.autoFocus;
+    if (typeof saved.hFocus === 'boolean') state.hFocus = saved.hFocus;
+    if (saved.hFocusDir === 'cw' || saved.hFocusDir === 'ccw') state.hFocusDir = saved.hFocusDir;
   } catch (e) {}
 }
 
@@ -1642,6 +1663,7 @@ function save() {
       tracks: state.tracks, auto: state.auto, size: state.size, speed: state.speed,
       repeats: state.repeats, pause: state.pause,
       hidden: state.hidden, loop: state.loop, autoFocus: state.autoFocus,
+      hFocus: state.hFocus, hFocusDir: state.hFocusDir,
     }));
   } catch (e) {}
 }
@@ -1845,6 +1867,16 @@ function render() {
   const afBtn = document.getElementById('auto-focus');
   afBtn.setAttribute('aria-pressed', state.autoFocus ? 'true' : 'false');
   afBtn.classList.toggle('on', state.autoFocus);
+  // Горизонтальный фокус и направление его поворота
+  const hfBtn = document.getElementById('h-focus');
+  hfBtn.setAttribute('aria-pressed', state.hFocus ? 'true' : 'false');
+  hfBtn.classList.toggle('on', state.hFocus);
+  const hfCw = document.getElementById('h-focus-cw');
+  const hfCcw = document.getElementById('h-focus-ccw');
+  hfCw.setAttribute('aria-pressed', state.hFocusDir === 'cw' ? 'true' : 'false');
+  hfCw.classList.toggle('on', state.hFocusDir === 'cw');
+  hfCcw.setAttribute('aria-pressed', state.hFocusDir === 'ccw' ? 'true' : 'false');
+  hfCcw.classList.toggle('on', state.hFocusDir === 'ccw');
   document.querySelectorAll('.track').forEach(b => {
     const k = b.dataset.track;
     if (!k) return;
@@ -2485,10 +2517,14 @@ function slidePhrase(dir, startOffset) {
   // Снимок старой фразы (вместе с подписями), чтобы она уезжала за край
   const rect = phraseBlock.getBoundingClientRect();
   // В повёрнутом виде координаты блока для position: fixed — в системе плеера
-  const grect = isRotFocus()
-    ? { left: rect.top, top: window.innerWidth - rect.left - rect.width,
-        width: rect.height, height: rect.width }
-    : rect;
+  let grect = rect;
+  if (isRotFocus() && rotCcw()) {
+    grect = { left: window.innerHeight - rect.top - rect.height, top: rect.left,
+              width: rect.height, height: rect.width };
+  } else if (isRotFocus()) {
+    grect = { left: rect.top, top: window.innerWidth - rect.left - rect.width,
+              width: rect.height, height: rect.width };
+  }
   const ghost = phraseBlock.cloneNode(true);
   ghost.removeAttribute('id');
   ghost.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
@@ -5157,51 +5193,35 @@ function blockTransform(x) {
   return parts.join(' ');
 }
 
-// --- Концентрация из горизонтали: горизонтальный вид фиксируется ----------
-// Если режим включили, держа телефон горизонтально, поворот в вертикаль его
-// не выключает и не перестраивает: ориентация фиксируется нативно через
-// screen.orientation.lock('landscape'), а там, где API недоступен или требует
-// полноэкранный режим, — плеер остаётся горизонтальным поворотом экрана на 90°.
-// Выход только целенаправленный: два пальца или двойной тап.
-let focusPinned = false;
+// --- Горизонтальный фокус: режим концентрации всегда в горизонтальном виде ---
+// Включается кнопкой «Horizontal focus» в настройках. Если телефон вертикально,
+// весь экран повёрнут на 90° (направление выбирается стрелками в настройках).
+// Поворот телефона режим не выключает: в горизонтали раскладка обычная,
+// в вертикали — тот же горизонтальный вид, повёрнутый на 90°. Выход из режима —
+// два пальца или двойной тап.
 function isRotFocus() { return document.documentElement.classList.contains('rot-focus'); }
-
-// Нативная фиксация ориентации: телефон остаётся в горизонтали при повороте.
-// Браузер может отклонить вызов (нет поддержки или не полноэкранный режим) —
-// тогда срабатывает запасной поворот вида (applyFocusOrientation).
-function lockLandscapeOrientation() {
-  try {
-    if (screen.orientation && typeof screen.orientation.lock === 'function') {
-      const res = screen.orientation.lock('landscape');
-      if (res && typeof res.catch === 'function') res.catch(() => {});
-    }
-  } catch (e) {}
-}
-
-function unlockOrientation() {
-  try {
-    if (screen.orientation && typeof screen.orientation.unlock === 'function') {
-      screen.orientation.unlock();
-    }
-  } catch (e) {}
-}
+function rotCcw() { return document.documentElement.classList.contains('rot-ccw'); }
 // Стороны плеера в его собственной системе координат (в повёрнутом виде — наоборот)
 function uiW() { return isRotFocus() ? window.innerHeight : window.innerWidth; }
 function uiH() { return isRotFocus() ? window.innerWidth : window.innerHeight; }
 // Экранные координаты указателя → координаты плеера: в повёрнутом виде оси меняются
 function uiPt(x, y) {
   if (!isRotFocus()) return { x: x, y: y };
+  // Против часовой: вертикаль плеера — это экранная горизонталь слева направо
+  if (rotCcw()) return { x: window.innerHeight - y, y: x };
   return { x: y, y: window.innerWidth - x };
 }
 
 function applyFocusOrientation() {
-  const rot = focusPinned && document.body.classList.contains('focus')
-    && window.innerHeight > window.innerWidth;
   const root = document.documentElement;
+  const rot = state.hFocus && document.body.classList.contains('focus')
+    && window.innerHeight > window.innerWidth;
+  const ccw = rot && state.hFocusDir === 'ccw';
   const was = root.classList.contains('rot-focus');
+  const wasCcw = root.classList.contains('rot-ccw');
   // Смена ориентации вида мгновенная: на время переключения гасим CSS-переходы
   // отступов и текста, чтобы не было видно «проезда» раскладки
-  if (was !== rot) root.classList.add('rot-switching');
+  if (was !== rot || wasCcw !== ccw) root.classList.add('rot-switching');
   if (rot) {
     root.style.setProperty('--rot-w', window.innerHeight + 'px');
     root.style.setProperty('--rot-h', window.innerWidth + 'px');
@@ -5210,7 +5230,8 @@ function applyFocusOrientation() {
     root.style.removeProperty('--rot-h');
   }
   root.classList.toggle('rot-focus', rot);
-  if (was !== rot) {
+  root.classList.toggle('rot-ccw', ccw);
+  if (was !== rot || wasCcw !== ccw) {
     void root.offsetWidth;   // раскладка уже новая, переходы ещё выключены
     requestAnimationFrame(() => root.classList.remove('rot-switching'));
   }
@@ -5219,8 +5240,6 @@ function applyFocusOrientation() {
 function setFocus(on) {
   const block = document.getElementById('phrase-block');
   if (!on) {
-    focusPinned = false;
-    unlockOrientation();
     focusShift = 0;
     document.body.classList.remove('focus');
     document.body.style.removeProperty('--focus-k');
@@ -5229,11 +5248,6 @@ function setFocus(on) {
     return;
   }
   const wasFocused = document.body.classList.contains('focus');
-  if (!wasFocused) {
-    // Вошли в концентрацию из горизонтали — вид зафиксирован за горизонталью
-    focusPinned = window.innerWidth > window.innerHeight;
-    if (focusPinned) lockLandscapeOrientation();
-  }
   document.body.classList.add('focus');
   applyFocusOrientation();
   refitFocus(!wasFocused);
@@ -5270,8 +5284,12 @@ function refitFocus(animate) {
   // кажется ровнее, хотя геометрически блок оказывается чуть выше центра.
   const fs = parseFloat(getComputedStyle(phraseEl).fontSize) || 26;
   const line = fs * 1.35 * 0.5;
-  // В повёрнутом виде вертикаль блока — это его экранная горизонталь
-  const cy = isRotFocus() ? window.innerWidth - r.left - r.width / 2 : r.top + r.height / 2;
+  // В повёрнутом виде вертикаль блока — это его экранная горизонталь:
+  // по часовой — с зеркальным отсчётом от правого края, против — слева направо
+  let cy = r.top + r.height / 2;
+  if (isRotFocus()) {
+    cy = rotCcw() ? r.left + r.width / 2 : window.innerWidth - r.left - r.width / 2;
+  }
   focusShift = Math.round(uiH() / 2 - cy - line);
   if (animate) {
     block.style.transition = prevTransition;
@@ -5292,17 +5310,20 @@ window.addEventListener('resize', () => {
 // вернул вертикально — выключился. Срабатывает только на смене ориентации.
 const landscape = window.matchMedia('(orientation: landscape)');
 function autoFocusOnRotate() {
-  // Зафиксированная горизонталь: поворот ничего не выключает — только
-  // перестраиваем вид (в вертикали плеер остаётся горизонтальным, на 90°)
-  if (focusPinned && document.body.classList.contains('focus')) {
-    applyFocusOrientation();
-    refitFocus();
+  if (state.autoFocus) {
+    // Авто-режим как раньше: горизонталь включает, вертикаль выключает
+    setFocus(landscape.matches);
     return;
   }
-  if (state.autoFocus) setFocus(landscape.matches);
+  // Авто выключено: режим не трогаем, только перестраиваем вид под ориентацию.
+  // При включённом «Horizontal focus» в вертикали экран остаётся горизонтальным.
+  if (document.body.classList.contains('focus')) {
+    applyFocusOrientation();
+    refitFocus();
+  }
 }
 landscape.addEventListener('change', autoFocusOnRotate);
-// Самые ранние события поворота: применяем зафиксированный вид сразу,
+// Самые ранние события поворота: применяем горизонтальный вид сразу,
 // чтобы браузер не успел отрисовать вертикальную раскладку
 window.addEventListener('orientationchange', autoFocusOnRotate);
 if (screen.orientation && typeof screen.orientation.addEventListener === 'function') {
@@ -5315,6 +5336,24 @@ document.getElementById('auto-focus').addEventListener('click', () => {
   render();
   // Включили, а телефон уже лежит горизонтально — сразу переходим в режим
   if (state.autoFocus) setFocus(landscape.matches);
+});
+
+// Кнопка в настройках: горизонтальный фокус — всегда горизонтально в концентрации
+document.getElementById('h-focus').addEventListener('click', () => {
+  state.hFocus = !state.hFocus;
+  applyFocusOrientation();   // до render(): он пересчитает текст под новый вид
+  render();
+});
+// Стрелки: направление поворота горизонтального вида (по часовой / против)
+document.getElementById('h-focus-cw').addEventListener('click', () => {
+  state.hFocusDir = 'cw';
+  applyFocusOrientation();
+  render();
+});
+document.getElementById('h-focus-ccw').addEventListener('click', () => {
+  state.hFocusDir = 'ccw';
+  applyFocusOrientation();
+  render();
 });
 
 document.addEventListener('touchstart', e => {
