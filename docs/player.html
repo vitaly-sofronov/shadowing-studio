@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="c92fbbeb98">
+<meta name="ss-build" content="03ce17e4ce">
 <title>Lessons</title>
 <style>
   :root {
@@ -150,6 +150,11 @@
     transform: rotate(-90deg) translateX(-100%);
   }
   html.rot-focus body { padding: 12px 16px; height: 100%; }
+  /* В повёрнутом виде «горизонталь» фразы — это физическая вертикаль экрана:
+     touch-action: pan-y отдал бы такой свайп браузеру, поэтому в повёрнутом
+     фокусе жесты целиком оставляем плееру (скролла здесь всё равно нет) */
+  html.rot-focus, html.rot-focus body,
+  html.rot-focus .phrase, html.rot-focus .phrase-block { touch-action: none; }
   /* В повёрнутом виде вертикаль плеера — это физическая ширина (vw),
      а горизонталь — физическая высота (vh): возвращаем те же пропорции полей */
   html.rot-focus body.focus main { padding: 4vw 5vh; }
