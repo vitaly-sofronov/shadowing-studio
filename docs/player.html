@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="65d9452fe3">
+<meta name="ss-build" content="c92fbbeb98">
 <title>Lessons</title>
 <style>
   :root {
@@ -158,6 +158,21 @@
   html.rot-switching .status, html.rot-switching main, html.rot-switching .phrase-block {
     transition: none !important;
   }
+  /* Отклик в режиме концентрации: плашка внизу по центру, не перехватывает касания */
+  .focus-toast {
+    position: fixed; left: 50%; bottom: 24px;
+    transform: translateX(-50%) translateY(8px);
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    min-width: 58px; height: 42px; padding: 0 16px;
+    border-radius: 999px; border: 1px solid var(--line);
+    background: rgba(33, 30, 25, .92); color: var(--text);
+    font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums;
+    letter-spacing: .01em; pointer-events: none; opacity: 0; z-index: 40;
+    transition: opacity .18s ease, transform .18s ease;
+  }
+  .focus-toast.shown { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .focus-toast svg { width: 18px; height: 18px; }
+  .focus-toast .fav { color: var(--accent); font-size: 20px; line-height: 1; }
   .sub { font-size: calc(var(--size, 26px) * 0.55); line-height: 1.4; color: var(--muted); text-align: center; }
   .sub:empty { display: none; }
   .sub.ipa { color: var(--accent); font-size: calc(var(--size, 26px) * 0.5); }
@@ -1238,6 +1253,9 @@
   </div>
   <div class="bar" id="bar" role="progressbar" aria-label="Lesson progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="bar-fill" id="bar-fill"></div></div>
 </div>
+
+<!-- Отклик в режиме концентрации: тап — пауза/плей, свайп — номер фразы -->
+<div class="focus-toast" id="focus-toast" aria-hidden="true"></div>
 
 <audio id="audio" preload="auto"></audio>
 
@@ -2558,6 +2576,8 @@ function slidePhrase(dir, startOffset) {
   savePos();
   resetProgress();
   render();
+  // В концентрации показываем, куда перелистнули: «← 2 / 12» или «3 / 12 →»
+  if (document.body.classList.contains('focus')) showFocusToast(dir < 0 ? 'prev' : 'next');
 
   void phraseBlock.offsetWidth;
   const dur = 260;
@@ -5241,6 +5261,7 @@ function setFocus(on) {
   const block = document.getElementById('phrase-block');
   if (!on) {
     focusShift = 0;
+    hideFocusToast();
     document.body.classList.remove('focus');
     document.body.style.removeProperty('--focus-k');
     applyFocusOrientation();
@@ -5379,8 +5400,11 @@ document.addEventListener('touchcancel', () => { pinchStart = 0; }, { passive: t
 
 // Двойной тап по пустому месту — переключает режим концентрации.
 // По самому тексту двойной тап по-прежнему ставит закладку.
+// Внутри концентрации тапы обрабатывает focusTap* (см. ниже): одиночный —
+// пауза/плей, двойной по пустому — выход, двойной по тексту — закладка.
 let focusTapTimer = null;
 document.addEventListener('click', e => {
+  if (document.body.classList.contains('focus')) return;
   if (phraseBlock.contains(e.target)) return;
   if (e.target.closest('button, input, .sheet, .bar')) return;
   if (focusTapTimer) {
@@ -5391,6 +5415,118 @@ document.addEventListener('click', e => {
   }
   focusTapTimer = setTimeout(() => { focusTapTimer = null; }, 280);
 });
+
+// --- Тапы в режиме концентрации: руки заняты — управление вслепую ----------
+// Одиночный тап по любому месту — пауза/плей; двойной по пустому — выход из
+// концентрации; двойной по английскому тексту — закладка. Двойной по подписям
+// (Rus/IPA/Notes) — как раньше, ничего. Свайп по тексту — соседняя фраза.
+// Случайные касания отсекаем: только короткое касание одним пальцем без сдвига.
+const FTAP_MS = 400;       // дольше — долгое нажатие или выделение
+const FTAP_DIST = 12;      // сдвиг больше — свайп, а не тап
+const FTAP_WINDOW = 280;   // окно между тапами для двойного (как у закладки)
+const FTAP_DBL_DIST = 40;  // второй тап должен быть рядом с первым
+
+const focusToast = document.getElementById('focus-toast');
+let focusToastTimer = null;
+function hideFocusToast() {
+  if (focusToastTimer !== null) { clearTimeout(focusToastTimer); focusToastTimer = null; }
+  focusToast.classList.remove('shown');
+}
+function showFocusToast(kind) {
+  let html = '';
+  if (kind === 'play') {
+    html = '<svg viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4 20 12 7 20 7 4"/></svg>';
+  } else if (kind === 'pause') {
+    html = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>';
+  } else if (kind === 'fav') {
+    html = '<span class="fav">★</span>';
+  } else if (kind === 'prev' || kind === 'next') {
+    const num = (state.i + 1) + ' / ' + DATA.phrases.length;
+    html = kind === 'prev' ? '← ' + num : num + ' →';
+  }
+  if (!html) return;
+  focusToast.innerHTML = html;
+  focusToast.classList.add('shown');
+  if (focusToastTimer !== null) clearTimeout(focusToastTimer);
+  focusToastTimer = setTimeout(() => {
+    focusToastTimer = null;
+    focusToast.classList.remove('shown');
+  }, 900);
+}
+
+let ftapPress = null;   // текущее касание — кандидат в тап
+let ftapLast = null;    // предыдущий одиночный тап (чтобы поймать двойной)
+let ftapTimer = null;   // окно ожидания второго тапа перед паузой/плеем
+
+function focusTapBlocked(target) {
+  if (!document.body.classList.contains('focus')) return true;
+  if (practice.open) return true;
+  if (document.querySelector('.sheet.shown')) return true;
+  const pop = document.getElementById('done-pop');
+  if (pop && !pop.hidden) return true;
+  if (target && target.closest
+      && target.closest('button, a, input, textarea, select, label, .sheet, .bar, .practice, .done-pop')) return true;
+  if (phraseBusy || phSwiping) return true;
+  return false;
+}
+function focusTapKind(target) {
+  if (target && phraseEl.contains(target)) return 'text';
+  if (target && phraseBlock.contains(target)) return 'sub';
+  return 'empty';
+}
+
+document.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  if (!e.isPrimary || ftapPress) { ftapPress = null; return; }  // второй палец — не тап
+  if (focusTapBlocked(e.target)) { ftapPress = null; return; }
+  // Выделение снимается касанием текста — такой тап звук не переключает
+  if (phraseSel && e.target && e.target.closest && e.target.closest('#phrase-block')) {
+    ftapPress = null;
+    return;
+  }
+  ftapPress = { id: e.pointerId, x: e.clientX, y: e.clientY, t: Date.now(),
+    target: e.target, kind: focusTapKind(e.target) };
+}, true);
+
+document.addEventListener('pointermove', e => {
+  if (!ftapPress || e.pointerId !== ftapPress.id) return;
+  if (Math.abs(e.clientX - ftapPress.x) > FTAP_DIST
+      || Math.abs(e.clientY - ftapPress.y) > FTAP_DIST) ftapPress = null;
+}, true);
+
+function onFocusTapUp(e) {
+  if (!ftapPress || e.pointerId !== ftapPress.id) return;
+  const p = ftapPress;
+  ftapPress = null;
+  if (e.type === 'pointercancel') return;
+  if (Date.now() - p.t > FTAP_MS) return;
+  if (Math.abs(e.clientX - p.x) > FTAP_DIST || Math.abs(e.clientY - p.y) > FTAP_DIST) return;
+  if (focusTapBlocked(p.target)) return;
+
+  const now = Date.now();
+  if (ftapLast && ftapLast.kind === p.kind && now - ftapLast.t <= FTAP_WINDOW
+      && Math.hypot(e.clientX - ftapLast.x, e.clientY - ftapLast.y) <= FTAP_DBL_DIST) {
+    // Двойной тап: отменяем одиночный и делаем своё действие
+    ftapLast = null;
+    if (ftapTimer !== null) { clearTimeout(ftapTimer); ftapTimer = null; }
+    if (p.kind === 'text') { toggleMark(state.i); showFocusToast('fav'); }
+    else if (p.kind === 'empty') setFocus(false);   // выход из концентрации
+    return;
+  }
+  // Одиночный тап подождёт окно: вдруг это первый из двойных
+  ftapLast = { t: now, x: e.clientX, y: e.clientY, kind: p.kind };
+  if (ftapTimer !== null) clearTimeout(ftapTimer);
+  ftapTimer = setTimeout(() => {
+    ftapTimer = null;
+    ftapLast = null;
+    if (!document.body.classList.contains('focus')) return;
+    if (practice.open || document.querySelector('.sheet.shown')) return;
+    if (state.playing) { stop(); showFocusToast('pause'); }
+    else { playCurrent(); showFocusToast('play'); }
+  }, FTAP_WINDOW);
+}
+document.addEventListener('pointerup', onFocusTapUp, true);
+document.addEventListener('pointercancel', onFocusTapUp, true);
 
 function isFav(item) { return !!(item && item.favorite); }
 function isTrashed(item) { return !!(item && item.trashed); }
@@ -8280,6 +8416,8 @@ phraseEl.addEventListener('click', () => {
   if (!DATA.key) return;
   if (phraseHeld) { phraseHeld = false; return; }
   if (phraseHasSelection()) return;
+  // В концентрации закладку ставит двойной тап из focusTap* (с откликом)
+  if (document.body.classList.contains('focus')) return;
   if (markTapTimer) {
     clearTimeout(markTapTimer);
     markTapTimer = null;
