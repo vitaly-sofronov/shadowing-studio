@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="65d9452fe3">
+<meta name="ss-build" content="1927fcba1d">
 <title>Lessons</title>
 <style>
   :root {
@@ -150,6 +150,11 @@
     transform: rotate(-90deg) translateX(-100%);
   }
   html.rot-focus body { padding: 12px 16px; height: 100%; }
+  /* В повёрнутом виде «горизонталь» фразы — это физическая вертикаль экрана:
+     touch-action: pan-y отдал бы такой свайп браузеру, поэтому в повёрнутом
+     фокусе жесты целиком оставляем плееру (скролла здесь всё равно нет) */
+  html.rot-focus, html.rot-focus body,
+  html.rot-focus .phrase, html.rot-focus .phrase-block { touch-action: none; }
   /* В повёрнутом виде вертикаль плеера — это физическая ширина (vw),
      а горизонталь — физическая высота (vh): возвращаем те же пропорции полей */
   html.rot-focus body.focus main { padding: 4vw 5vh; }
@@ -158,6 +163,21 @@
   html.rot-switching .status, html.rot-switching main, html.rot-switching .phrase-block {
     transition: none !important;
   }
+  /* Отклик в режиме концентрации: плашка внизу по центру, не перехватывает касания */
+  .focus-toast {
+    position: fixed; left: 50%; bottom: 24px;
+    transform: translateX(-50%) translateY(8px);
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    min-width: 58px; height: 42px; padding: 0 16px;
+    border-radius: 999px; border: 1px solid var(--line);
+    background: rgba(33, 30, 25, .92); color: var(--text);
+    font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums;
+    letter-spacing: .01em; pointer-events: none; opacity: 0; z-index: 40;
+    transition: opacity .18s ease, transform .18s ease;
+  }
+  .focus-toast.shown { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .focus-toast svg { width: 18px; height: 18px; }
+  .focus-toast .fav { color: var(--accent); font-size: 20px; line-height: 1; }
   .sub { font-size: calc(var(--size, 26px) * 0.55); line-height: 1.4; color: var(--muted); text-align: center; }
   .sub:empty { display: none; }
   .sub.ipa { color: var(--accent); font-size: calc(var(--size, 26px) * 0.5); }
@@ -819,6 +839,28 @@
     flex: 0 0 auto; padding: 0 0 10px; text-align: center; font-size: 12px;
     color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
+  /* Карточка урока над действиями: метаданные и краткое описание (summary) */
+  .menu-info {
+    flex: 0 1 auto; min-height: 0; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 8px; padding: 0 0 12px;
+    scrollbar-width: none; -ms-overflow-style: none;
+  }
+  .menu-info::-webkit-scrollbar { width: 0; height: 0; }
+  .menu-meta {
+    text-align: center; font-size: 11px; color: var(--muted); letter-spacing: .03em;
+  }
+  .menu-summary {
+    padding-left: 10px; border-left: 2px solid var(--accent);
+    color: var(--text); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere;
+  }
+  .menu-gen {
+    align-self: center; border: 1px solid var(--accent); background: transparent;
+    color: var(--accent); border-radius: 999px; padding: 8px 16px;
+    font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .menu-gen:active { background: var(--accent); color: var(--accent-ink); }
+  .menu-gen:disabled { opacity: .5; cursor: default; }
+  .menu-gen-hint { text-align: center; font-size: 11px; color: var(--muted); line-height: 1.4; }
   .menu-list {
     flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex;
     flex-direction: column; gap: 7px;
@@ -1239,6 +1281,9 @@
   <div class="bar" id="bar" role="progressbar" aria-label="Lesson progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="bar-fill" id="bar-fill"></div></div>
 </div>
 
+<!-- Отклик в режиме концентрации: тап — пауза/плей, свайп — номер фразы -->
+<div class="focus-toast" id="focus-toast" aria-hidden="true"></div>
+
 <audio id="audio" preload="auto"></audio>
 
 <!-- Попап «урок выполнен»: по центру, закрывается тапом, кнопкой Close или Esc -->
@@ -1381,6 +1426,12 @@
   <div class="sheet-body menu-body">
     <div class="grab" id="menu-grab"></div>
     <div class="menu-title" id="menu-title"></div>
+    <div class="menu-info" id="menu-info" hidden>
+      <div class="menu-meta" id="menu-meta"></div>
+      <div class="menu-summary" id="menu-summary" hidden></div>
+      <button class="menu-gen" id="menu-gen" type="button" hidden>Generate summary</button>
+      <div class="menu-gen-hint" id="menu-gen-hint" hidden>Add a DeepSeek API key in Settings to generate summaries.</div>
+    </div>
     <div class="menu-list" id="menu-list"></div>
   </div>
 </div>
@@ -2558,6 +2609,8 @@ function slidePhrase(dir, startOffset) {
   savePos();
   resetProgress();
   render();
+  // В концентрации показываем, куда перелистнули: «← 2 / 12» или «3 / 12 →»
+  if (document.body.classList.contains('focus')) showFocusToast(dir < 0 ? 'prev' : 'next');
 
   void phraseBlock.offsetWidth;
   const dur = 260;
@@ -5241,6 +5294,7 @@ function setFocus(on) {
   const block = document.getElementById('phrase-block');
   if (!on) {
     focusShift = 0;
+    hideFocusToast();
     document.body.classList.remove('focus');
     document.body.style.removeProperty('--focus-k');
     applyFocusOrientation();
@@ -5379,8 +5433,11 @@ document.addEventListener('touchcancel', () => { pinchStart = 0; }, { passive: t
 
 // Двойной тап по пустому месту — переключает режим концентрации.
 // По самому тексту двойной тап по-прежнему ставит закладку.
+// Внутри концентрации тапы обрабатывает focusTap* (см. ниже): одиночный —
+// пауза/плей, двойной по пустому — выход, двойной по тексту — закладка.
 let focusTapTimer = null;
 document.addEventListener('click', e => {
+  if (document.body.classList.contains('focus')) return;
   if (phraseBlock.contains(e.target)) return;
   if (e.target.closest('button, input, .sheet, .bar')) return;
   if (focusTapTimer) {
@@ -5391,6 +5448,118 @@ document.addEventListener('click', e => {
   }
   focusTapTimer = setTimeout(() => { focusTapTimer = null; }, 280);
 });
+
+// --- Тапы в режиме концентрации: руки заняты — управление вслепую ----------
+// Одиночный тап по любому месту — пауза/плей; двойной по пустому — выход из
+// концентрации; двойной по английскому тексту — закладка. Двойной по подписям
+// (Rus/IPA/Notes) — как раньше, ничего. Свайп по тексту — соседняя фраза.
+// Случайные касания отсекаем: только короткое касание одним пальцем без сдвига.
+const FTAP_MS = 400;       // дольше — долгое нажатие или выделение
+const FTAP_DIST = 12;      // сдвиг больше — свайп, а не тап
+const FTAP_WINDOW = 280;   // окно между тапами для двойного (как у закладки)
+const FTAP_DBL_DIST = 40;  // второй тап должен быть рядом с первым
+
+const focusToast = document.getElementById('focus-toast');
+let focusToastTimer = null;
+function hideFocusToast() {
+  if (focusToastTimer !== null) { clearTimeout(focusToastTimer); focusToastTimer = null; }
+  focusToast.classList.remove('shown');
+}
+function showFocusToast(kind) {
+  let html = '';
+  if (kind === 'play') {
+    html = '<svg viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4 20 12 7 20 7 4"/></svg>';
+  } else if (kind === 'pause') {
+    html = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>';
+  } else if (kind === 'fav') {
+    html = '<span class="fav">★</span>';
+  } else if (kind === 'prev' || kind === 'next') {
+    const num = (state.i + 1) + ' / ' + DATA.phrases.length;
+    html = kind === 'prev' ? '← ' + num : num + ' →';
+  }
+  if (!html) return;
+  focusToast.innerHTML = html;
+  focusToast.classList.add('shown');
+  if (focusToastTimer !== null) clearTimeout(focusToastTimer);
+  focusToastTimer = setTimeout(() => {
+    focusToastTimer = null;
+    focusToast.classList.remove('shown');
+  }, 900);
+}
+
+let ftapPress = null;   // текущее касание — кандидат в тап
+let ftapLast = null;    // предыдущий одиночный тап (чтобы поймать двойной)
+let ftapTimer = null;   // окно ожидания второго тапа перед паузой/плеем
+
+function focusTapBlocked(target) {
+  if (!document.body.classList.contains('focus')) return true;
+  if (practice.open) return true;
+  if (document.querySelector('.sheet.shown')) return true;
+  const pop = document.getElementById('done-pop');
+  if (pop && !pop.hidden) return true;
+  if (target && target.closest
+      && target.closest('button, a, input, textarea, select, label, .sheet, .bar, .practice, .done-pop')) return true;
+  if (phraseBusy || phSwiping) return true;
+  return false;
+}
+function focusTapKind(target) {
+  if (target && phraseEl.contains(target)) return 'text';
+  if (target && phraseBlock.contains(target)) return 'sub';
+  return 'empty';
+}
+
+document.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  if (!e.isPrimary || ftapPress) { ftapPress = null; return; }  // второй палец — не тап
+  if (focusTapBlocked(e.target)) { ftapPress = null; return; }
+  // Выделение снимается касанием текста — такой тап звук не переключает
+  if (phraseSel && e.target && e.target.closest && e.target.closest('#phrase-block')) {
+    ftapPress = null;
+    return;
+  }
+  ftapPress = { id: e.pointerId, x: e.clientX, y: e.clientY, t: Date.now(),
+    target: e.target, kind: focusTapKind(e.target) };
+}, true);
+
+document.addEventListener('pointermove', e => {
+  if (!ftapPress || e.pointerId !== ftapPress.id) return;
+  if (Math.abs(e.clientX - ftapPress.x) > FTAP_DIST
+      || Math.abs(e.clientY - ftapPress.y) > FTAP_DIST) ftapPress = null;
+}, true);
+
+function onFocusTapUp(e) {
+  if (!ftapPress || e.pointerId !== ftapPress.id) return;
+  const p = ftapPress;
+  ftapPress = null;
+  if (e.type === 'pointercancel') return;
+  if (Date.now() - p.t > FTAP_MS) return;
+  if (Math.abs(e.clientX - p.x) > FTAP_DIST || Math.abs(e.clientY - p.y) > FTAP_DIST) return;
+  if (focusTapBlocked(p.target)) return;
+
+  const now = Date.now();
+  if (ftapLast && ftapLast.kind === p.kind && now - ftapLast.t <= FTAP_WINDOW
+      && Math.hypot(e.clientX - ftapLast.x, e.clientY - ftapLast.y) <= FTAP_DBL_DIST) {
+    // Двойной тап: отменяем одиночный и делаем своё действие
+    ftapLast = null;
+    if (ftapTimer !== null) { clearTimeout(ftapTimer); ftapTimer = null; }
+    if (p.kind === 'text') { toggleMark(state.i); showFocusToast('fav'); }
+    else if (p.kind === 'empty') setFocus(false);   // выход из концентрации
+    return;
+  }
+  // Одиночный тап подождёт окно: вдруг это первый из двойных
+  ftapLast = { t: now, x: e.clientX, y: e.clientY, kind: p.kind };
+  if (ftapTimer !== null) clearTimeout(ftapTimer);
+  ftapTimer = setTimeout(() => {
+    ftapTimer = null;
+    ftapLast = null;
+    if (!document.body.classList.contains('focus')) return;
+    if (practice.open || document.querySelector('.sheet.shown')) return;
+    if (state.playing) { stop(); showFocusToast('pause'); }
+    else { playCurrent(); showFocusToast('play'); }
+  }, FTAP_WINDOW);
+}
+document.addEventListener('pointerup', onFocusTapUp, true);
+document.addEventListener('pointercancel', onFocusTapUp, true);
 
 function isFav(item) { return !!(item && item.favorite); }
 function isTrashed(item) { return !!(item && item.trashed); }
@@ -5892,8 +6061,115 @@ let promptSubmit = null;
 
 // Маленькое меню снизу: список пунктов с иконками. Если меню уже открыто,
 // содержимое меняется на месте (переход «урок → выбор папки» без мигания).
-function openMenuSheet(title, items) {
+// lessonKey — меню про урок: над пунктами показываем метаданные и summary.
+let menuKey = '';          // ключ урока в открытом меню ('' — не про урок)
+let summaryBusyKey = '';   // урок, для которого сейчас генерируется описание
+
+function lessonSummaryOf(item) {
+  if (!item) return '';
+  const raw = item.summary || (item.data && item.data.summary) || '';
+  return String(raw).replace(/\s+/g, ' ').trim();
+}
+
+function lessonMenuMeta(item) {
+  const data = (item && item.data) || {};
+  const parts = [];
+  const label = String(data.length_label || '').trim().toLowerCase();
+  if (label === 'short' || label === 'medium' || label === 'long') {
+    parts.push(label.toUpperCase());
+  } else if (Number(data.duration) > 0) {
+    parts.push(fmt(Number(data.duration)));
+  }
+  const n = Array.isArray(data.phrases) ? data.phrases.length : 0;
+  if (n) parts.push(n + (n === 1 ? ' phrase' : ' phrases'));
+  if (item && item.quiz) parts.push('Practice');
+  return parts.join(' · ');
+}
+
+function renderMenuInfo() {
+  const info = document.getElementById('menu-info');
+  const item = menuKey ? lessons.find(x => x.key === menuKey) : null;
+  if (!item) { info.hidden = true; return; }
+  info.hidden = false;
+  const meta = document.getElementById('menu-meta');
+  meta.textContent = lessonMenuMeta(item);
+  meta.hidden = !meta.textContent;
+  const sumEl = document.getElementById('menu-summary');
+  const genBtn = document.getElementById('menu-gen');
+  const hint = document.getElementById('menu-gen-hint');
+  const summary = lessonSummaryOf(item);
+  if (summary) {
+    sumEl.textContent = summary;
+    sumEl.hidden = false;
+    genBtn.hidden = true;
+    hint.hidden = true;
+  } else {
+    sumEl.textContent = '';
+    sumEl.hidden = true;
+    genBtn.hidden = false;
+    if (summaryBusyKey === item.key) {
+      genBtn.disabled = true;
+      genBtn.textContent = 'Generating…';
+      hint.hidden = true;
+    } else {
+      const hasKey = !!aiKeys().deepseek;
+      genBtn.disabled = !hasKey;
+      genBtn.textContent = 'Generate summary';
+      hint.hidden = hasKey;
+    }
+  }
+}
+
+const SUMMARY_SYSTEM = 'You are an editor for an English listening and speaking course. '
+  + 'Write a short summary of a lesson so the learner can recall what it is about. '
+  + 'Return only a JSON object {"summary": "..."} with 1-2 sentences in plain English (B1): '
+  + 'what the text is about and its main point. Do not quote phrases verbatim.';
+
+async function generateMenuSummary() {
+  const key = menuKey;
+  if (!key || summaryBusyKey) return;
+  const item = lessons.find(x => x.key === key);
+  if (!item || lessonSummaryOf(item)) return;
+  if (!aiKeys().deepseek) {
+    note('Add a DeepSeek API key in Settings to generate summaries.');
+    return;
+  }
+  const data = item.data || {};
+  const texts = (Array.isArray(data.phrases) ? data.phrases : [])
+    .map(p => String((p && p.en) || '').trim()).filter(Boolean);
+  if (!texts.length) { note('This lesson has no text to summarize.'); return; }
+  summaryBusyKey = key;
+  if (menuKey === key) renderMenuInfo();
+  try {
+    const lines = texts.map((t, i) => (i + 1) + '. ' + t).join('\n');
+    const user = 'Lesson title: ' + (item.title || key) + '\n\nLesson phrases:\n' + lines;
+    const obj = await dictAsk(SUMMARY_SYSTEM, user, 45000);
+    const summary = dictNorm(obj && obj.summary);
+    if (!summary) throw new Error('empty summary');
+    const live = lessons.find(x => x.key === key);
+    if (live) {
+      live.summary = summary;
+      if (live.data) live.data.summary = summary;
+    }
+    if (DATA.key === key) DATA.summary = summary;
+    try { await dbPatch(key, { summary: summary }); } catch (e) {}
+    summaryBusyKey = '';
+    if (menuKey === key) renderMenuInfo();
+    pushLessonSummary(key, summary).catch(() => {});
+  } catch (e) {
+    summaryBusyKey = '';
+    if (menuKey === key) renderMenuInfo();
+    const msg = (e && e.message) ? e.message : String(e);
+    note('Could not generate summary: ' + msg);
+  }
+}
+
+document.getElementById('menu-gen').addEventListener('click', generateMenuSummary);
+
+function openMenuSheet(title, items, lessonKey) {
+  menuKey = lessonKey || '';
   document.getElementById('menu-title').textContent = title || '';
+  renderMenuInfo();
   menuList.innerHTML = '';
   items.forEach(it => {
     const b = document.createElement('button');
@@ -6770,7 +7046,7 @@ function openLessonMenu(key) {
     { icon: ICON.eye, label: 'Preview text', run: () => openPreviewSheet(key) },
     { icon: ICON.folder, label: 'Move to folder…', run: () => openMoveMenu(key) },
     { icon: ICON.trash, label: 'Move to bin', danger: true, run: () => trashLesson(key) },
-  ]);
+  ], key);
 }
 
 // Выбор папки для урока: текущая отмечена галочкой, «No folder» — убрать
@@ -7550,13 +7826,22 @@ async function syncFromManifest(manual) {
       if (!key || !item.file) continue;
       const have = known.get(key);
       if (have && have.stamp === item.stamp) {
-        // Файл урока не менялся, но флаги Practice могли обновиться
+        // Файл урока не менялся, но флаги Practice и описание могли обновиться
+        const patch = {};
         const q = !!item.quiz;
         const qs = String(item.quiz_stamp || '');
         if (!!have.quiz !== q || String(have.quizStamp || '') !== qs) {
-          try { await dbPatch(key, { quiz: q, quizStamp: qs }); metaChanged += 1; } catch (e) {}
-          have.quiz = q;
-          have.quizStamp = qs;
+          patch.quiz = q;
+          patch.quizStamp = qs;
+        }
+        const sm = dictNorm(item.summary);
+        if (sm && dictNorm(have.summary) !== sm) patch.summary = sm;
+        if (Object.keys(patch).length) {
+          try {
+            await dbPatch(key, patch);
+            Object.assign(have, patch);
+            metaChanged += 1;
+          } catch (e) {}
         }
         continue;
       }
@@ -7584,10 +7869,14 @@ async function syncFromManifest(manual) {
           const addedAt = have && have.added ? have.added : Date.now();
           // Закладки, поставленные на телефоне, могли ещё не уйти в файл
           if (have && have.data && Array.isArray(have.data.marks)) data.marks = have.data.marks;
+          const summary = dictNorm(item.summary) || dictNorm(data.summary)
+            || (have && dictNorm(have.summary)) || '';
+          if (summary) data.summary = summary;
           await dbPut({ key, title: data.title || key, data, blob, bgBlob, pvBlob,
                         stamp: item.stamp || '',
                         file: item.file, favorite: fav, trashed, folder, added: addedAt,
-                        quiz: !!item.quiz, quizStamp: String(item.quiz_stamp || '') });
+                        quiz: !!item.quiz, quizStamp: String(item.quiz_stamp || ''),
+                        summary: summary });
           if (have) updated += 1; else addedCount += 1;
         } catch (e) {
           failed += 1;
@@ -7884,6 +8173,41 @@ async function writeMarksSidecar(key, patch) {
     }
   }
   return false;
+}
+
+// Краткое описание урока (summary) сохраняется в записи lessons.json —
+// так его видят все устройства без перезаписи файла урока.
+async function pushLessonSummary(key, summary) {
+  const sm = String(summary || '').replace(/\s+/g, ' ').trim();
+  if (!sm) return false;
+  if (!hasToken() || !gh.repo) {
+    note('Saved on this device. To keep it on all devices, add a token in settings.');
+    return false;
+  }
+  try {
+    const manifest = await ghReadManifest();
+    if (!manifest || !Array.isArray(manifest.lessons)) {
+      note('Saved on this device, but not written to GitHub');
+      return false;
+    }
+    const entry = manifest.lessons.find(x => x && (x.key || x.file) === key);
+    if (!entry) {
+      note('Saved on this device, but not written to GitHub');
+      return false;
+    }
+    if (String(entry.summary || '').trim() === sm) {
+      note('Summary saved');
+      return true;
+    }
+    entry.summary = sm;
+    await ghPutFile(MANIFEST, new TextEncoder().encode(JSON.stringify(manifest, null, 1)),
+      'Summary: ' + key);
+    note('Summary saved');
+    return true;
+  } catch (e) {
+    note('Saved on this device, but not written to GitHub: ' + (e.message || e));
+    return false;
+  }
 }
 
 // Читает marks.json с сайта (без токена): нужен для синхронизации пометок.
@@ -8280,6 +8604,8 @@ phraseEl.addEventListener('click', () => {
   if (!DATA.key) return;
   if (phraseHeld) { phraseHeld = false; return; }
   if (phraseHasSelection()) return;
+  // В концентрации закладку ставит двойной тап из focusTap* (с откликом)
+  if (document.body.classList.contains('focus')) return;
   if (markTapTimer) {
     clearTimeout(markTapTimer);
     markTapTimer = null;

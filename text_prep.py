@@ -89,6 +89,7 @@ def parse_ss_file(raw_text):
             words = int(meta.get("word_count") or 0)
         except (TypeError, ValueError):
             words = 0
+        summary = " ".join(str(meta.get("summary") or "").split())
 
         extras = {
             "ipa": ipa_dict,
@@ -97,7 +98,8 @@ def parse_ss_file(raw_text):
             "notes": note_dict,
             "audio_tags": tags_dict,
             "length_label": label,
-            "word_count": max(0, words)
+            "word_count": max(0, words),
+            "summary": summary
         }
         return chunks, extras, tts_dict
     except Exception:

@@ -163,6 +163,8 @@ setTimeout(() => {
         out.cssSubs = cssRule('body.focus .sub {').indexOf('--focus-k') >= 0
           && cssRule('body.focus .sub.ipa {').indexOf('--focus-k') >= 0
           && cssRule('body.focus .sub.notes {').indexOf('--focus-k') >= 0;
+        // В повёрнутом виде свайп фразы идёт по физической вертикали — браузеру его не отдаём
+        out.cssTouch = cssRule('html.rot-focus, html.rot-focus body,').indexOf('touch-action: none') >= 0;
 
         // Чтение сохранённых настроек
         localStorage.setItem('ss-player:settings', JSON.stringify({ hFocus: true, hFocusDir: 'ccw' }));
@@ -202,6 +204,7 @@ setTimeout(() => {
           ['css rotates both ways and keeps subs aligned',
             out.cssCw === true && out.cssCcw === true
             && out.cssPad === true && out.cssSubs === true],
+          ['rotated view keeps touch gestures for the player', out.cssTouch === true],
         ];
         out.checks = checks.map(x => x[0] + ': ' + (x[1] ? 'ok' : 'FAIL'));
         out.failedChecks = checks.filter(x => !x[1]).map(x => x[0]);

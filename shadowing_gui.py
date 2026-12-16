@@ -1249,6 +1249,11 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
     transform: rotate(-90deg) translateX(-100%);
   }
   html.rot-focus body { padding: 12px 16px; height: 100%; }
+  /* В повёрнутом виде «горизонталь» фразы — это физическая вертикаль экрана:
+     touch-action: pan-y отдал бы такой свайп браузеру, поэтому в повёрнутом
+     фокусе жесты целиком оставляем плееру (скролла здесь всё равно нет) */
+  html.rot-focus, html.rot-focus body,
+  html.rot-focus .phrase, html.rot-focus .phrase-block { touch-action: none; }
   /* В повёрнутом виде вертикаль плеера — это физическая ширина (vw),
      а горизонталь — физическая высота (vh): возвращаем те же пропорции полей */
   html.rot-focus body.focus main { padding: 4vw 5vh; }
@@ -1257,6 +1262,21 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   html.rot-switching .status, html.rot-switching main, html.rot-switching .phrase-block {
     transition: none !important;
   }
+  /* Отклик в режиме концентрации: плашка внизу по центру, не перехватывает касания */
+  .focus-toast {
+    position: fixed; left: 50%; bottom: 24px;
+    transform: translateX(-50%) translateY(8px);
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    min-width: 58px; height: 42px; padding: 0 16px;
+    border-radius: 999px; border: 1px solid var(--line);
+    background: rgba(33, 30, 25, .92); color: var(--text);
+    font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums;
+    letter-spacing: .01em; pointer-events: none; opacity: 0; z-index: 40;
+    transition: opacity .18s ease, transform .18s ease;
+  }
+  .focus-toast.shown { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .focus-toast svg { width: 18px; height: 18px; }
+  .focus-toast .fav { color: var(--accent); font-size: 20px; line-height: 1; }
   .sub { font-size: calc(var(--size, 26px) * 0.55); line-height: 1.4; color: var(--muted); text-align: center; }
   .sub:empty { display: none; }
   .sub.ipa { color: var(--accent); font-size: calc(var(--size, 26px) * 0.5); }
@@ -1918,6 +1938,28 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
     flex: 0 0 auto; padding: 0 0 10px; text-align: center; font-size: 12px;
     color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
+  /* Карточка урока над действиями: метаданные и краткое описание (summary) */
+  .menu-info {
+    flex: 0 1 auto; min-height: 0; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 8px; padding: 0 0 12px;
+    scrollbar-width: none; -ms-overflow-style: none;
+  }
+  .menu-info::-webkit-scrollbar { width: 0; height: 0; }
+  .menu-meta {
+    text-align: center; font-size: 11px; color: var(--muted); letter-spacing: .03em;
+  }
+  .menu-summary {
+    padding-left: 10px; border-left: 2px solid var(--accent);
+    color: var(--text); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere;
+  }
+  .menu-gen {
+    align-self: center; border: 1px solid var(--accent); background: transparent;
+    color: var(--accent); border-radius: 999px; padding: 8px 16px;
+    font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .menu-gen:active { background: var(--accent); color: var(--accent-ink); }
+  .menu-gen:disabled { opacity: .5; cursor: default; }
+  .menu-gen-hint { text-align: center; font-size: 11px; color: var(--muted); line-height: 1.4; }
   .menu-list {
     flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex;
     flex-direction: column; gap: 7px;
@@ -2338,6 +2380,9 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   <div class="bar" id="bar" role="progressbar" aria-label="Lesson progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="bar-fill" id="bar-fill"></div></div>
 </div>
 
+<!-- Отклик в режиме концентрации: тап — пауза/плей, свайп — номер фразы -->
+<div class="focus-toast" id="focus-toast" aria-hidden="true"></div>
+
 <audio id="audio" preload="auto"></audio>
 
 <!-- Попап «урок выполнен»: по центру, закрывается тапом, кнопкой Close или Esc -->
@@ -2480,6 +2525,12 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   <div class="sheet-body menu-body">
     <div class="grab" id="menu-grab"></div>
     <div class="menu-title" id="menu-title"></div>
+    <div class="menu-info" id="menu-info" hidden>
+      <div class="menu-meta" id="menu-meta"></div>
+      <div class="menu-summary" id="menu-summary" hidden></div>
+      <button class="menu-gen" id="menu-gen" type="button" hidden>Generate summary</button>
+      <div class="menu-gen-hint" id="menu-gen-hint" hidden>Add a DeepSeek API key in Settings to generate summaries.</div>
+    </div>
     <div class="menu-list" id="menu-list"></div>
   </div>
 </div>
@@ -3657,6 +3708,8 @@ function slidePhrase(dir, startOffset) {
   savePos();
   resetProgress();
   render();
+  // В концентрации показываем, куда перелистнули: «← 2 / 12» или «3 / 12 →»
+  if (document.body.classList.contains('focus')) showFocusToast(dir < 0 ? 'prev' : 'next');
 
   void phraseBlock.offsetWidth;
   const dur = 260;
@@ -6340,6 +6393,7 @@ function setFocus(on) {
   const block = document.getElementById('phrase-block');
   if (!on) {
     focusShift = 0;
+    hideFocusToast();
     document.body.classList.remove('focus');
     document.body.style.removeProperty('--focus-k');
     applyFocusOrientation();
@@ -6478,8 +6532,11 @@ document.addEventListener('touchcancel', () => { pinchStart = 0; }, { passive: t
 
 // Двойной тап по пустому месту — переключает режим концентрации.
 // По самому тексту двойной тап по-прежнему ставит закладку.
+// Внутри концентрации тапы обрабатывает focusTap* (см. ниже): одиночный —
+// пауза/плей, двойной по пустому — выход, двойной по тексту — закладка.
 let focusTapTimer = null;
 document.addEventListener('click', e => {
+  if (document.body.classList.contains('focus')) return;
   if (phraseBlock.contains(e.target)) return;
   if (e.target.closest('button, input, .sheet, .bar')) return;
   if (focusTapTimer) {
@@ -6490,6 +6547,118 @@ document.addEventListener('click', e => {
   }
   focusTapTimer = setTimeout(() => { focusTapTimer = null; }, 280);
 });
+
+// --- Тапы в режиме концентрации: руки заняты — управление вслепую ----------
+// Одиночный тап по любому месту — пауза/плей; двойной по пустому — выход из
+// концентрации; двойной по английскому тексту — закладка. Двойной по подписям
+// (Rus/IPA/Notes) — как раньше, ничего. Свайп по тексту — соседняя фраза.
+// Случайные касания отсекаем: только короткое касание одним пальцем без сдвига.
+const FTAP_MS = 400;       // дольше — долгое нажатие или выделение
+const FTAP_DIST = 12;      // сдвиг больше — свайп, а не тап
+const FTAP_WINDOW = 280;   // окно между тапами для двойного (как у закладки)
+const FTAP_DBL_DIST = 40;  // второй тап должен быть рядом с первым
+
+const focusToast = document.getElementById('focus-toast');
+let focusToastTimer = null;
+function hideFocusToast() {
+  if (focusToastTimer !== null) { clearTimeout(focusToastTimer); focusToastTimer = null; }
+  focusToast.classList.remove('shown');
+}
+function showFocusToast(kind) {
+  let html = '';
+  if (kind === 'play') {
+    html = '<svg viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4 20 12 7 20 7 4"/></svg>';
+  } else if (kind === 'pause') {
+    html = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>';
+  } else if (kind === 'fav') {
+    html = '<span class="fav">★</span>';
+  } else if (kind === 'prev' || kind === 'next') {
+    const num = (state.i + 1) + ' / ' + DATA.phrases.length;
+    html = kind === 'prev' ? '← ' + num : num + ' →';
+  }
+  if (!html) return;
+  focusToast.innerHTML = html;
+  focusToast.classList.add('shown');
+  if (focusToastTimer !== null) clearTimeout(focusToastTimer);
+  focusToastTimer = setTimeout(() => {
+    focusToastTimer = null;
+    focusToast.classList.remove('shown');
+  }, 900);
+}
+
+let ftapPress = null;   // текущее касание — кандидат в тап
+let ftapLast = null;    // предыдущий одиночный тап (чтобы поймать двойной)
+let ftapTimer = null;   // окно ожидания второго тапа перед паузой/плеем
+
+function focusTapBlocked(target) {
+  if (!document.body.classList.contains('focus')) return true;
+  if (practice.open) return true;
+  if (document.querySelector('.sheet.shown')) return true;
+  const pop = document.getElementById('done-pop');
+  if (pop && !pop.hidden) return true;
+  if (target && target.closest
+      && target.closest('button, a, input, textarea, select, label, .sheet, .bar, .practice, .done-pop')) return true;
+  if (phraseBusy || phSwiping) return true;
+  return false;
+}
+function focusTapKind(target) {
+  if (target && phraseEl.contains(target)) return 'text';
+  if (target && phraseBlock.contains(target)) return 'sub';
+  return 'empty';
+}
+
+document.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  if (!e.isPrimary || ftapPress) { ftapPress = null; return; }  // второй палец — не тап
+  if (focusTapBlocked(e.target)) { ftapPress = null; return; }
+  // Выделение снимается касанием текста — такой тап звук не переключает
+  if (phraseSel && e.target && e.target.closest && e.target.closest('#phrase-block')) {
+    ftapPress = null;
+    return;
+  }
+  ftapPress = { id: e.pointerId, x: e.clientX, y: e.clientY, t: Date.now(),
+    target: e.target, kind: focusTapKind(e.target) };
+}, true);
+
+document.addEventListener('pointermove', e => {
+  if (!ftapPress || e.pointerId !== ftapPress.id) return;
+  if (Math.abs(e.clientX - ftapPress.x) > FTAP_DIST
+      || Math.abs(e.clientY - ftapPress.y) > FTAP_DIST) ftapPress = null;
+}, true);
+
+function onFocusTapUp(e) {
+  if (!ftapPress || e.pointerId !== ftapPress.id) return;
+  const p = ftapPress;
+  ftapPress = null;
+  if (e.type === 'pointercancel') return;
+  if (Date.now() - p.t > FTAP_MS) return;
+  if (Math.abs(e.clientX - p.x) > FTAP_DIST || Math.abs(e.clientY - p.y) > FTAP_DIST) return;
+  if (focusTapBlocked(p.target)) return;
+
+  const now = Date.now();
+  if (ftapLast && ftapLast.kind === p.kind && now - ftapLast.t <= FTAP_WINDOW
+      && Math.hypot(e.clientX - ftapLast.x, e.clientY - ftapLast.y) <= FTAP_DBL_DIST) {
+    // Двойной тап: отменяем одиночный и делаем своё действие
+    ftapLast = null;
+    if (ftapTimer !== null) { clearTimeout(ftapTimer); ftapTimer = null; }
+    if (p.kind === 'text') { toggleMark(state.i); showFocusToast('fav'); }
+    else if (p.kind === 'empty') setFocus(false);   // выход из концентрации
+    return;
+  }
+  // Одиночный тап подождёт окно: вдруг это первый из двойных
+  ftapLast = { t: now, x: e.clientX, y: e.clientY, kind: p.kind };
+  if (ftapTimer !== null) clearTimeout(ftapTimer);
+  ftapTimer = setTimeout(() => {
+    ftapTimer = null;
+    ftapLast = null;
+    if (!document.body.classList.contains('focus')) return;
+    if (practice.open || document.querySelector('.sheet.shown')) return;
+    if (state.playing) { stop(); showFocusToast('pause'); }
+    else { playCurrent(); showFocusToast('play'); }
+  }, FTAP_WINDOW);
+}
+document.addEventListener('pointerup', onFocusTapUp, true);
+document.addEventListener('pointercancel', onFocusTapUp, true);
 
 function isFav(item) { return !!(item && item.favorite); }
 function isTrashed(item) { return !!(item && item.trashed); }
@@ -6991,8 +7160,115 @@ let promptSubmit = null;
 
 // Маленькое меню снизу: список пунктов с иконками. Если меню уже открыто,
 // содержимое меняется на месте (переход «урок → выбор папки» без мигания).
-function openMenuSheet(title, items) {
+// lessonKey — меню про урок: над пунктами показываем метаданные и summary.
+let menuKey = '';          // ключ урока в открытом меню ('' — не про урок)
+let summaryBusyKey = '';   // урок, для которого сейчас генерируется описание
+
+function lessonSummaryOf(item) {
+  if (!item) return '';
+  const raw = item.summary || (item.data && item.data.summary) || '';
+  return String(raw).replace(/\\s+/g, ' ').trim();
+}
+
+function lessonMenuMeta(item) {
+  const data = (item && item.data) || {};
+  const parts = [];
+  const label = String(data.length_label || '').trim().toLowerCase();
+  if (label === 'short' || label === 'medium' || label === 'long') {
+    parts.push(label.toUpperCase());
+  } else if (Number(data.duration) > 0) {
+    parts.push(fmt(Number(data.duration)));
+  }
+  const n = Array.isArray(data.phrases) ? data.phrases.length : 0;
+  if (n) parts.push(n + (n === 1 ? ' phrase' : ' phrases'));
+  if (item && item.quiz) parts.push('Practice');
+  return parts.join(' · ');
+}
+
+function renderMenuInfo() {
+  const info = document.getElementById('menu-info');
+  const item = menuKey ? lessons.find(x => x.key === menuKey) : null;
+  if (!item) { info.hidden = true; return; }
+  info.hidden = false;
+  const meta = document.getElementById('menu-meta');
+  meta.textContent = lessonMenuMeta(item);
+  meta.hidden = !meta.textContent;
+  const sumEl = document.getElementById('menu-summary');
+  const genBtn = document.getElementById('menu-gen');
+  const hint = document.getElementById('menu-gen-hint');
+  const summary = lessonSummaryOf(item);
+  if (summary) {
+    sumEl.textContent = summary;
+    sumEl.hidden = false;
+    genBtn.hidden = true;
+    hint.hidden = true;
+  } else {
+    sumEl.textContent = '';
+    sumEl.hidden = true;
+    genBtn.hidden = false;
+    if (summaryBusyKey === item.key) {
+      genBtn.disabled = true;
+      genBtn.textContent = 'Generating…';
+      hint.hidden = true;
+    } else {
+      const hasKey = !!aiKeys().deepseek;
+      genBtn.disabled = !hasKey;
+      genBtn.textContent = 'Generate summary';
+      hint.hidden = hasKey;
+    }
+  }
+}
+
+const SUMMARY_SYSTEM = 'You are an editor for an English listening and speaking course. '
+  + 'Write a short summary of a lesson so the learner can recall what it is about. '
+  + 'Return only a JSON object {"summary": "..."} with 1-2 sentences in plain English (B1): '
+  + 'what the text is about and its main point. Do not quote phrases verbatim.';
+
+async function generateMenuSummary() {
+  const key = menuKey;
+  if (!key || summaryBusyKey) return;
+  const item = lessons.find(x => x.key === key);
+  if (!item || lessonSummaryOf(item)) return;
+  if (!aiKeys().deepseek) {
+    note('Add a DeepSeek API key in Settings to generate summaries.');
+    return;
+  }
+  const data = item.data || {};
+  const texts = (Array.isArray(data.phrases) ? data.phrases : [])
+    .map(p => String((p && p.en) || '').trim()).filter(Boolean);
+  if (!texts.length) { note('This lesson has no text to summarize.'); return; }
+  summaryBusyKey = key;
+  if (menuKey === key) renderMenuInfo();
+  try {
+    const lines = texts.map((t, i) => (i + 1) + '. ' + t).join('\\n');
+    const user = 'Lesson title: ' + (item.title || key) + '\\n\\nLesson phrases:\\n' + lines;
+    const obj = await dictAsk(SUMMARY_SYSTEM, user, 45000);
+    const summary = dictNorm(obj && obj.summary);
+    if (!summary) throw new Error('empty summary');
+    const live = lessons.find(x => x.key === key);
+    if (live) {
+      live.summary = summary;
+      if (live.data) live.data.summary = summary;
+    }
+    if (DATA.key === key) DATA.summary = summary;
+    try { await dbPatch(key, { summary: summary }); } catch (e) {}
+    summaryBusyKey = '';
+    if (menuKey === key) renderMenuInfo();
+    pushLessonSummary(key, summary).catch(() => {});
+  } catch (e) {
+    summaryBusyKey = '';
+    if (menuKey === key) renderMenuInfo();
+    const msg = (e && e.message) ? e.message : String(e);
+    note('Could not generate summary: ' + msg);
+  }
+}
+
+document.getElementById('menu-gen').addEventListener('click', generateMenuSummary);
+
+function openMenuSheet(title, items, lessonKey) {
+  menuKey = lessonKey || '';
   document.getElementById('menu-title').textContent = title || '';
+  renderMenuInfo();
   menuList.innerHTML = '';
   items.forEach(it => {
     const b = document.createElement('button');
@@ -7869,7 +8145,7 @@ function openLessonMenu(key) {
     { icon: ICON.eye, label: 'Preview text', run: () => openPreviewSheet(key) },
     { icon: ICON.folder, label: 'Move to folder…', run: () => openMoveMenu(key) },
     { icon: ICON.trash, label: 'Move to bin', danger: true, run: () => trashLesson(key) },
-  ]);
+  ], key);
 }
 
 // Выбор папки для урока: текущая отмечена галочкой, «No folder» — убрать
@@ -8649,13 +8925,22 @@ async function syncFromManifest(manual) {
       if (!key || !item.file) continue;
       const have = known.get(key);
       if (have && have.stamp === item.stamp) {
-        // Файл урока не менялся, но флаги Practice могли обновиться
+        // Файл урока не менялся, но флаги Practice и описание могли обновиться
+        const patch = {};
         const q = !!item.quiz;
         const qs = String(item.quiz_stamp || '');
         if (!!have.quiz !== q || String(have.quizStamp || '') !== qs) {
-          try { await dbPatch(key, { quiz: q, quizStamp: qs }); metaChanged += 1; } catch (e) {}
-          have.quiz = q;
-          have.quizStamp = qs;
+          patch.quiz = q;
+          patch.quizStamp = qs;
+        }
+        const sm = dictNorm(item.summary);
+        if (sm && dictNorm(have.summary) !== sm) patch.summary = sm;
+        if (Object.keys(patch).length) {
+          try {
+            await dbPatch(key, patch);
+            Object.assign(have, patch);
+            metaChanged += 1;
+          } catch (e) {}
         }
         continue;
       }
@@ -8683,10 +8968,14 @@ async function syncFromManifest(manual) {
           const addedAt = have && have.added ? have.added : Date.now();
           // Закладки, поставленные на телефоне, могли ещё не уйти в файл
           if (have && have.data && Array.isArray(have.data.marks)) data.marks = have.data.marks;
+          const summary = dictNorm(item.summary) || dictNorm(data.summary)
+            || (have && dictNorm(have.summary)) || '';
+          if (summary) data.summary = summary;
           await dbPut({ key, title: data.title || key, data, blob, bgBlob, pvBlob,
                         stamp: item.stamp || '',
                         file: item.file, favorite: fav, trashed, folder, added: addedAt,
-                        quiz: !!item.quiz, quizStamp: String(item.quiz_stamp || '') });
+                        quiz: !!item.quiz, quizStamp: String(item.quiz_stamp || ''),
+                        summary: summary });
           if (have) updated += 1; else addedCount += 1;
         } catch (e) {
           failed += 1;
@@ -8983,6 +9272,41 @@ async function writeMarksSidecar(key, patch) {
     }
   }
   return false;
+}
+
+// Краткое описание урока (summary) сохраняется в записи lessons.json —
+// так его видят все устройства без перезаписи файла урока.
+async function pushLessonSummary(key, summary) {
+  const sm = String(summary || '').replace(/\\s+/g, ' ').trim();
+  if (!sm) return false;
+  if (!hasToken() || !gh.repo) {
+    note('Saved on this device. To keep it on all devices, add a token in settings.');
+    return false;
+  }
+  try {
+    const manifest = await ghReadManifest();
+    if (!manifest || !Array.isArray(manifest.lessons)) {
+      note('Saved on this device, but not written to GitHub');
+      return false;
+    }
+    const entry = manifest.lessons.find(x => x && (x.key || x.file) === key);
+    if (!entry) {
+      note('Saved on this device, but not written to GitHub');
+      return false;
+    }
+    if (String(entry.summary || '').trim() === sm) {
+      note('Summary saved');
+      return true;
+    }
+    entry.summary = sm;
+    await ghPutFile(MANIFEST, new TextEncoder().encode(JSON.stringify(manifest, null, 1)),
+      'Summary: ' + key);
+    note('Summary saved');
+    return true;
+  } catch (e) {
+    note('Saved on this device, but not written to GitHub: ' + (e.message || e));
+    return false;
+  }
 }
 
 // Читает marks.json с сайта (без токена): нужен для синхронизации пометок.
@@ -9379,6 +9703,8 @@ phraseEl.addEventListener('click', () => {
   if (!DATA.key) return;
   if (phraseHeld) { phraseHeld = false; return; }
   if (phraseHasSelection()) return;
+  // В концентрации закладку ставит двойной тап из focusTap* (с откликом)
+  if (document.body.classList.contains('focus')) return;
   if (markTapTimer) {
     clearTimeout(markTapTimer);
     markTapTimer = null;
@@ -9882,6 +10208,11 @@ window.addEventListener('pagehide', () => {
 """
 
 
+def lesson_summary_text(value):
+    """Краткое описание урока из .ss/манифеста в одну строку ('' — если пусто)."""
+    return re.sub(r"\s+", " ", str(value or "")).strip()
+
+
 def lesson_data(title, timeline):
     """Данные урока для плеера: название, длительность и фразы с таймингами.
 
@@ -9936,6 +10267,10 @@ def lesson_data(title, timeline):
         words = 0
     if words > 0:
         data["word_count"] = words
+    # Краткое описание урока для шторки действий в плеере
+    summary = lesson_summary_text(timeline.get("summary"))
+    if summary:
+        data["summary"] = summary
     return data
 
 
@@ -10711,6 +11046,133 @@ def generate_quiz_questions(api_key, title, texts):
     raise RuntimeError(f"DeepSeek не дал корректные вопросы: {last}")
 
 
+# --- Краткое описание урока (summary) --------------------------------------
+# summary задаётся в .ss (metadata.summary) при генерации урока; если его нет,
+# его можно получить у DeepSeek кнопкой в десктопе или в плеере.
+SUMMARY_SYSTEM_PROMPT = (
+    "You are an editor for an English listening and speaking course. "
+    "You write a short summary of a lesson so the learner can recall what it is about."
+)
+SUMMARY_USER_PROMPT = (
+    "Lesson title: {{TITLE}}\n\nLesson phrases:\n{{PHRASES}}\n\n"
+    "Write a 1-2 sentence summary of this lesson in plain English (B1 level): "
+    "what the text is about and its main point. Do not quote phrases verbatim. "
+    'Return only a JSON object: {"summary": "..."}'
+)
+
+
+def generate_lesson_summary(api_key, title, texts):
+    """Просит DeepSeek кратко описать урок (1–2 предложения на английском)."""
+    lines = []
+    for i, t in enumerate(texts or [], 1):
+        t = re.sub(r"\s+", " ", str(t)).strip()
+        if t:
+            lines.append(f"{i}. {t}")
+    if not lines:
+        raise RuntimeError("в уроке нет текста для описания")
+    user = (SUMMARY_USER_PROMPT.replace("{{TITLE}}", str(title or ""))
+            .replace("{{PHRASES}}", "\n".join(lines)))
+    base = [{"role": "system", "content": SUMMARY_SYSTEM_PROMPT},
+            {"role": "user", "content": user}]
+    last = None
+    for attempt in range(2):
+        messages = list(base)
+        if attempt:
+            messages[-1] = {"role": "user", "content": user + (
+                "\n\nIMPORTANT: previous reply was not valid JSON for the required "
+                f"shape ({last}). Return only the JSON object with a summary field.")}
+        raw = deepseek_chat(api_key, messages, temperature=0.4 + 0.2 * attempt,
+                            max_tokens=500)
+        try:
+            obj = _json_from_text(raw)
+            summary = lesson_summary_text(obj.get("summary") if isinstance(obj, dict) else "")
+            if not summary:
+                raise ValueError("пустое поле summary")
+            return summary
+        except Exception as e:
+            last = e
+    raise RuntimeError(f"DeepSeek не дал краткое описание: {last}")
+
+
+def ss_summary_info(path):
+    """Возвращает (заголовок, summary, тексты фраз) из файла .ss."""
+    p = Path(path)
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return p.stem, "", []
+    meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+    title = str(meta.get("title") or p.stem).strip() or p.stem
+    summary = lesson_summary_text(meta.get("summary"))
+    texts = [str(seg.get("text") or "") for seg in (data.get("segments") or [])
+             if isinstance(seg, dict)]
+    return title, summary, texts
+
+
+def set_ss_summary(path, summary):
+    """Записывает metadata.summary в .ss (с резервной копией файла)."""
+    p = Path(path)
+    data = json.loads(p.read_text(encoding="utf-8"))
+    meta = data.get("metadata")
+    if not isinstance(meta, dict):
+        meta = {}
+        data["metadata"] = meta
+    meta["summary"] = lesson_summary_text(summary)
+    atomic_write_text(p, json.dumps(data, ensure_ascii=False, indent=2), backup=True)
+
+
+def set_timeline_summary(mp3, summary):
+    """Прописывает summary в готовые тайминги рядом с mp3 (если они есть)."""
+    try:
+        tpath = Path(sp.timeline_path(str(mp3)))
+        if not tpath.exists():
+            return False
+        tl = json.loads(tpath.read_text(encoding="utf-8"))
+        if not isinstance(tl, dict):
+            return False
+        tl["summary"] = lesson_summary_text(summary)
+        atomic_write_text(tpath, json.dumps(tl, ensure_ascii=False))
+        return True
+    except Exception:
+        return False
+
+
+def set_manifest_summaries(token, repo, branch, folder, summaries):
+    """Прописывает summary в lessons.json для уже выгруженных уроков.
+
+    Возвращает число обновлённых записей (0 — если менять нечего или не вышло).
+    """
+    if not summaries:
+        return 0
+    path = (folder.strip("/") + "/lessons.json") if folder.strip("/") else "lessons.json"
+    try:
+        manifest = github_get_json(token, repo, branch, path)
+    except Exception:
+        return 0
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("lessons"), list):
+        return 0
+    changed = 0
+    for entry in manifest["lessons"]:
+        if not isinstance(entry, dict):
+            continue
+        key = entry.get("key")
+        if key not in summaries:
+            continue
+        sm = lesson_summary_text(summaries[key])
+        if sm and lesson_summary_text(entry.get("summary")) != sm:
+            entry["summary"] = sm
+            changed += 1
+    if not changed:
+        return 0
+    try:
+        github_put_file(token, repo, branch, path,
+                        json.dumps(manifest, ensure_ascii=False, indent=1).encode("utf-8"),
+                        "Уроки: краткие описания")
+    except Exception:
+        return 0
+    return changed
+
+
 def synth_quiz_audio(text, engine, voice, out_path, eleven_key=None):
     """Озвучивает вопрос тем же движком и голосом, что и урок."""
     out_path = Path(out_path)
@@ -11043,6 +11505,7 @@ def build_file(chunks, extras, tts_hints, out, cfg, step, cancel):
               "notes": extras.get("notes", {}),
               "length_label": str(extras.get("length_label") or ""),
               "word_count": int(extras.get("word_count") or 0),
+              "summary": str(extras.get("summary") or ""),
               "entries": timeline}
         atomic_write_text(sp.timeline_path(out), json.dumps(tl, ensure_ascii=False))
     except Exception as e:
@@ -13099,6 +13562,7 @@ def run_gui(problems, dnd):
         m.add_command(label="Редактировать текст", command=lambda: open_editor(files[i]))
         m.add_separator()
         m.add_command(label="Сгенерировать IPA", command=lambda: start_ipa_generation(i))
+        m.add_command(label="Описание урока (DeepSeek)", command=lambda: generate_summaries([i]))
         m.add_command(label="Собрать аудио", command=lambda: start([i]))
         m.add_command(label="Собрать всё сразу", command=lambda: run_all_pipeline())
         m.add_command(label="Предпросмотр урока", command=lambda: preview_like_phone())
@@ -13555,6 +14019,8 @@ def run_gui(problems, dnd):
                             command=lambda: preview_like_phone())
     export_menu.add_command(label="Подготовить вопросы Practice",
                             command=lambda: generate_quizzes())
+    export_menu.add_command(label="Описания уроков (DeepSeek)",
+                            command=lambda: generate_summaries())
     export_menu.add_command(label="Practice: ключ и промты",
                             command=lambda: practice_settings_dialog())
     export_menu.add_separator()
@@ -13568,6 +14034,9 @@ def run_gui(problems, dnd):
     lesson_btn = ttk.Button(acts, text="⤓  .lesson",
                             command=lambda: export_lesson_files())
     lesson_btn.pack(side="left", padx=(10, 0))
+    summary_btn = ttk.Button(acts, text="✎  Описания",
+                             command=lambda: generate_summaries())
+    summary_btn.pack(side="left", padx=(10, 0))
     export_btn = ttk.Button(acts, text="Ещё ▾",
                             command=lambda: export_menu.tk_popup(
                                 export_btn.winfo_rootx(),
@@ -13704,6 +14173,10 @@ def run_gui(problems, dnd):
         export_btn.configure(state="normal")
         preview_btn.configure(state="normal")
         primary_btn.configure(state="normal")
+        try:
+            summary_btn.configure(state="normal")
+        except tk.TclError:
+            pass
         update_primary_button()
 
     def poll():
@@ -13781,6 +14254,16 @@ def run_gui(problems, dnd):
                         tail = f" · ошибок: {failed}" if failed else ""
                         status_var.set(f"Вопросы Practice готовы: {done} из {total}{tail}")
                         log_line(f"🧠 Practice: готово {done} из {total}{tail}")
+                elif m[0] == "summary_done":
+                    done_n, total_n, failed_n = m[1], m[2], m[3]
+                    was_cancelled = len(m) > 4 and m[4]
+                    unlock_controls()
+                    if was_cancelled:
+                        status_var.set(f"Описания остановлены: готово {done_n} из {total_n}")
+                    else:
+                        tail = f" · ошибок: {failed_n}" if failed_n else ""
+                        status_var.set(f"Описания готовы: {done_n} из {total_n}{tail}")
+                        log_line(f"✎ Описания: готово {done_n} из {total_n}{tail}")
                 elif m[0] == "pipeline_done":
                     done_n, total_n, failed_n = m[1], m[2], m[3]
                     was_cancelled = len(m) > 4 and m[4]
@@ -14103,9 +14586,13 @@ def run_gui(problems, dnd):
                 write_player_files(base)
                 build_lesson_file(mp3, tl, base / f"{Path(mp3).stem}.lesson")
                 # lessons.json — чтобы плеер сразу открыл урок, без «Добавить»
-                manifest = {"version": 1, "lessons": [{
+                preview_entry = {
                     "key": Path(mp3).stem, "title": Path(mp3).stem,
-                    "file": f"{Path(mp3).stem}.lesson", "stamp": "preview"}]}
+                    "file": f"{Path(mp3).stem}.lesson", "stamp": "preview"}
+                preview_summary = lesson_summary_text(tl.get("summary"))
+                if preview_summary:
+                    preview_entry["summary"] = preview_summary
+                manifest = {"version": 1, "lessons": [preview_entry]}
                 atomic_write_text(base / "lessons.json",
                                   json.dumps(manifest, ensure_ascii=False))
                 port = start_preview_server(base)
@@ -14645,6 +15132,11 @@ def run_gui(problems, dnd):
                                         f"Урок v2: {key}")
                         entry = {"key": key, "title": key, "file": fname,
                                  "stamp": stamp, "uploaded": time.time()}
+                        # Краткое описание: из .ss/таймингов, иначе сохраняем прежнее
+                        summary = (lesson_summary_text(tl.get("summary"))
+                                   or lesson_summary_text(old.get("summary")))
+                        if summary:
+                            entry["summary"] = summary
                         # Флаги Practice не теряем при пересборке урока
                         if isinstance(old.get("quiz"), bool):
                             entry["quiz"] = old["quiz"]
@@ -15134,6 +15626,10 @@ def run_gui(problems, dnd):
                             q.put(("log", f"✔ {fname}"))
                         entry = {"key": key, "title": key, "file": fname,
                                  "stamp": stamp, "uploaded": time.time()}
+                        summary = (lesson_summary_text(tl.get("summary"))
+                                   or lesson_summary_text(old.get("summary")))
+                        if summary:
+                            entry["summary"] = summary
                         if fav is not None:
                             entry["favorite"] = fav
                         if marks is not None:
@@ -15330,6 +15826,96 @@ def run_gui(problems, dnd):
                 q.put(("progress", k, len(ready),
                        f"Вопросы Practice: {name} ({k} из {len(ready)})"))
             q.put(("quiz_done", done, len(ready), failed, cancel.is_set()))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def generate_summaries(indices=None):
+        """Краткие описания уроков (summary): из .ss или через DeepSeek.
+
+        Если в metadata.summary описания нет — просим DeepSeek по фразам урока,
+        пишем его в .ss и в тайминги, а уже выгруженным урокам — в lessons.json,
+        чтобы описание сразу появилось в плеере. indices=None — выбранные или все.
+        """
+        if busy["mode"]:
+            warn("Дождитесь завершения текущей операции.")
+            return
+        if not files:
+            warn("Сначала добавьте файлы .ss.")
+            return
+        if indices is None:
+            sel = [int(i) for i in tree.selection()]
+            indices = sel or list(range(len(files)))
+        ready = []
+        for i in indices:
+            if not 0 <= i < len(files):
+                continue
+            f = files[i]
+            title, summary, texts = ss_summary_info(f)
+            ready.append((Path(f).name, f, title, summary, texts))
+        if not ready:
+            status_var.set("Нечего описывать")
+            return
+        todo = [r for r in ready if not r[3]]
+        api_key = load_deepseek_key()
+        if todo and not api_key:
+            practice_settings_dialog()
+            warn("Вставьте ключ DeepSeek в окне Practice и повторите.")
+            return
+        token = load_github_key()
+        repo = settings.get("github_repo") or GITHUB_DEFAULT_REPO
+        branch = settings.get("github_branch") or GITHUB_DEFAULT_BRANCH
+        folder = (settings.get("github_dir") or GITHUB_DEFAULT_DIR).strip("/")
+        cancel.clear()
+        busy["mode"] = "summary"
+        bar["value"], bar["maximum"] = 0, len(ready)
+        gen_all_btn.configure(state="disabled")
+        gen_sel_btn.configure(state="disabled")
+        export_btn.configure(state="disabled")
+        preview_btn.configure(state="disabled")
+        try:
+            summary_btn.configure(state="disabled")
+        except tk.TclError:
+            pass
+        cancel_btn.configure(state="normal")
+        status_var.set("Готовлю краткие описания…")
+
+        def worker():
+            done = failed = 0
+            summaries = {}
+            for k, (name, f, title, existing, texts) in enumerate(ready, 1):
+                if cancel.is_set():
+                    break
+                key = Path(f).stem
+                if existing:
+                    summaries[key] = existing
+                    q.put(("log", f"· {name}: описание уже есть"))
+                else:
+                    try:
+                        q.put(("log", f"✎ {name}: генерирую описание…"))
+                        summary = generate_lesson_summary(api_key, title, texts)
+                        set_ss_summary(f, summary)
+                        set_timeline_summary(mp3_for(f), summary)
+                        summaries[key] = summary
+                        done += 1
+                        q.put(("log", f"✔ {name}: описание сохранено"))
+                    except Exception as e:
+                        failed += 1
+                        q.put(("log_err", f"✖ {name}: описание не готово — {e}"))
+                q.put(("progress", k, len(ready),
+                       f"Описания: {name} ({k} из {len(ready)})"))
+            if summaries and token:
+                try:
+                    changed = set_manifest_summaries(token, repo, branch, folder, summaries)
+                    if changed:
+                        q.put(("log", f"✔ lessons.json: описаний обновлено {changed}"))
+                    else:
+                        q.put(("log", "· lessons.json: изменения не нужны"))
+                except Exception as e:
+                    q.put(("log_err", f"✖ lessons.json: описания не выгружены — {e}"))
+            elif summaries:
+                q.put(("log", "· Токен GitHub не задан — описания сохранены в .ss "
+                              "и уйдут в плеер при выгрузке уроков"))
+            q.put(("summary_done", done, len(ready), failed, cancel.is_set()))
 
         threading.Thread(target=worker, daemon=True).start()
 
