@@ -427,6 +427,11 @@
    "id": "fmxhlcaxj",
    "name": "Last",
    "color": "#5aa9e6"
+  },
+  {
+   "id": "fmxprdydt",
+   "name": "Active",
+   "color": ""
   }
  ]
 }
