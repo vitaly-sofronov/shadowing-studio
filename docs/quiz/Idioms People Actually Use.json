@@ -1,0 +1,79 @@
+{
+ "version": 2,
+ "lesson": "Idioms People Actually Use",
+ "title": "Idioms People Actually Use",
+ "stamp": 1797418029,
+ "n": 42,
+ "engine": "edge",
+ "voice": "en-GB-RyanNeural",
+ "questions": [
+  {
+   "id": "q1",
+   "type": "gist",
+   "text": "What is the main point the speaker makes about learning idioms?",
+   "audio": "q1.mp3",
+   "points": [
+    "Learn them in context rather than memorising lists",
+    "Listen carefully to how they are used",
+    "Use them naturally over time"
+   ],
+   "phrases": [
+    13,
+    18,
+    20
+   ],
+   "model": "The speaker says idioms are best learned in context, not from lists. Listening carefully is the key, and over time the meaning becomes familiar so you start using them yourself.",
+   "model_audio": "a1.mp3"
+  },
+  {
+   "id": "q2",
+   "type": "detail",
+   "text": "What does the phrase \"call it a day\" mean, and when might you use it?",
+   "audio": "q2.mp3",
+   "points": [
+    "It means stopping work because you've done enough",
+    "You might use it after a long day in the garden"
+   ],
+   "phrases": [
+    10,
+    11
+   ],
+   "model": "\"Call it a day\" means deciding to stop working because you've done enough. For example, after a long day in the garden, it might be time to stop.",
+   "model_audio": "a2.mp3"
+  },
+  {
+   "id": "q3",
+   "type": "detail",
+   "text": "What does the speaker say about the expressions that come up very often?",
+   "audio": "q3.mp3",
+   "points": [
+    "You barely notice them",
+    "They are so common they appear naturally in conversation"
+   ],
+   "phrases": [
+    16,
+    34,
+    36
+   ],
+   "model": "Some expressions come up so often that you barely notice them. They appear naturally in conversation, so they are easy to miss.",
+   "model_audio": "a3.mp3"
+  },
+  {
+   "id": "q4",
+   "type": "inference",
+   "text": "Why does the speaker say learning idioms in context is more useful than memorising lists?",
+   "audio": "q4.mp3",
+   "points": [
+    "Idioms are figurative, so literal meaning can be misleading",
+    "Context makes the meaning clear when a phrase doesn't add up at first"
+   ],
+   "phrases": [
+    12,
+    13,
+    19
+   ],
+   "model": "Because idioms are often figurative, their literal meaning can be misleading. Context helps make the meaning clear when a phrase doesn't add up at first.",
+   "model_audio": "a4.mp3"
+  }
+ ]
+}
