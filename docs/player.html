@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="03ce17e4ce">
+<meta name="ss-build" content="1927fcba1d">
 <title>Lessons</title>
 <style>
   :root {
@@ -839,6 +839,28 @@
     flex: 0 0 auto; padding: 0 0 10px; text-align: center; font-size: 12px;
     color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
+  /* Карточка урока над действиями: метаданные и краткое описание (summary) */
+  .menu-info {
+    flex: 0 1 auto; min-height: 0; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 8px; padding: 0 0 12px;
+    scrollbar-width: none; -ms-overflow-style: none;
+  }
+  .menu-info::-webkit-scrollbar { width: 0; height: 0; }
+  .menu-meta {
+    text-align: center; font-size: 11px; color: var(--muted); letter-spacing: .03em;
+  }
+  .menu-summary {
+    padding-left: 10px; border-left: 2px solid var(--accent);
+    color: var(--text); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere;
+  }
+  .menu-gen {
+    align-self: center; border: 1px solid var(--accent); background: transparent;
+    color: var(--accent); border-radius: 999px; padding: 8px 16px;
+    font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .menu-gen:active { background: var(--accent); color: var(--accent-ink); }
+  .menu-gen:disabled { opacity: .5; cursor: default; }
+  .menu-gen-hint { text-align: center; font-size: 11px; color: var(--muted); line-height: 1.4; }
   .menu-list {
     flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex;
     flex-direction: column; gap: 7px;
@@ -1404,6 +1426,12 @@
   <div class="sheet-body menu-body">
     <div class="grab" id="menu-grab"></div>
     <div class="menu-title" id="menu-title"></div>
+    <div class="menu-info" id="menu-info" hidden>
+      <div class="menu-meta" id="menu-meta"></div>
+      <div class="menu-summary" id="menu-summary" hidden></div>
+      <button class="menu-gen" id="menu-gen" type="button" hidden>Generate summary</button>
+      <div class="menu-gen-hint" id="menu-gen-hint" hidden>Add a DeepSeek API key in Settings to generate summaries.</div>
+    </div>
     <div class="menu-list" id="menu-list"></div>
   </div>
 </div>
@@ -6033,8 +6061,115 @@ let promptSubmit = null;
 
 // Маленькое меню снизу: список пунктов с иконками. Если меню уже открыто,
 // содержимое меняется на месте (переход «урок → выбор папки» без мигания).
-function openMenuSheet(title, items) {
+// lessonKey — меню про урок: над пунктами показываем метаданные и summary.
+let menuKey = '';          // ключ урока в открытом меню ('' — не про урок)
+let summaryBusyKey = '';   // урок, для которого сейчас генерируется описание
+
+function lessonSummaryOf(item) {
+  if (!item) return '';
+  const raw = item.summary || (item.data && item.data.summary) || '';
+  return String(raw).replace(/\s+/g, ' ').trim();
+}
+
+function lessonMenuMeta(item) {
+  const data = (item && item.data) || {};
+  const parts = [];
+  const label = String(data.length_label || '').trim().toLowerCase();
+  if (label === 'short' || label === 'medium' || label === 'long') {
+    parts.push(label.toUpperCase());
+  } else if (Number(data.duration) > 0) {
+    parts.push(fmt(Number(data.duration)));
+  }
+  const n = Array.isArray(data.phrases) ? data.phrases.length : 0;
+  if (n) parts.push(n + (n === 1 ? ' phrase' : ' phrases'));
+  if (item && item.quiz) parts.push('Practice');
+  return parts.join(' · ');
+}
+
+function renderMenuInfo() {
+  const info = document.getElementById('menu-info');
+  const item = menuKey ? lessons.find(x => x.key === menuKey) : null;
+  if (!item) { info.hidden = true; return; }
+  info.hidden = false;
+  const meta = document.getElementById('menu-meta');
+  meta.textContent = lessonMenuMeta(item);
+  meta.hidden = !meta.textContent;
+  const sumEl = document.getElementById('menu-summary');
+  const genBtn = document.getElementById('menu-gen');
+  const hint = document.getElementById('menu-gen-hint');
+  const summary = lessonSummaryOf(item);
+  if (summary) {
+    sumEl.textContent = summary;
+    sumEl.hidden = false;
+    genBtn.hidden = true;
+    hint.hidden = true;
+  } else {
+    sumEl.textContent = '';
+    sumEl.hidden = true;
+    genBtn.hidden = false;
+    if (summaryBusyKey === item.key) {
+      genBtn.disabled = true;
+      genBtn.textContent = 'Generating…';
+      hint.hidden = true;
+    } else {
+      const hasKey = !!aiKeys().deepseek;
+      genBtn.disabled = !hasKey;
+      genBtn.textContent = 'Generate summary';
+      hint.hidden = hasKey;
+    }
+  }
+}
+
+const SUMMARY_SYSTEM = 'You are an editor for an English listening and speaking course. '
+  + 'Write a short summary of a lesson so the learner can recall what it is about. '
+  + 'Return only a JSON object {"summary": "..."} with 1-2 sentences in plain English (B1): '
+  + 'what the text is about and its main point. Do not quote phrases verbatim.';
+
+async function generateMenuSummary() {
+  const key = menuKey;
+  if (!key || summaryBusyKey) return;
+  const item = lessons.find(x => x.key === key);
+  if (!item || lessonSummaryOf(item)) return;
+  if (!aiKeys().deepseek) {
+    note('Add a DeepSeek API key in Settings to generate summaries.');
+    return;
+  }
+  const data = item.data || {};
+  const texts = (Array.isArray(data.phrases) ? data.phrases : [])
+    .map(p => String((p && p.en) || '').trim()).filter(Boolean);
+  if (!texts.length) { note('This lesson has no text to summarize.'); return; }
+  summaryBusyKey = key;
+  if (menuKey === key) renderMenuInfo();
+  try {
+    const lines = texts.map((t, i) => (i + 1) + '. ' + t).join('\n');
+    const user = 'Lesson title: ' + (item.title || key) + '\n\nLesson phrases:\n' + lines;
+    const obj = await dictAsk(SUMMARY_SYSTEM, user, 45000);
+    const summary = dictNorm(obj && obj.summary);
+    if (!summary) throw new Error('empty summary');
+    const live = lessons.find(x => x.key === key);
+    if (live) {
+      live.summary = summary;
+      if (live.data) live.data.summary = summary;
+    }
+    if (DATA.key === key) DATA.summary = summary;
+    try { await dbPatch(key, { summary: summary }); } catch (e) {}
+    summaryBusyKey = '';
+    if (menuKey === key) renderMenuInfo();
+    pushLessonSummary(key, summary).catch(() => {});
+  } catch (e) {
+    summaryBusyKey = '';
+    if (menuKey === key) renderMenuInfo();
+    const msg = (e && e.message) ? e.message : String(e);
+    note('Could not generate summary: ' + msg);
+  }
+}
+
+document.getElementById('menu-gen').addEventListener('click', generateMenuSummary);
+
+function openMenuSheet(title, items, lessonKey) {
+  menuKey = lessonKey || '';
   document.getElementById('menu-title').textContent = title || '';
+  renderMenuInfo();
   menuList.innerHTML = '';
   items.forEach(it => {
     const b = document.createElement('button');
@@ -6911,7 +7046,7 @@ function openLessonMenu(key) {
     { icon: ICON.eye, label: 'Preview text', run: () => openPreviewSheet(key) },
     { icon: ICON.folder, label: 'Move to folder…', run: () => openMoveMenu(key) },
     { icon: ICON.trash, label: 'Move to bin', danger: true, run: () => trashLesson(key) },
-  ]);
+  ], key);
 }
 
 // Выбор папки для урока: текущая отмечена галочкой, «No folder» — убрать
@@ -7691,13 +7826,22 @@ async function syncFromManifest(manual) {
       if (!key || !item.file) continue;
       const have = known.get(key);
       if (have && have.stamp === item.stamp) {
-        // Файл урока не менялся, но флаги Practice могли обновиться
+        // Файл урока не менялся, но флаги Practice и описание могли обновиться
+        const patch = {};
         const q = !!item.quiz;
         const qs = String(item.quiz_stamp || '');
         if (!!have.quiz !== q || String(have.quizStamp || '') !== qs) {
-          try { await dbPatch(key, { quiz: q, quizStamp: qs }); metaChanged += 1; } catch (e) {}
-          have.quiz = q;
-          have.quizStamp = qs;
+          patch.quiz = q;
+          patch.quizStamp = qs;
+        }
+        const sm = dictNorm(item.summary);
+        if (sm && dictNorm(have.summary) !== sm) patch.summary = sm;
+        if (Object.keys(patch).length) {
+          try {
+            await dbPatch(key, patch);
+            Object.assign(have, patch);
+            metaChanged += 1;
+          } catch (e) {}
         }
         continue;
       }
@@ -7725,10 +7869,14 @@ async function syncFromManifest(manual) {
           const addedAt = have && have.added ? have.added : Date.now();
           // Закладки, поставленные на телефоне, могли ещё не уйти в файл
           if (have && have.data && Array.isArray(have.data.marks)) data.marks = have.data.marks;
+          const summary = dictNorm(item.summary) || dictNorm(data.summary)
+            || (have && dictNorm(have.summary)) || '';
+          if (summary) data.summary = summary;
           await dbPut({ key, title: data.title || key, data, blob, bgBlob, pvBlob,
                         stamp: item.stamp || '',
                         file: item.file, favorite: fav, trashed, folder, added: addedAt,
-                        quiz: !!item.quiz, quizStamp: String(item.quiz_stamp || '') });
+                        quiz: !!item.quiz, quizStamp: String(item.quiz_stamp || ''),
+                        summary: summary });
           if (have) updated += 1; else addedCount += 1;
         } catch (e) {
           failed += 1;
@@ -8025,6 +8173,41 @@ async function writeMarksSidecar(key, patch) {
     }
   }
   return false;
+}
+
+// Краткое описание урока (summary) сохраняется в записи lessons.json —
+// так его видят все устройства без перезаписи файла урока.
+async function pushLessonSummary(key, summary) {
+  const sm = String(summary || '').replace(/\s+/g, ' ').trim();
+  if (!sm) return false;
+  if (!hasToken() || !gh.repo) {
+    note('Saved on this device. To keep it on all devices, add a token in settings.');
+    return false;
+  }
+  try {
+    const manifest = await ghReadManifest();
+    if (!manifest || !Array.isArray(manifest.lessons)) {
+      note('Saved on this device, but not written to GitHub');
+      return false;
+    }
+    const entry = manifest.lessons.find(x => x && (x.key || x.file) === key);
+    if (!entry) {
+      note('Saved on this device, but not written to GitHub');
+      return false;
+    }
+    if (String(entry.summary || '').trim() === sm) {
+      note('Summary saved');
+      return true;
+    }
+    entry.summary = sm;
+    await ghPutFile(MANIFEST, new TextEncoder().encode(JSON.stringify(manifest, null, 1)),
+      'Summary: ' + key);
+    note('Summary saved');
+    return true;
+  } catch (e) {
+    note('Saved on this device, but not written to GitHub: ' + (e.message || e));
+    return false;
+  }
 }
 
 // Читает marks.json с сайта (без токена): нужен для синхронизации пометок.
