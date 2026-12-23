@@ -3337,7 +3337,8 @@ function fallbackFromBackground() {
     const p = DATA.phrases[e.i];
     state.i = e.i;
     state.rep = Math.max(0, e.rep - 1);
-    const off = Math.max(0, Math.min(t - e.t0, Math.max(0, e.t1 - e.t0)));
+    const span = p ? Math.max(0, (p.t1 || 0) - (p.t0 || 0)) : 0;
+    const off = Math.max(0, Math.min(t - e.t0, span));
     try { audio.currentTime = ((p && p.t0) || 0) + off; } catch (err) {}
   }
   enterContinuousMode();
@@ -3368,10 +3369,16 @@ function enterBackgroundAudio() {
   }
   let t = entry.t0;
   if (state.phase === 'speech') {
-    const off = Math.max(0, Math.min((audio.currentTime || 0) - (p.t0 || 0), entry.t1 - entry.t0));
-    t = entry.t0 + off;
+    const span = Math.max(0, (p.t1 || 0) - (p.t0 || 0));
+    const off = Math.max(0, Math.min((audio.currentTime || 0) - (p.t0 || 0), span));
+    t = entry.t0 + Math.min(off, Math.max(0, entry.t1 - entry.t0));
   } else {
-    t = entry.t1;   // начало вклеенной паузы
+    // Пауза уже идёт: продолжаем её с того же места, а не с начала
+    const pct = state.preview ? 50 : state.pause;
+    const total = phraseSpan(p, state.i) * pct / 100;
+    const left = Math.max(0, (state.pauseUntil - performance.now()) / 1000);
+    const elapsed = Math.max(0, total - left) * (state.speed || 1);
+    t = entry.t1 + Math.min(elapsed, Math.max(0, entry.t2 - entry.t1));
   }
   const el = bgAudioEl();
   clearPhraseTimer();
@@ -3404,7 +3411,8 @@ function leaveBackgroundAudio() {
   if (!backgroundMode) return;
   const el = bgAudioEl();
   const t = el.currentTime || 0;
-  const wasPlaying = state.playing;
+  const wasPlaying = state.playing && !el.ended;
+  const wasPreview = previewBgMode;
   backgroundMode = false;
   try { el.pause(); } catch (e) {}
   markBackgroundHeard(t);
@@ -3416,23 +3424,61 @@ function leaveBackgroundAudio() {
     return;
   }
   const p = DATA.phrases[e.i] || phrase();
+  const t0 = (p && p.t0) || 0;
+  const span = Math.max(0, ((p && p.t1) || 0) - t0);
   state.i = e.i;
   state.rep = Math.max(0, e.rep - 1);
-  state.phase = 'speech';
-  const off = Math.max(0, Math.min(t - e.t0, Math.max(0, e.t1 - e.t0)));
-  try { audio.currentTime = ((p && p.t0) || 0) + off; } catch (err) {}
-  audio.playbackRate = state.speed;
   savePos();
   updateMediaPosition();
   render();
   resetProgress();
-  updateStatus();
-  if (wasPlaying && !el.ended) {
-    audio.play().then(() => { setPlaying(true); schedulePhraseEnd(); }).catch(() => {});
-  } else {
+  audio.playbackRate = state.speed;
+  // Возврат во время вклеенной паузы: остаёмся в паузе и дожидаемся её конца.
+  // В речь (тем более в следующую фразу) не перескакиваем.
+  if (t >= e.t1 - 0.005) {
+    if (wasPlaying && !wasPreview) markHeard(state.i);
+    const pct = wasPreview ? 50 : state.pause;
+    const limit = span * pct / 100;
+    const left = Math.max(0, Math.min(limit, (e.t2 - t) / (state.speed || 1)));
+    try { audio.currentTime = silenceAt(); } catch (err) {}
+    if (wasPlaying && left > 0.02) {
+      state.phase = 'pause';
+      state.pauseUntil = performance.now() + left * 1000;
+      audio.play().then(() => setPlaying(true)).catch(() => {});
+      updateStatus();
+      return;
+    }
+    if (wasPlaying) {
+      state.phase = 'speech';
+      afterPause();
+      updateStatus();
+      return;
+    }
+    state.phase = 'speech';
     state.playing = false;
     setPlaying(false);
+    updateStatus();
+    return;
   }
+  // Фоновый трек старого образца длиннее чистого звука: позицию не пускаем
+  // дальше конца фразы, иначе попадём в начало следующей.
+  const off = Math.max(0, Math.min(t - e.t0, span));
+  try { audio.currentTime = t0 + off; } catch (err) {}
+  state.phase = 'speech';
+  updateStatus();
+  if (!wasPlaying) {
+    state.playing = false;
+    setPlaying(false);
+    return;
+  }
+  if (off >= span - 0.02) {
+    // Фраза в фоне уже доиграла до конца — переходим к паузе, как в живом режиме
+    state.playing = true;
+    setPlaying(true);
+    onPhraseEnd();
+    return;
+  }
+  audio.play().then(() => { setPlaying(true); schedulePhraseEnd(); }).catch(() => {});
 }
 
 function bgJump(delta) {
@@ -10607,61 +10653,100 @@ BACKGROUND_OPUS_BITRATE = "32k"
 PREVIEW_PAUSE_PERCENT = 50.0
 
 
-def build_background_audio(mp3, target_dir):
+def build_clean_track(clean, bounds, repeats, pause_percent, target, trailing_pause=True):
+    """Трек из «чистого» звука: каждая фраза repeats раз, пауза pause_percent%.
+
+    Паузы вклеены в звук, чтобы на заблокированном экране ничего не отсчитывать
+    в JS. Границы фраз берутся из тех же bounds, что и у живого плеера, поэтому
+    позиция в треке совпадает с позицией в чистом звуке один в один: возврат
+    с заблокированного экрана не залезает в начало следующей фразы. Пустые
+    фразы пропускаются. Opus VBR mono: длинная тишина почти не занимает битов;
+    если libopus в ffmpeg нет — падаем на MP3 48 кбит/с mono.
+    Возвращает (путь, MIME, entries, duration) или (None, "", [], 0.0).
+    """
+    clean = Path(clean)
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    idxs = [k for k, b in enumerate(bounds) if b and b[1] > b[0]]
+    if not idxs:
+        return None, "", [], 0.0
+    repeats = max(1, int(repeats or 1))
+    pause_percent = max(0.0, float(pause_percent or 0))
+    entries = []
+    try:
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            lines, at = [], 0.0
+            for n, k in enumerate(idxs, 1):
+                t0, t1 = bounds[k]
+                part = tmp / f"p{n:03d}.wav"
+                core.run(["ffmpeg", "-y", "-v", "error",
+                          "-ss", f"{t0:.3f}", "-t", f"{t1 - t0:.3f}",
+                          "-i", str(clean), "-ac", "1", "-ar", "44100", str(part)])
+                d = core.duration(part)
+                pause_d = 0.0
+                sil = None
+                if pause_percent > 0:
+                    sil = tmp / f"s{n:03d}.wav"
+                    core.silence_wav(sil, max(0.0, d * pause_percent / 100.0))
+                    pause_d = core.duration(sil)
+                for rep in range(1, repeats + 1):
+                    last_item = (n == len(idxs) and rep == repeats)
+                    gap_d = pause_d if (sil and (trailing_pause or not last_item)) else 0.0
+                    lines.append(f"file '{part.as_posix()}'\n")
+                    if gap_d > 0:
+                        lines.append(f"file '{sil.as_posix()}'\n")
+                    entries.append({"i": k, "rep": rep,
+                                    "t0": round(at, 3), "t1": round(at + d, 3),
+                                    "t2": round(at + d + gap_d, 3)})
+                    at += d + gap_d
+            lst = tmp / "track.txt"
+            lst.write_text("".join(lines), encoding="utf-8")
+            try:
+                core.run(["ffmpeg", "-y", "-v", "error",
+                          "-f", "concat", "-safe", "0", "-i", str(lst),
+                          "-c:a", "libopus", "-b:a", BACKGROUND_OPUS_BITRATE,
+                          "-ac", "1", "-ar", "48000", "-vbr", "on",
+                          "-application", "audio", str(target)])
+                return target, "audio/ogg; codecs=opus", entries, round(at, 3)
+            except Exception as e:
+                log_event(f"Трек Opus для {target.name} не собрался: {e}")
+            fallback = target.with_suffix(".mp3")
+            core.run(["ffmpeg", "-y", "-v", "error",
+                      "-f", "concat", "-safe", "0", "-i", str(lst),
+                      "-c:a", "libmp3lame", "-b:a", "48k", "-ac", "1", str(fallback)])
+            return fallback, "audio/mpeg", entries, round(at, 3)
+    except Exception as e:
+        log_event(f"Фоновый трек для {clean.name} не собрался: {e}")
+        return None, "", [], 0.0
+
+
+def build_background_audio(clean, bounds, timeline, target_dir):
     """Фоновый трек для экрана блокировки: повторы и паузы уже вклеены.
 
-    Opus VBR mono: длинная тишина между фразами почти не занимает битов.
-    Если libopus в ffmpeg нет — падаем на MP3 48 кбит/с mono.
-    Возвращает (путь, MIME) или (None, "") при полном сбое.
+    Собирается из «чистого» звука по его границам — тогда фоновые фразы
+    совпадают с живыми по длине и началу, а пауза (pause% длины фразы)
+    равна живой паузе плеера (startPause).
     """
-    mp3 = Path(mp3)
-    target_dir = Path(target_dir)
-    target_dir.mkdir(parents=True, exist_ok=True)
-    ogg = target_dir / "background.ogg"
-    try:
-        core.run(["ffmpeg", "-y", "-v", "error", "-i", str(mp3),
-                  "-c:a", "libopus", "-b:a", BACKGROUND_OPUS_BITRATE,
-                  "-ac", "1", "-ar", "48000", "-vbr", "on",
-                  "-application", "audio", str(ogg)])
-        return ogg, "audio/ogg; codecs=opus"
-    except Exception as e:
-        log_event(f"Фоновый Opus для {mp3.name} не собрался: {e}")
-    out = target_dir / "background.mp3"
-    try:
-        core.run(["ffmpeg", "-y", "-v", "error", "-i", str(mp3),
-                  "-c:a", "libmp3lame", "-b:a", "48k", "-ac", "1", str(out)])
-        return out, "audio/mpeg"
-    except Exception as e:
-        log_event(f"Фоновый трек для {mp3.name} не собрался: {e}")
-        return None, ""
+    return build_clean_track(
+        clean, bounds,
+        repeats=timeline.get("repeats") or 1,
+        pause_percent=timeline.get("pause") or 0,
+        target=Path(target_dir) / "background.ogg")
 
 
-def background_meta(timeline, name, mime):
+def background_meta(entries, name, mime, repeats, pause, duration):
     """Карта фонового трека: какая фраза, какой повтор, где начинается.
 
     Плеер по ней переходит с чистого звука на фоновый трек и обратно.
+    Границы entries — в тех же координатах, что и у чистого звука.
     """
-    entries = []
-    for e in timeline.get("entries", []):
-        try:
-            i = int(e["i"])
-            rep = int(e["rep"])
-            t0 = float(e["t0"])
-            t1 = float(e["t1"])
-            t2 = float(e.get("t2", t1))
-        except (KeyError, TypeError, ValueError):
-            continue
-        if t1 <= t0:
-            continue
-        entries.append({"i": i, "rep": rep,
-                        "t0": round(t0, 3), "t1": round(t1, 3), "t2": round(t2, 3)})
     if not entries:
         return None
-    duration = float(timeline.get("duration") or entries[-1]["t2"])
     return {"audio": name, "mime": mime, "entries": entries,
-            "repeats": int(timeline.get("repeats") or 0),
-            "pause": float(timeline.get("pause") or 0),
-            "duration": round(duration, 3)}
+            "repeats": int(repeats or 1),
+            "pause": float(pause or 0),
+            "duration": round(float(duration or entries[-1]["t2"]), 3)}
 
 
 def preview_meta(entries, name, mime):
@@ -10683,58 +10768,12 @@ def preview_cache_paths(mp3):
 def build_preview_audio(clean, bounds, target):
     """Трек ознакомления: каждая фраза один раз, пауза 50% её длины.
 
-    Паузы вклеены в звук, чтобы на заблокированном экране ничего не отсчитывать
-    в JS. Пустые фразы пропускаются. Возвращает (путь, MIME, entries).
+    Возвращает (путь, MIME, entries).
     """
-    clean = Path(clean)
-    target = Path(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    idxs = [k for k, b in enumerate(bounds) if b and b[1] > b[0]]
-    if not idxs:
-        return None, "", []
-    entries = []
-    try:
-        with tempfile.TemporaryDirectory() as t:
-            tmp = Path(t)
-            lines, at = [], 0.0
-            for n, k in enumerate(idxs, 1):
-                t0, t1 = bounds[k]
-                part = tmp / f"p{n:03d}.wav"
-                core.run(["ffmpeg", "-y", "-v", "error",
-                          "-ss", f"{t0:.3f}", "-t", f"{t1 - t0:.3f}",
-                          "-i", str(clean), "-ac", "1", "-ar", "44100", str(part)])
-                d = core.duration(part)
-                lines.append(f"file '{part.as_posix()}'\n")
-                pause_d = 0.0
-                if n < len(idxs):
-                    pause_d = max(0.0, (t1 - t0) * PREVIEW_PAUSE_PERCENT / 100.0)
-                    sil = tmp / f"s{n:03d}.wav"
-                    core.silence_wav(sil, pause_d)
-                    pause_d = core.duration(sil)
-                    lines.append(f"file '{sil.as_posix()}'\n")
-                entries.append({"i": k, "rep": 1,
-                                "t0": round(at, 3), "t1": round(at + d, 3),
-                                "t2": round(at + d + pause_d, 3)})
-                at += d + pause_d
-            lst = tmp / "preview.txt"
-            lst.write_text("".join(lines), encoding="utf-8")
-            try:
-                core.run(["ffmpeg", "-y", "-v", "error",
-                          "-f", "concat", "-safe", "0", "-i", str(lst),
-                          "-c:a", "libopus", "-b:a", BACKGROUND_OPUS_BITRATE,
-                          "-ac", "1", "-ar", "48000", "-vbr", "on",
-                          "-application", "audio", str(target)])
-                return target, "audio/ogg; codecs=opus", entries
-            except Exception as e:
-                log_event(f"Трек ознакомления Opus для {clean.name} не собрался: {e}")
-            fallback = target.with_suffix(".mp3")
-            core.run(["ffmpeg", "-y", "-v", "error",
-                      "-f", "concat", "-safe", "0", "-i", str(lst),
-                      "-c:a", "libmp3lame", "-b:a", "48k", "-ac", "1", str(fallback)])
-            return fallback, "audio/mpeg", entries
-    except Exception as e:
-        log_event(f"Трек ознакомления для {clean.name} не собрался: {e}")
-        return None, "", []
+    path, mime, entries, _duration = build_clean_track(
+        clean, bounds, repeats=1, pause_percent=PREVIEW_PAUSE_PERCENT,
+        target=target, trailing_pause=False)
+    return path, mime, entries
 
 
 def prepare_preview_audio(clean, bounds, mp3):
@@ -10811,9 +10850,12 @@ def build_lesson_file(mp3, timeline, target):
     clean, bounds = prepare_clean_audio(mp3, timeline)
     with tempfile.TemporaryDirectory() as t:
         tmpdir = Path(t)
-        bg_path, bg_mime = build_background_audio(mp3, tmpdir)
+        bg_path, bg_mime, bg_entries, bg_dur = build_background_audio(clean, bounds, timeline, tmpdir)
         bg_name = bg_path.name if bg_path else ""
-        background = background_meta(timeline, bg_name, bg_mime) if bg_path else None
+        background = (background_meta(bg_entries, bg_name, bg_mime,
+                                      timeline.get("repeats") or 1,
+                                      timeline.get("pause") or 0, bg_dur)
+                      if bg_path else None)
         if bg_path and not background:
             bg_path = None
         pv_path, pv_mime, pv_entries = prepare_preview_audio(clean, bounds, mp3)
@@ -10846,9 +10888,12 @@ def build_lesson_bytes(mp3, timeline, favorite=None, marks=None):
     clean, bounds = prepare_clean_audio(mp3, timeline)
     with tempfile.TemporaryDirectory() as t:
         tmpdir = Path(t)
-        bg_path, bg_mime = build_background_audio(mp3, tmpdir)
+        bg_path, bg_mime, bg_entries, bg_dur = build_background_audio(clean, bounds, timeline, tmpdir)
         bg_name = bg_path.name if bg_path else ""
-        background = background_meta(timeline, bg_name, bg_mime) if bg_path else None
+        background = (background_meta(bg_entries, bg_name, bg_mime,
+                                      timeline.get("repeats") or 1,
+                                      timeline.get("pause") or 0, bg_dur)
+                      if bg_path else None)
         if bg_path and not background:
             bg_path = None
         pv_path, pv_mime, pv_entries = prepare_preview_audio(clean, bounds, mp3)
