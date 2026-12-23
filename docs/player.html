@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="1927fcba1d">
+<meta name="ss-build" content="5fcbfbfc74">
 <title>Lessons</title>
 <style>
   :root {
@@ -2238,7 +2238,8 @@ function fallbackFromBackground() {
     const p = DATA.phrases[e.i];
     state.i = e.i;
     state.rep = Math.max(0, e.rep - 1);
-    const off = Math.max(0, Math.min(t - e.t0, Math.max(0, e.t1 - e.t0)));
+    const span = p ? Math.max(0, (p.t1 || 0) - (p.t0 || 0)) : 0;
+    const off = Math.max(0, Math.min(t - e.t0, span));
     try { audio.currentTime = ((p && p.t0) || 0) + off; } catch (err) {}
   }
   enterContinuousMode();
@@ -2269,10 +2270,16 @@ function enterBackgroundAudio() {
   }
   let t = entry.t0;
   if (state.phase === 'speech') {
-    const off = Math.max(0, Math.min((audio.currentTime || 0) - (p.t0 || 0), entry.t1 - entry.t0));
-    t = entry.t0 + off;
+    const span = Math.max(0, (p.t1 || 0) - (p.t0 || 0));
+    const off = Math.max(0, Math.min((audio.currentTime || 0) - (p.t0 || 0), span));
+    t = entry.t0 + Math.min(off, Math.max(0, entry.t1 - entry.t0));
   } else {
-    t = entry.t1;   // начало вклеенной паузы
+    // Пауза уже идёт: продолжаем её с того же места, а не с начала
+    const pct = state.preview ? 50 : state.pause;
+    const total = phraseSpan(p, state.i) * pct / 100;
+    const left = Math.max(0, (state.pauseUntil - performance.now()) / 1000);
+    const elapsed = Math.max(0, total - left) * (state.speed || 1);
+    t = entry.t1 + Math.min(elapsed, Math.max(0, entry.t2 - entry.t1));
   }
   const el = bgAudioEl();
   clearPhraseTimer();
@@ -2305,7 +2312,8 @@ function leaveBackgroundAudio() {
   if (!backgroundMode) return;
   const el = bgAudioEl();
   const t = el.currentTime || 0;
-  const wasPlaying = state.playing;
+  const wasPlaying = state.playing && !el.ended;
+  const wasPreview = previewBgMode;
   backgroundMode = false;
   try { el.pause(); } catch (e) {}
   markBackgroundHeard(t);
@@ -2317,23 +2325,61 @@ function leaveBackgroundAudio() {
     return;
   }
   const p = DATA.phrases[e.i] || phrase();
+  const t0 = (p && p.t0) || 0;
+  const span = Math.max(0, ((p && p.t1) || 0) - t0);
   state.i = e.i;
   state.rep = Math.max(0, e.rep - 1);
-  state.phase = 'speech';
-  const off = Math.max(0, Math.min(t - e.t0, Math.max(0, e.t1 - e.t0)));
-  try { audio.currentTime = ((p && p.t0) || 0) + off; } catch (err) {}
-  audio.playbackRate = state.speed;
   savePos();
   updateMediaPosition();
   render();
   resetProgress();
-  updateStatus();
-  if (wasPlaying && !el.ended) {
-    audio.play().then(() => { setPlaying(true); schedulePhraseEnd(); }).catch(() => {});
-  } else {
+  audio.playbackRate = state.speed;
+  // Возврат во время вклеенной паузы: остаёмся в паузе и дожидаемся её конца.
+  // В речь (тем более в следующую фразу) не перескакиваем.
+  if (t >= e.t1 - 0.005) {
+    if (wasPlaying && !wasPreview) markHeard(state.i);
+    const pct = wasPreview ? 50 : state.pause;
+    const limit = span * pct / 100;
+    const left = Math.max(0, Math.min(limit, (e.t2 - t) / (state.speed || 1)));
+    try { audio.currentTime = silenceAt(); } catch (err) {}
+    if (wasPlaying && left > 0.02) {
+      state.phase = 'pause';
+      state.pauseUntil = performance.now() + left * 1000;
+      audio.play().then(() => setPlaying(true)).catch(() => {});
+      updateStatus();
+      return;
+    }
+    if (wasPlaying) {
+      state.phase = 'speech';
+      afterPause();
+      updateStatus();
+      return;
+    }
+    state.phase = 'speech';
     state.playing = false;
     setPlaying(false);
+    updateStatus();
+    return;
   }
+  // Фоновый трек старого образца длиннее чистого звука: позицию не пускаем
+  // дальше конца фразы, иначе попадём в начало следующей.
+  const off = Math.max(0, Math.min(t - e.t0, span));
+  try { audio.currentTime = t0 + off; } catch (err) {}
+  state.phase = 'speech';
+  updateStatus();
+  if (!wasPlaying) {
+    state.playing = false;
+    setPlaying(false);
+    return;
+  }
+  if (off >= span - 0.02) {
+    // Фраза в фоне уже доиграла до конца — переходим к паузе, как в живом режиме
+    state.playing = true;
+    setPlaying(true);
+    onPhraseEnd();
+    return;
+  }
+  audio.play().then(() => { setPlaying(true); schedulePhraseEnd(); }).catch(() => {});
 }
 
 function bgJump(delta) {
