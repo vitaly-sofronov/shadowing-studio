@@ -1,0 +1,82 @@
+{
+ "version": 2,
+ "lesson": "A Voice in Your Corner",
+ "title": "A Voice in Your Corner",
+ "stamp": 1798228107,
+ "n": 46,
+ "engine": "eleven",
+ "voice": "onwK4e9ZLuTAKqWW03F9",
+ "questions": [
+  {
+   "id": "q1",
+   "type": "gist",
+   "text": "What is the main message of this lesson?",
+   "audio": "q1.mp3",
+   "points": [
+    "Recognise your own progress and effort",
+    "Build quiet confidence and keep moving forward",
+    "Be kind to yourself on difficult days"
+   ],
+   "phrases": [
+    8,
+    10,
+    19,
+    23
+   ],
+   "model": "The lesson is about noticing how far you've come and giving yourself credit for continuing. It says quiet confidence grows when you keep promises to yourself, and you just need to take the next sensible step.",
+   "model_audio": "a1.mp3"
+  },
+  {
+   "id": "q2",
+   "type": "detail",
+   "text": "According to the speaker, where does self-doubt often begin?",
+   "audio": "q2.mp3",
+   "points": [
+    "Not with failure",
+    "With constant comparison to others",
+    "Looking at someone else's progress and questioning your own"
+   ],
+   "phrases": [
+    5,
+    6
+   ],
+   "model": "Self-doubt doesn't begin with failure but with constant comparison. You look at someone else's progress and start questioning your own, even though you only see their outside.",
+   "model_audio": "a2.mp3"
+  },
+  {
+   "id": "q3",
+   "type": "detail",
+   "text": "What does the speaker say about difficult days?",
+   "audio": "q3.mp3",
+   "points": [
+    "You don't have to turn every difficult day into a lesson",
+    "Some days are just difficult",
+    "Getting through them is enough"
+   ],
+   "phrases": [
+    13,
+    14
+   ],
+   "model": "The speaker says you don't have to turn every difficult day into a lesson. Some days are just difficult, and simply getting through them is enough.",
+   "model_audio": "a3.mp3"
+  },
+  {
+   "id": "q4",
+   "type": "inference",
+   "text": "Why does the speaker say other people's judgement may be incomplete?",
+   "audio": "q4.mp3",
+   "points": [
+    "People can see only a small part of what you're carrying",
+    "They don't know the effort behind your progress",
+    "Their opinion sounds confident but is based on limited information"
+   ],
+   "phrases": [
+    7,
+    16,
+    17
+   ],
+   "model": "Other people's judgement may be incomplete because they can see only a small part of what you're carrying. They don't see the effort behind your progress, even when their opinion sounds confident.",
+   "model_audio": "a4.mp3"
+  }
+ ]
+}
