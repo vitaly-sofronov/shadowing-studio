@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="5fcbfbfc74">
+<meta name="ss-build" content="5353f6326b">
 <title>Lessons</title>
 <style>
   :root {
@@ -1637,55 +1637,40 @@ function toggleMark(i) {
   if (!Array.isArray(DATA.marks)) DATA.marks = [];
   DATA.marks[i] = marks[i];
   render();
-  pushMarks();
+  pushMarks(i, marks[i]);
 }
 
-// Закладки уходят в файл урока на GitHub — тогда их видно на любом устройстве.
-// Запись откладывается на 1,2 с: серия тапов не перезаписывает урок каждый раз.
+// Закладки уходят в marks.json на GitHub — тогда их видно на любом устройстве.
+// В очередь кладём только изменённые фразы: чужие закладки при слиянии не
+// теряются. Запись откладывается на 1,2 с: серия тапов не шлёт запрос на каждый.
 let marksTimer = null;
-let marksBusy = false;
-const pendingMarks = new Map();
 
-function pushMarks() {
+function pushMarks(i, value) {
   const key = DATA.key;
   const item = lessons.find(x => x.key === key);
   if (!item) return;
-  const value = marks.slice();
-  dbPatch(key, { marks: value }).catch(e => {
+  const valueArr = marks.slice();
+  dbPatch(key, { marks: valueArr }).catch(e => {
     note('Could not save bookmarks on this device: ' + (e.message || e));
   });
-  if (!hasToken() || !item.file) return;
-  pendingMarks.set(key, value);
+  if (item.data) item.data.marks = valueArr.slice();
+  const diff = {};
+  diff[i] = !!value;
+  queueLessonPatch(key, { marks: diff, n: DATA.phrases.length });
   if (marksTimer) clearTimeout(marksTimer);
   marksTimer = setTimeout(() => { marksTimer = null; flushMarks(); }, 1200);
 }
 
 async function flushMarks() {
-  if (marksBusy) return;
-  marksBusy = true;
+  if (marksTimer) { clearTimeout(marksTimer); marksTimer = null; }
+  if (!outboxLessonCount()) return;
+  if (!hasToken() || !gh.repo) return;   // очередь останется до появления токена
+  let ok = false;
   try {
-    while (pendingMarks.size) {
-      const first = pendingMarks.entries().next().value;
-      const key = first[0], value = first[1];
-      pendingMarks.delete(key);
-      try {
-        // Пишем только маленький marks.json, а не весь урок с аудио.
-        // n — число фраз: закладки от старой версии урока не применятся к новой.
-        const patch = { marks: value };
-        const item = lessons.find(x => x.key === key);
-        if (item && item.data && Array.isArray(item.data.phrases)) {
-          patch.n = item.data.phrases.length;
-        }
-        const ok = await writeMarksSidecar(key, patch);
-        note(ok ? 'Bookmarks saved to GitHub'
-          : 'Saved on this device, but not written to GitHub');
-      } catch (e) {
-        note('Saved on this device, but not written to GitHub: ' + (e.message || e));
-      }
-    }
-  } finally {
-    marksBusy = false;
-  }
+    ok = await flushOutbox();
+  } catch (e) { ok = false; }
+  note(ok ? 'Bookmarks saved to GitHub'
+    : 'Saved on this device, but not written to GitHub');
 }
 
 // --- Настройки плеера (общие для всех уроков) ---
@@ -2412,6 +2397,8 @@ function onBgTimeUpdate(ev) {
 function onBgEnded(ev) {
   if (!backgroundMode || ev.target !== bgAudioEl()) return;
   markBackgroundHeard(Infinity);
+  // Трек доиграл до конца (все повторы и вклеенные паузы позади) — зачёт урока
+  finishLesson();
   state.playing = false;
   setPlaying(false);
 }
@@ -2946,13 +2933,14 @@ let lessons = [];
 let favOnly = false;   // показывать только избранные
 let trashMode = false; // открыт список корзины
 let sortMode = 'added'; // 'added' — по времени добавления, 'plays' — по прослушиваниям
-// Папки уроков: список лежит в localStorage и уходит в marks.json вместе
-// с пометками. В уроке хранится только id папки; удалённая папка = «без папки».
-let folders = [];       // [{id, name}] — порядок чипов
-let folderFilter = '';  // '' — все уроки, иначе id папки
-let foldersDirty = false; // список папок изменён и ещё не записан в GitHub
+// Папки уроков: список и надгробия удалений лежат в localStorage и уходят в
+// marks.json вместе с пометками. У папки есть at — время последнего изменения:
+// при слиянии побеждает более свежая версия, а удаления не воскресают.
+let folders = [];        // [{id, name, color, at}] — порядок чипов
+let foldersDeleted = {}; // {id: at} — удалённые папки
+let folderFilter = '';   // '' — все уроки, иначе id папки
 const FOLDERS_KEY = 'ss-player:folders';
-const folderPending = new Set();   // уроки, чья папка ещё не ушла в marks.json
+const FOLDERS_DELETED_KEY = 'ss-player:folders-deleted';
 
 // Счётчики прослушиваний: локальные (ещё не записанные в GitHub) и из stats.json
 const PLAYS_KEY = 'ss-player:plays';
@@ -4991,17 +4979,23 @@ function renderPracticeHistory() {
   });
 }
 
-// Фраза прослушана до конца: отмечаем и, если это была последняя недостающая,
-// засчитываем урок. После зачёта прогресс начинается заново.
+// Фраза прослушана до конца: запоминаем прогресс. Зачёт урока и попап —
+// только когда урок доигран до самого конца (finishLesson).
 function markHeard(i) {
   if (!DATA.key || heardPhrases.has(i)) return;
   heardPhrases.add(i);
   saveHeard();
+}
+
+// Урок доигран до конца: последняя фраза, все её повторы и пауза позади.
+// Если прозвучали все фразы — засчитываем и показываем попап; после зачёта
+// прогресс начинается заново.
+function finishLesson() {
+  if (!DATA.key || state.preview) return;
   const total = playableCount();
-  if (total > 0 && heardPhrases.size >= total) {
-    countPlay(DATA.key);
-    resetHeard();
-  }
+  if (total <= 0 || heardPhrases.size < total) return;
+  countPlay(DATA.key);
+  resetHeard();
 }
 
 // Подсказка под кнопками: показывается и плавно гаснет через 5 секунд
@@ -5611,19 +5605,115 @@ function isFav(item) { return !!(item && item.favorite); }
 function isTrashed(item) { return !!(item && item.trashed); }
 
 // --- Папки уроков ---------------------------------------------------------
+function normFolderList(src) {
+  if (!Array.isArray(src)) return [];
+  return src.filter(f => f && typeof f.id === 'string' && typeof f.name === 'string')
+    .map(f => ({ id: f.id, name: f.name,
+                 color: typeof f.color === 'string' ? f.color : '',
+                 at: Number(f.at) || 0 }));
+}
+
+function normDeletedMap(src) {
+  const out = {};
+  if (src && typeof src === 'object' && !Array.isArray(src)) {
+    Object.keys(src).forEach(id => {
+      const at = Number(src[id]) || 0;
+      if (at > 0) out[id] = at;
+    });
+  }
+  return out;
+}
+
 function loadFolders() {
   try {
-    const a = JSON.parse(localStorage.getItem(FOLDERS_KEY) || '[]');
-    if (Array.isArray(a)) {
-      folders = a.filter(f => f && typeof f.id === 'string' && typeof f.name === 'string')
-        .map(f => ({ id: f.id, name: f.name,
-                     color: typeof f.color === 'string' ? f.color : '' }));
-    }
+    folders = normFolderList(JSON.parse(localStorage.getItem(FOLDERS_KEY) || '[]'));
   } catch (e) { folders = []; }
+  loadFoldersDeleted();
+}
+
+function loadFoldersDeleted() {
+  try {
+    foldersDeleted = normDeletedMap(JSON.parse(localStorage.getItem(FOLDERS_DELETED_KEY) || '{}'));
+  } catch (e) { foldersDeleted = {}; }
 }
 
 function saveFolders() {
   try { localStorage.setItem(FOLDERS_KEY, JSON.stringify(folders)); } catch (e) {}
+  try { localStorage.setItem(FOLDERS_DELETED_KEY, JSON.stringify(foldersDeleted)); } catch (e) {}
+}
+
+function sameFolders(a, b) {
+  return a.length === b.length && a.every((f, i) => f.id === b[i].id
+    && f.name === b[i].name && (f.color || '') === (b[i].color || '')
+    && (Number(f.at) || 0) === (Number(b[i].at) || 0));
+}
+
+function sameDeleted(a, b) {
+  const ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && ka.every(id => a[id] === b[id]);
+}
+
+// Слияние списков папок двух устройств: объединение по id, более свежая
+// версия (по at) побеждает, удалённые папки (надгробие не старше папки)
+// не возвращаются. Операция симметричная — сколько бы устройств ни писали,
+// все приходят к одному списку.
+function mergeFolders(localList, localDel, remoteList, remoteDel) {
+  const deleted = normDeletedMap(localDel);
+  const rd = normDeletedMap(remoteDel);
+  Object.keys(rd).forEach(id => {
+    if (rd[id] > (deleted[id] || 0)) deleted[id] = rd[id];
+  });
+  const byId = new Map();
+  const order = [];
+  const addList = src => {
+    normFolderList(src).forEach(f => {
+      const cur = byId.get(f.id);
+      if (!cur) { byId.set(f.id, f); order.push(f.id); return; }
+      if (f.at > cur.at) byId.set(f.id, f);
+    });
+  };
+  addList(localList);
+  addList(remoteList);
+  const list = [];
+  order.forEach(id => {
+    const f = byId.get(id);
+    if (!f) return;
+    if (deleted[id] && deleted[id] >= f.at) return;   // папка удалена
+    list.push({ id: f.id, name: f.name, color: f.color || '', at: f.at });
+  });
+  return { folders: list, deleted: deleted };
+}
+
+// Применяет слитый список папок к устройству
+function applyFolders(merged) {
+  const changed = !sameFolders(folders, merged.folders)
+    || !sameDeleted(foldersDeleted, merged.deleted);
+  folders = merged.folders;
+  foldersDeleted = merged.deleted;
+  saveFolders();
+  if (changed) {
+    if (folderFilter && !folderById(folderFilter)) folderFilter = '';
+    refreshLessons();
+  }
+  return changed;
+}
+
+// Освобождает уроки удалённых папок: папки больше нет — урок без папки.
+// Правки в очереди не трогаем: они уйдут на сервер как есть.
+async function clearRemovedFolders(items) {
+  let n = 0;
+  for (const item of items || []) {
+    if (!item || !item.folder) continue;
+    if (folderById(item.folder)) continue;
+    if (!foldersDeleted[item.folder]) continue;
+    const pend = outbox.lessons[item.key] || {};
+    if (typeof pend.folder === 'string') continue;
+    item.folder = '';
+    if (item.data) item.data.folder = '';
+    try { await dbPatch(item.key, { folder: '' }); } catch (e) {}
+    n += 1;
+  }
+  return n;
 }
 
 function folderById(id) {
@@ -5762,15 +5852,18 @@ async function removeMark(key, i) {
   }
   try { await dbPatch(key, { marks: item.data.marks.slice() }); } catch (e) {}
   renderMarks();
-  if (hasToken() && item.file) {
-    try {
-      const patch = { marks: item.data.marks.slice() };
-      if (Array.isArray(item.data.phrases)) patch.n = item.data.phrases.length;
-      const ok = await writeMarksSidecar(key, patch);
-      if (!ok) marksNote('Saved on this device, but not written to GitHub');
-    } catch (e) {
-      marksNote('Saved on this device, but not written to GitHub: ' + (e.message || e));
-    }
+  // В очередь — только снятая фраза: остальные закладки (в т.ч. с других
+  // устройств) при слиянии не пострадают
+  const diff = {};
+  diff[i] = false;
+  const n = Array.isArray(item.data.phrases) ? item.data.phrases.length : 0;
+  queueLessonPatch(key, { marks: diff, n: n });
+  if (!hasToken() || !gh.repo) return;
+  try {
+    const ok = await flushOutbox();
+    if (!ok || outbox.lessons[key]) marksNote('Saved on this device, but not written to GitHub');
+  } catch (e) {
+    marksNote('Saved on this device, but not written to GitHub: ' + (e.message || e));
   }
 }
 
@@ -7184,11 +7277,10 @@ function setFolderColor(id, color) {
   const value = FOLDER_COLORS.some(c => c.value === color) ? color : '';
   if ((f.color || '') === value) return;
   f.color = value;
-  foldersDirty = true;
+  f.at = Date.now();
   saveFolders();
   refreshLessons();
   pushFolders().then(ok => {
-    if (ok) foldersDirty = false;
     note(ok ? 'Folder color updated'
       : 'Saved on this device. Add a token in settings to sync it.');
   });
@@ -7239,11 +7331,13 @@ function createFolder(name) {
   if (!clean) return null;
   const same = folders.find(f => f.name.toLowerCase() === clean.toLowerCase());
   if (same) return same;   // папка с таким именем уже есть — не плодим дубли
-  const f = { id: 'f' + Date.now().toString(36), name: clean, color: '' };
+  // Случайный хвост в id: два устройства могут создать папку в одну и ту же мс
+  const f = { id: 'f' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36),
+              name: clean, color: '', at: Date.now() };
+  delete foldersDeleted[f.id];
   folders.push(f);
-  foldersDirty = true;
   saveFolders();
-  pushFolders().then(ok => { if (ok) foldersDirty = false; });
+  pushFolders();
   return f;
 }
 
@@ -7256,43 +7350,69 @@ function renameFolder(id, name) {
     return;
   }
   f.name = clean;
-  foldersDirty = true;
+  f.at = Date.now();
   saveFolders();
   refreshLessons();
-  pushFolders().then(ok => { if (ok) foldersDirty = false; });
+  pushFolders();
 }
 
 function deleteFolder(id) {
   const f = folderById(id);
   if (!f) return;
   folders = folders.filter(x => x.id !== id);
-  foldersDirty = true;
+  // Надгробие: без него папка вернулась бы с другого устройства
+  foldersDeleted[id] = Date.now();
   saveFolders();
   if (folderFilter === id) folderFilter = '';
+  // Уроки удалённой папки остаются на месте, но без папки — и в облаке тоже
+  lessons.forEach(item => {
+    if (item.folder !== id) return;
+    item.folder = '';
+    if (item.data) item.data.folder = '';
+    dbPatch(item.key, { folder: '' }).catch(() => {});
+    queueLessonPatch(item.key, { folder: '' });
+  });
   refreshLessons();
-  pushFolders().then(ok => {
-    if (ok) foldersDirty = false;
+  // Сначала отправляем освобождённые уроки, потом список папок — по очереди,
+  // чтобы записи в marks.json не конфликтовали между собой
+  (async () => {
+    if (hasToken() && gh.repo) {
+      try { await flushOutbox(); } catch (e) {}
+    }
+    const ok = await pushFolders();
     note(ok ? 'Folder "' + f.name + '" deleted.'
       : 'Folder removed on this device. Add a token in settings to sync it.');
-  });
+  })();
 }
 
-// Список папок целиком — один маленький файл marks.json
+// Список папок лежит в marks.json. Не перезаписываем его «как есть»: сначала
+// сливаем со списком из облака (объединение + свежесть по at + надгробия),
+// пишем только при реальных отличиях; при конфликте перечитываем и повторяем.
 async function pushFolders() {
   if (!hasToken() || !gh.repo) {
     note('Saved on this device. Add a token in settings to sync folders.');
     return false;
   }
-  const data = await readMarksRemote();
-  if (!data) return false;
-  data.folders = folders.map(f => ({ id: f.id, name: f.name, color: f.color || '' }));
-  try {
-    await ghPutFile(MARKS, new TextEncoder().encode(JSON.stringify(data, null, 1)),
-      'Marks: folders');
-    return true;
-  } catch (e) {
-    return false;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const data = await readMarksRemote();
+    if (!data) return false;
+    const merged = mergeFolders(folders, foldersDeleted, data.folders, data.folders_deleted);
+    applyFolders(merged);
+    const same = sameFolders(normFolderList(data.folders), merged.folders)
+      && sameDeleted(normDeletedMap(data.folders_deleted), merged.deleted);
+    if (same) return true;
+    data.folders = merged.folders;
+    if (Object.keys(merged.deleted).length) data.folders_deleted = merged.deleted;
+    else delete data.folders_deleted;
+    try {
+      await ghPutFile(MARKS, new TextEncoder().encode(JSON.stringify(data, null, 1)),
+        'Marks: folders');
+      return true;
+    } catch (e) {
+      if (attempt === 2) return false;
+    }
   }
+  return false;
 }
 
 // Папка урока живёт в marks.json рядом с избранным: {folder: id}
@@ -7300,28 +7420,21 @@ async function setLessonFolder(key, folderId) {
   const item = lessons.find(x => x.key === key);
   if (!item) return;
   const id = folderById(folderId) ? folderId : '';
+  item.folder = id;
+  if (item.data) item.data.folder = id;
   try { await dbPatch(key, { folder: id }); } catch (e) {}
   await loadLessons();
   refreshLessons();
   const label = id ? '"' + folderById(id).name + '"' : 'All';
-  folderPending.add(key);
+  queueLessonPatch(key, { folder: id });
   if (!hasToken() || !gh.repo) {
     note('Saved on this device. Add a token in settings to sync folders.');
     return;
   }
-  const ok = await writeMarksSidecar(key, { folder: id });
-  if (ok) folderPending.delete(key);
-  note(ok ? 'Moved to ' + label : 'Saved on this device, but not written to GitHub');
-}
-
-// Досылаем папки уроков, которые не ушли с прошлого раза (пропал интернет)
-async function flushFolderWrites() {
-  if (!hasToken() || !gh.repo || !folderPending.size) return;
-  for (const key of Array.from(folderPending)) {
-    const item = lessons.find(x => x.key === key);
-    const ok = await writeMarksSidecar(key, { folder: itemFolder(item) });
-    if (ok) folderPending.delete(key);
-  }
+  let ok = false;
+  try { ok = await flushOutbox(); } catch (e) { ok = false; }
+  const sent = ok && !outbox.lessons[key];
+  note(sent ? 'Moved to ' + label : 'Saved on this device, but not written to GitHub');
 }
 
 // Чипы папок под шапкой списка: All · папки · Unfiled · +
@@ -7880,8 +7993,9 @@ async function syncFromManifest(manual) {
           patch.quiz = q;
           patch.quizStamp = qs;
         }
+        // Локальное описание, ещё не ушедшее в GitHub (очередь), не перетираем
         const sm = dictNorm(item.summary);
-        if (sm && dictNorm(have.summary) !== sm) patch.summary = sm;
+        if (sm && !outbox.summary[key] && dictNorm(have.summary) !== sm) patch.summary = sm;
         if (Object.keys(patch).length) {
           try {
             await dbPatch(key, patch);
@@ -7915,7 +8029,7 @@ async function syncFromManifest(manual) {
           const addedAt = have && have.added ? have.added : Date.now();
           // Закладки, поставленные на телефоне, могли ещё не уйти в файл
           if (have && have.data && Array.isArray(have.data.marks)) data.marks = have.data.marks;
-          const summary = dictNorm(item.summary) || dictNorm(data.summary)
+          const summary = outbox.summary[key] || dictNorm(item.summary) || dictNorm(data.summary)
             || (have && dictNorm(have.summary)) || '';
           if (summary) data.summary = summary;
           await dbPut({ key, title: data.title || key, data, blob, bgBlob, pvBlob,
@@ -7961,6 +8075,8 @@ async function syncFromManifest(manual) {
     }
     // Счётчики прослушиваний: забираем общие из GitHub и дописываем свои
     await syncPlays();
+    // Описания, которые не ушли в прошлый раз (офлайн/конфликт), досылаем
+    await flushPendingSummaries().catch(() => {});
     if (failed) {
       setSyncState('fail');
       note('Lessons not downloaded: ' + failed + ' — tap ⟳ to retry');
@@ -7984,7 +8100,20 @@ function pendingTotal() {
   return Object.keys(playsPending).reduce((n, k) => n + (Number(playsPending[k]) || 0), 0);
 }
 
+// С токеном читаем stats.json через API — это свежая версия и её sha;
+// статический URL GitHub Pages может отдавать файл до 10 минут устаревшим,
+// и запись по нему затёрла бы чужие прослушивания.
 async function readStats() {
+  if (hasToken() && gh.repo) {
+    try {
+      const cur = await ghGetFile(STATS);
+      if (!cur || !cur.content) return {};
+      const data = marksFromBase64(cur.content);
+      return data && typeof data.plays === 'object' && data.plays ? data.plays : {};
+    } catch (e) {
+      return null;   // не смогли прочитать — не перезаписываем чужую статистику
+    }
+  }
   try {
     const r = await fetchLesson(STATS, '?t=' + Date.now());
     const data = await r.json();
@@ -8026,18 +8155,51 @@ function mergeStats(remote) {
   return merged;
 }
 
+// Отправка счётчиков: при конфликте (другое устройство успело записать)
+// перечитываем stats.json и повторяем. С очереди снимаем только то, что
+// реально ушло: прослушивания, случившиеся во время запроса, остаются.
 async function pushStats() {
   if (!hasToken() || !gh.repo) return false;
   if (pendingTotal() <= 0) return true;
-  const remote = await readStats();
-  if (!remote) return false;
-  const merged = mergeStats(remote);
-  await ghPutFile(STATS, new TextEncoder().encode(JSON.stringify({ version: 1, plays: merged }, null, 1)),
-    'Plays: updated', true);
-  plays = merged;
-  playsPending = {};
-  savePlays();
-  return true;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const sent = {};
+    const base = {};
+    Object.keys(playsPending).forEach(k => {
+      const n = Number(playsPending[k]) || 0;
+      if (n > 0) {
+        sent[k] = n;
+        base[k] = Math.max(0, playCount(k) - n);
+      }
+    });
+    if (!Object.keys(sent).length) return true;
+    const remote = await readStats();
+    if (!remote) return false;
+    const merged = {};
+    const keys = new Set([...Object.keys(remote), ...Object.keys(plays)]);
+    keys.forEach(k => {
+      const pend = sent[k] || 0;
+      merged[k] = Math.max(Number(remote[k]) || 0, base[k] || 0) + pend;
+    });
+    try {
+      await ghPutFile(STATS, new TextEncoder().encode(JSON.stringify({ version: 1, plays: merged }, null, 1)),
+        'Plays: updated', true);
+      const left = {};
+      Object.keys(playsPending).forEach(k => {
+        const n = (Number(playsPending[k]) || 0) - (sent[k] || 0);
+        if (n > 0) left[k] = n; else delete playsPending[k];
+      });
+      plays = merged;
+      Object.keys(left).forEach(k => {
+        plays[k] = (Number(plays[k]) || 0) + left[k];
+        playsPending[k] = left[k];
+      });
+      savePlays();
+      return true;
+    } catch (e) {
+      if (attempt === 2) return false;
+    }
+  }
+  return false;
 }
 
 // --- GitHub: токен, пометки избранного и удаление уроков ---
@@ -8200,60 +8362,183 @@ async function readMarksRemote() {
   }
 }
 
-// Сохраняет пометки одного урока в marks.json. Один повтор при конфликте
-// (файл успел измениться на другом устройстве).
-async function writeMarksSidecar(key, patch) {
+// --- Очередь несохранённых правок (переживает перезагрузку и офлайн) -------
+// Пока поле лежит в очереди, серверная версия это поле не перетирает.
+// Закладки хранятся диффом по фразам ({индекс: true/false}), поэтому правки
+// разных устройств складываются, а не заменяют друг друга целиком.
+const OUTBOX_KEY = 'ss-player:outbox';
+let outbox = { lessons: {}, summary: {} };
+
+function loadOutbox() {
+  outbox = { lessons: {}, summary: {} };
+  try {
+    const o = JSON.parse(localStorage.getItem(OUTBOX_KEY) || 'null');
+    if (o && typeof o === 'object') {
+      if (o.lessons && typeof o.lessons === 'object') outbox.lessons = o.lessons;
+      if (o.summary && typeof o.summary === 'object') outbox.summary = o.summary;
+    }
+  } catch (e) { outbox = { lessons: {}, summary: {} }; }
+}
+
+function saveOutbox() {
+  try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(outbox)); } catch (e) {}
+}
+
+// Ставит правку урока в очередь: {favorite?, folder?, marks?: {i: bool}, n?}
+function queueLessonPatch(key, patch) {
+  if (!key || !patch) return;
+  const cur = outbox.lessons[key] || {};
+  if (typeof patch.favorite === 'boolean') cur.favorite = patch.favorite;
+  if (typeof patch.folder === 'string') cur.folder = patch.folder;
+  if (patch.marks && typeof patch.marks === 'object') {
+    const n = Number(patch.n) || 0;
+    // Урок пересобрали с другим числом фраз — старые диффы не подходят
+    if (cur.n !== n) { cur.marks = {}; cur.n = n; }
+    Object.keys(patch.marks).forEach(i => { cur.marks[i] = !!patch.marks[i]; });
+  }
+  outbox.lessons[key] = cur;
+  saveOutbox();
+}
+
+function outboxLessonCount() { return Object.keys(outbox.lessons).length; }
+function outboxSummaryCount() { return Object.keys(outbox.summary).length; }
+
+// Убирает из очереди только то, что реально ушло: пока запрос летел,
+// пользователь мог успеть поставить ещё закладку.
+function clearSentLesson(key, sent) {
+  const cur = outbox.lessons[key];
+  if (!cur) return;
+  if (typeof sent.favorite === 'boolean' && cur.favorite === sent.favorite) delete cur.favorite;
+  if (typeof sent.folder === 'string' && cur.folder === sent.folder) delete cur.folder;
+  if (sent.marks) {
+    Object.keys(sent.marks).forEach(i => {
+      if (cur.marks && cur.marks[i] === sent.marks[i]) delete cur.marks[i];
+    });
+    if (cur.marks && !Object.keys(cur.marks).length) {
+      delete cur.marks;
+      if (cur.n === sent.n) delete cur.n;
+    }
+  }
+  if (!Object.keys(cur).length) delete outbox.lessons[key];
+  saveOutbox();
+}
+
+// Отправляет очередь. Каждая попытка заново читает свежий marks.json через
+// API и накладывает правки поверх чужих изменений (только свои поля и свои
+// фразы); при конфликте (409) повторяем. Запуски идут строго по очереди.
+async function runOutboxPush() {
   if (!hasToken() || !gh.repo) return false;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const data = await readMarksRemote();
-    if (!data) return false;
-    const entry = data.lessons[key] || {};
-    Object.assign(entry, patch);
-    data.lessons[key] = entry;
+  for (const key of Object.keys(outbox.lessons)) {
+    const pending = outbox.lessons[key];
+    if (!pending) continue;
+    const sent = JSON.parse(JSON.stringify(pending));
+    let ok = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const data = await readMarksRemote();
+      if (!data) break;
+      const entry = data.lessons[key] && typeof data.lessons[key] === 'object'
+        ? data.lessons[key] : {};
+      if (typeof sent.favorite === 'boolean') entry.favorite = sent.favorite;
+      if (typeof sent.folder === 'string') entry.folder = sent.folder;
+      if (sent.marks && sent.n) {
+        const n = Number(sent.n) || 0;
+        let arr = (Array.isArray(entry.marks) && Number(entry.n) === n)
+          ? entry.marks.map(Boolean) : [];
+        while (arr.length < n) arr.push(false);
+        arr.length = n;
+        Object.keys(sent.marks).forEach(i => {
+          const k = Number(i);
+          if (Number.isInteger(k) && k >= 0 && k < n) arr[k] = !!sent.marks[i];
+        });
+        entry.marks = arr;
+        entry.n = n;
+      }
+      data.lessons[key] = entry;
+      try {
+        await ghPutFile(MARKS, new TextEncoder().encode(JSON.stringify(data, null, 1)),
+          'Marks: ' + key);
+        ok = true;
+        break;
+      } catch (e) {
+        if (attempt === 2) break;
+      }
+    }
+    if (ok) clearSentLesson(key, sent);
+  }
+  return !Object.keys(outbox.lessons).length;
+}
+
+let outboxChain = Promise.resolve();
+function flushOutbox() {
+  const run = outboxChain.then(runOutboxPush, runOutboxPush);
+  outboxChain = run.catch(() => {});
+  return run;
+}
+
+// Краткое описание урока (summary) сохраняется в записи lessons.json —
+// так его видят все устройства без перезаписи файла урока. Очередь на
+// диске: если связи нет, описание уйдёт при следующей синхронизации.
+async function pushLessonSummary(key, summary) {
+  const sm = String(summary || '').replace(/\s+/g, ' ').trim();
+  if (!sm) return false;
+  outbox.summary[key] = sm;
+  saveOutbox();
+  if (!hasToken() || !gh.repo) {
+    note('Saved on this device. To keep it on all devices, add a token in settings.');
+    return false;
+  }
+  const ok = await flushSummary(key, false);
+  return ok;
+}
+
+// Одна запись в lessons.json с повтором: при конфликте (файл успели изменить
+// с другого устройства или из десктопа) перечитываем манифест заново.
+async function flushSummary(key, quiet) {
+  const sm = outbox.summary[key];
+  if (!sm) return true;
+  if (!hasToken() || !gh.repo) return false;
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      await ghPutFile(MARKS, new TextEncoder().encode(JSON.stringify(data, null, 1)),
-        'Marks: ' + key);
+      const manifest = await ghReadManifest();
+      if (!manifest || !Array.isArray(manifest.lessons)) {
+        if (!quiet) note('Saved on this device, but not written to GitHub');
+        return false;
+      }
+      const entry = manifest.lessons.find(x => x && (x.key || x.file) === key);
+      if (!entry) {
+        if (!quiet) note('Saved on this device, but not written to GitHub');
+        return false;
+      }
+      if (String(entry.summary || '').trim() === sm) {
+        delete outbox.summary[key];
+        saveOutbox();
+        if (!quiet) note('Summary saved');
+        return true;
+      }
+      entry.summary = sm;
+      await ghPutFile(MANIFEST, new TextEncoder().encode(JSON.stringify(manifest, null, 1)),
+        'Summary: ' + key);
+      delete outbox.summary[key];
+      saveOutbox();
+      if (!quiet) note('Summary saved');
       return true;
     } catch (e) {
-      if (attempt) return false;
+      if (attempt === 2) {
+        if (!quiet) note('Saved on this device, but not written to GitHub: ' + (e.message || e));
+        return false;
+      }
     }
   }
   return false;
 }
 
-// Краткое описание урока (summary) сохраняется в записи lessons.json —
-// так его видят все устройства без перезаписи файла урока.
-async function pushLessonSummary(key, summary) {
-  const sm = String(summary || '').replace(/\s+/g, ' ').trim();
-  if (!sm) return false;
-  if (!hasToken() || !gh.repo) {
-    note('Saved on this device. To keep it on all devices, add a token in settings.');
-    return false;
+async function flushPendingSummaries() {
+  if (!hasToken() || !gh.repo) return false;
+  let ok = true;
+  for (const key of Object.keys(outbox.summary)) {
+    if (!(await flushSummary(key, true))) ok = false;
   }
-  try {
-    const manifest = await ghReadManifest();
-    if (!manifest || !Array.isArray(manifest.lessons)) {
-      note('Saved on this device, but not written to GitHub');
-      return false;
-    }
-    const entry = manifest.lessons.find(x => x && (x.key || x.file) === key);
-    if (!entry) {
-      note('Saved on this device, but not written to GitHub');
-      return false;
-    }
-    if (String(entry.summary || '').trim() === sm) {
-      note('Summary saved');
-      return true;
-    }
-    entry.summary = sm;
-    await ghPutFile(MANIFEST, new TextEncoder().encode(JSON.stringify(manifest, null, 1)),
-      'Summary: ' + key);
-    note('Summary saved');
-    return true;
-  } catch (e) {
-    note('Saved on this device, but not written to GitHub: ' + (e.message || e));
-    return false;
-  }
+  return ok;
 }
 
 // Читает marks.json с сайта (без токена): нужен для синхронизации пометок.
@@ -8270,52 +8555,52 @@ async function readMarksFile() {
   }
 }
 
-// Забирает пометки с сервера и применяет к локальным урокам.
-// Локально ещё не отправленные изменения не перетираем.
-async function syncMarksFromFile() {
-  // Свои несохранённые папки досылаем до чтения, чтобы не потерять их
+// Свежая версия marks.json: с токеном — через API (статический URL GitHub
+// Pages может отдавать файл до 10 минут устаревшим), без токена — с сайта.
+async function pullMarksData() {
   if (hasToken() && gh.repo) {
-    await flushFolderWrites();
-    if (foldersDirty) {
-      const ok = await pushFolders();
-      if (ok) foldersDirty = false;
-    }
+    const fresh = await readMarksRemote();
+    if (fresh) return fresh;
   }
-  const remote = await readMarksFile();
+  return await readMarksFile();
+}
+
+// Досылает свои правки и забирает чужие пометки, папки и избранное.
+// Локальные правки, ещё не ушедшие в GitHub (очередь), не перетираем.
+async function syncMarksFromFile() {
+  if (hasToken() && gh.repo) {
+    await flushOutbox();
+    await pushFolders();
+  }
+  const remote = await pullMarksData();
   if (!remote) return 0;
   const known = new Map((await dbAll()).map(x => [x.key, x]));
   let changed = 0;
-  // Список папок: если локальные изменения не ушли, чужие не применяем
-  if (!foldersDirty && Array.isArray(remote.folders)) {
-    const next = remote.folders
-      .filter(f => f && typeof f.id === 'string' && typeof f.name === 'string')
-      .map(f => ({ id: f.id, name: f.name,
-                   color: typeof f.color === 'string' ? f.color : '' }));
-    const same = next.length === folders.length
-      && next.every((f, i) => f.id === folders[i].id && f.name === folders[i].name
-        && (f.color || '') === (folders[i].color || ''));
-    if (!same) {
-      folders = next;
-      saveFolders();
-      if (folderFilter && !folderById(folderFilter)) folderFilter = '';
-      changed += 1;
-    }
-  }
+  // Список папок: объединение с облаком, удаления не воскресают
+  const mergedF = mergeFolders(folders, foldersDeleted, remote.folders, remote.folders_deleted);
+  if (applyFolders(mergedF)) changed += 1;
+  // Уроки удалённых папок освобождаем (правки в очереди не трогаем)
+  changed += await clearRemovedFolders(Array.from(known.values()));
   for (const key of Object.keys(remote.lessons || {})) {
-    if (pendingMarks.has(key)) continue;   // ждут отправки — не трогаем
     const entry = remote.lessons[key] || {};
     const item = known.get(key);
     if (!item) continue;
+    const pend = outbox.lessons[key] || {};
     const patch = {};
-    if (typeof entry.favorite === 'boolean' && !!item.favorite !== entry.favorite) {
+    if (typeof entry.favorite === 'boolean' && typeof pend.favorite !== 'boolean'
+        && !!item.favorite !== entry.favorite) {
       patch.favorite = entry.favorite;
     }
-    // Папка урока: не трогаем, пока своя правка не ушла в GitHub
-    if (!foldersDirty && typeof entry.folder === 'string' && !folderPending.has(key)) {
-      const want = folderById(entry.folder) ? entry.folder : '';
-      if (itemFolder(item) !== want) patch.folder = want;
+    // Папка урока: не трогаем, пока своя правка не ушла; чужую неизвестную
+    // папку не стираем — её список может прийти чуть позже
+    if (typeof entry.folder === 'string' && typeof pend.folder !== 'string') {
+      let want = null;
+      if (!entry.folder) want = '';
+      else if (folderById(entry.folder)) want = entry.folder;
+      else if (foldersDeleted[entry.folder]) want = '';
+      if (want !== null && (item.folder || '') !== want) patch.folder = want;
     }
-    if (Array.isArray(entry.marks) && entry.marks.length) {
+    if (Array.isArray(entry.marks) && entry.marks.length && !pend.marks) {
       const count = item.data && Array.isArray(item.data.phrases) ? item.data.phrases.length : 0;
       const fits = entry.n == null || Number(entry.n) === count;
       const local = item.data && Array.isArray(item.data.marks) ? item.data.marks : [];
@@ -8343,14 +8628,17 @@ async function syncMarksFromFile() {
 }
 
 // Пометка избранного — только в marks.json, без перезаписи урока.
+// Ставится в очередь: уйдёт сразу или при следующей синхронизации.
 async function pushFavorite(key, value) {
-  if (!hasToken()) {
+  queueLessonPatch(key, { favorite: !!value });
+  if (!hasToken() || !gh.repo) {
     note('Saved on this device. To keep it on all devices, add a token in settings.');
     return;
   }
   try {
-    const ok = await writeMarksSidecar(key, { favorite: !!value });
-    note(ok
+    const ok = await flushOutbox();
+    const sent = ok && !outbox.lessons[key];
+    note(sent
       ? (value ? 'Lesson "' + key + '" added to favorites'
         : 'Lesson "' + key + '" removed from favorites')
       : 'Saved on this device, but not written to GitHub');
@@ -8471,6 +8759,9 @@ function afterPause() {
       return;
     }
   }
+  // Дальше фраз нет (последняя фраза, все повторы и последняя пауза позади) —
+  // урок доигран, засчитываем и показываем попап
+  if (firstPlayable(state.i + 1) < 0) finishLesson();
   stop();
 }
 
@@ -8500,6 +8791,8 @@ audio.addEventListener('ended', () => {
     audio.play().catch(() => {});
     return;
   }
+  // Запасной режим играет чистый звук подряд до конца файла — это конец урока
+  if (continuousMode) finishLesson();
   setPlaying(false);
   updateStatus();
 });
@@ -9098,6 +9391,7 @@ load();
 loadGh();
 loadPlays();
 loadFolders();
+loadOutbox();
 if (!gh.repo) ghFromLocation();
 ghStatus(gh.token ? 'Token saved on this device' : 'Fine-grained token · this repo · Contents RW');
 render();
@@ -9140,13 +9434,15 @@ document.addEventListener('visibilitychange', () => {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     savePos();
-    if (pendingMarks.size) flushMarks();
-    if (folderPending.size) flushFolderWrites();
+    if (outboxLessonCount()) flushOutbox().catch(() => {});
+    if (outboxSummaryCount()) flushPendingSummaries().catch(() => {});
     if (pendingTotal() > 0) pushStats().catch(() => {});
   }
 });
 window.addEventListener('pagehide', () => {
   savePos();
+  if (outboxLessonCount()) flushOutbox().catch(() => {});
+  if (outboxSummaryCount()) flushPendingSummaries().catch(() => {});
   if (pendingTotal() > 0) pushStats().catch(() => {});
 });
 </script>
