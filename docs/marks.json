@@ -435,14 +435,26 @@
  },
  "folders": [
   {
-   "id": "fmxhlcaxj",
-   "name": "Last",
-   "color": "#5aa9e6"
+   "id": "fmy3f05l3el",
+   "name": "Focus",
+   "color": "#5aa9e6",
+   "at": 1798280194365
   },
   {
-   "id": "fmxprdydt",
-   "name": "Active",
-   "color": "#4ecdc4"
+   "id": "fmy3f0yvdq9",
+   "name": "Flow",
+   "color": "#4ecdc4",
+   "at": 1798280205603
+  },
+  {
+   "id": "fmy3f19zet2",
+   "name": "Idea bank",
+   "color": "#e05a4f",
+   "at": 1798280210341
   }
- ]
+ ],
+ "folders_deleted": {
+  "fmxhlcaxj": 1798228760543,
+  "fmxprdydt": 1798228764203
+ }
 }
