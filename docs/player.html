@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="2305503680">
+<meta name="ss-build" content="a0be9333ab">
 <title>Lessons</title>
 <style>
   :root {
@@ -1214,40 +1214,17 @@
         </div>
       </div>
 
-      <div class="set-group" id="vault-group" hidden>
+      <div class="set-group" id="vault-group">
         <div class="set-title">Cloud tokens</div>
         <div class="set-row">
           <button class="chip" id="vault-unlock">Unlock from vault</button>
           <button class="chip" id="vault-forget">Forget password</button>
         </div>
-        <div class="set-hint" id="vault-status">vault.json is made on your computer: one master password fills in all tokens.</div>
-      </div>
-
-      <div class="set-group">
-        <div class="set-title">GitHub</div>
-        <div class="set-row">
-          <input class="gh-input" id="gh-token" type="password" placeholder="fine-grained token: this repo, Contents RW" autocomplete="off" spellcheck="false">
-          <button class="chip" id="gh-save">Save</button>
-          <button class="chip" id="gh-check">Check</button>
-        </div>
-        <div class="set-hint" id="gh-status">A token is needed to delete lessons and save marks</div>
+        <div class="set-hint" id="vault-status">Tokens are kept in vault.json made on your computer.</div>
       </div>
 
       <div class="set-group">
         <div class="set-title">Practice</div>
-        <div class="set-row">
-          <input class="gh-input" id="groq-key" type="password" placeholder="Groq API key — speech recognition" autocomplete="off" spellcheck="false">
-        </div>
-        <div class="set-row">
-          <input class="gh-input" id="deepseek-key" type="password" placeholder="DeepSeek API key — feedback" autocomplete="off" spellcheck="false">
-        </div>
-        <div class="set-row">
-          <button class="chip" id="ai-keys-save">Save keys</button>
-          <button class="chip" id="ai-keys-test">Test keys</button>
-          <button class="chip" id="ai-keys-forget">Forget keys</button>
-        </div>
-        <div class="set-hint" id="ai-keys-status">Keys are stored only in this browser</div>
-        <div class="set-hint">Get keys: <a class="set-link" href="https://console.groq.com/keys" target="_blank" rel="noopener">Groq</a> · <a class="set-link" href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener">DeepSeek</a></div>
         <div class="set-row">
           <button class="chip" id="practice-soft" aria-pressed="true">Soft feedback</button>
           <button class="chip" id="practice-strict" aria-pressed="false">Strict feedback</button>
@@ -3393,53 +3370,7 @@ function paintPracticeMode() {
 }
 
 function refreshAiKeysUI() {
-  const keys = aiKeys();
-  const g = document.getElementById('groq-key');
-  const d = document.getElementById('deepseek-key');
-  if (g) g.value = keys.groq;
-  if (d) d.value = keys.deepseek;
-  const status = document.getElementById('ai-keys-status');
-  if (status) {
-    status.textContent = (keys.groq && keys.deepseek)
-      ? 'Keys are saved in this browser'
-      : 'Add both keys to get automatic feedback';
-  }
   paintPracticeMode();
-}
-
-async function probeAiKey(url, key) {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 12000);
-  try {
-    const r = await fetch(url, {
-      headers: { 'Authorization': 'Bearer ' + key },
-      signal: ctrl.signal,
-    });
-    if (r.ok) return 'OK';
-    if (r.status === 401) return 'key rejected';
-    return 'error ' + r.status;
-  } catch (e) {
-    return 'could not verify';
-  } finally {
-    clearTimeout(t);
-  }
-}
-
-// Проверка ключей по кнопке: короткий запрос к API, без расхода токенов на ответы
-async function testAiKeys() {
-  const status = document.getElementById('ai-keys-status');
-  const g = document.getElementById('groq-key').value.trim();
-  const d = document.getElementById('deepseek-key').value.trim();
-  if (!g || !d) {
-    if (status) status.textContent = 'Enter both keys first';
-    return;
-  }
-  if (status) status.textContent = 'Testing keys…';
-  const results = await Promise.all([
-    probeAiKey('https://api.groq.com/openai/v1/models', g),
-    probeAiKey('https://api.deepseek.com/models', d),
-  ]);
-  if (status) status.textContent = 'Groq: ' + results[0] + ' · DeepSeek: ' + results[1];
 }
 
 function openPractice() {
@@ -8242,11 +8173,6 @@ function saveGh() {
 
 function hasToken() { return !!gh.token; }
 
-function ghStatus(text) {
-  const el = document.getElementById('gh-status');
-  if (el) el.textContent = text;
-}
-
 async function ghRequest(method, path, body, keepalive) {
   const res = await fetch(GH_API + path, {
     method,
@@ -8284,20 +8210,6 @@ function ghFromLocation() {
     if (/\.html?$/i.test(parts[0])) return;
     gh.repo = host.split('.')[0] + '/' + parts[0];
     gh.dir = 'docs';
-  }
-}
-
-async function ghCheck() {
-  if (!gh.token) { ghStatus('Paste the token first'); return; }
-  ghStatus('Checking…');
-  try {
-    const me = await ghRequest('GET', '/user');
-    if (!gh.repo) ghFromLocation();
-    if (!gh.repo) { ghStatus('Could not detect the repository — open the player from GitHub Pages'); return; }
-    await ghRequest('GET', '/repos/' + gh.repo);
-    ghStatus('OK: access to ' + gh.repo + ' granted (' + (me && me.login) + ')');
-  } catch (e) {
-    ghStatus('Failed: ' + (e.message || e));
   }
 }
 
@@ -9039,18 +8951,6 @@ document.getElementById('trash-open').addEventListener('click', () => {
   switchToBin();
 });
 
-// Токен GitHub для удаления уроков и записи пометок
-document.getElementById('gh-save').addEventListener('click', () => {
-  const input = document.getElementById('gh-token');
-  gh.token = input.value.trim();
-  if (!gh.repo) ghFromLocation();
-  saveGh();
-  input.value = '';
-  ghStatus(gh.token ? 'Token saved on this device' : 'Token removed');
-  refreshLessons();
-});
-document.getElementById('gh-check').addEventListener('click', ghCheck);
-
 // Practice: запись ответа, проверка и ключи
 document.getElementById('practice-back').addEventListener('click', closePractice);
 document.getElementById('practice-done').addEventListener('click', closePractice);
@@ -9155,25 +9055,6 @@ if (window.visualViewport) {
   });
 }
 
-document.getElementById('ai-keys-save').addEventListener('click', () => {
-  const g = document.getElementById('groq-key').value.trim();
-  const d = document.getElementById('deepseek-key').value.trim();
-  try {
-    localStorage.setItem(GROQ_KEY_STORE, g);
-    localStorage.setItem(DEEPSEEK_KEY_STORE, d);
-  } catch (e) {}
-  refreshAiKeysUI();
-});
-document.getElementById('ai-keys-test').addEventListener('click', testAiKeys);
-document.getElementById('ai-keys-forget').addEventListener('click', () => {
-  try {
-    localStorage.removeItem(GROQ_KEY_STORE);
-    localStorage.removeItem(DEEPSEEK_KEY_STORE);
-  } catch (e) {}
-  document.getElementById('groq-key').value = '';
-  document.getElementById('deepseek-key').value = '';
-  refreshAiKeysUI();
-});
 document.getElementById('practice-soft').addEventListener('click', () => {
   try { localStorage.setItem(PRACTICE_MODE_STORE, 'soft'); } catch (e) {}
   paintPracticeMode();
@@ -9243,16 +9124,16 @@ async function decryptVault(vault, pass) {
 }
 
 function refreshVaultUI(state, msg) {
-  const group = document.getElementById('vault-group');
   const status = document.getElementById('vault-status');
-  if (!group) return;
-  group.hidden = !vaultInfo;
-  if (!vaultInfo || !status) return;
+  if (!status) return;
   const labels = {
+    none: 'vault.json not found — create it on your computer (Tokens → Save)',
     unlocked: 'Tokens (GitHub, DeepSeek, Groq) are taken from vault.json',
     locked: 'Enter the master password once — all tokens fill in automatically',
   };
-  status.textContent = msg || labels[state] || labels.locked;
+  if (msg) { status.textContent = msg; return; }
+  if (state && labels[state]) { status.textContent = labels[state]; return; }
+  if (vaultInfo) status.textContent = labels.locked;
 }
 
 function applyVaultKeys(keys) {
@@ -9263,9 +9144,6 @@ function applyVaultKeys(keys) {
     if (k.github_branch) gh.branch = String(k.github_branch);
     if (k.github_dir) gh.dir = String(k.github_dir);
     saveGh();
-    const input = document.getElementById('gh-token');
-    if (input) input.value = '';
-    ghStatus('Token taken from vault.json');
   }
   try {
     if (typeof k.deepseek === 'string' && k.deepseek) localStorage.setItem(DEEPSEEK_KEY_STORE, k.deepseek);
@@ -9314,12 +9192,16 @@ function promptVaultPass() {
 async function refreshVault(opts) {
   const o = opts || {};
   let vault = null;
+  let notFound = false;
   try {
     const r = await fetchLesson(VAULT, '?t=' + Date.now());
     vault = await r.json();
-  } catch (e) { vault = null; }
+  } catch (e) {
+    vault = null;
+    notFound = String((e && e.message) || '').indexOf('404') >= 0;
+  }
   if (!vault || typeof vault !== 'object' || !vault.salt || !vault.iv || !vault.data) {
-    if (!vaultInfo) refreshVaultUI('none');
+    if (!vaultInfo && notFound) refreshVaultUI('none');
     return false;
   }
   vaultInfo = vault;
@@ -9573,7 +9455,6 @@ loadPlays();
 loadFolders();
 loadOutbox();
 if (!gh.repo) ghFromLocation();
-ghStatus(gh.token ? 'Token saved on this device' : 'Fine-grained token · this repo · Contents RW');
 render();
 // Авто-концентрация включена, а телефон уже лежит горизонтально
 if (state.autoFocus && landscape.matches) setFocus(true);
