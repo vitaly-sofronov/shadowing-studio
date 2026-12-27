@@ -1,0 +1,83 @@
+{
+ "version": 2,
+ "lesson": "Quiet Strength",
+ "title": "Quiet Strength",
+ "stamp": 1798391105,
+ "n": 56,
+ "engine": "eleven",
+ "voice": "VxY2Gnzt4d7Q5jRns6Cz",
+ "questions": [
+  {
+   "id": "q1",
+   "type": "gist",
+   "text": "What is the main message of the lesson about real strength?",
+   "audio": "q1.mp3",
+   "points": [
+    "It is often quiet and hardly noticed.",
+    "It means facing feelings without being ruled by them.",
+    "It allows room for doubt, kindness and mistakes."
+   ],
+   "phrases": [
+    4,
+    10,
+    33
+   ],
+   "model": "Real strength isn't loud or about never hesitating. It's quieter, and it means facing your feelings without being ruled by them. It also allows room for doubt, kindness and mistakes.",
+   "model_audio": "a1.mp3"
+  },
+  {
+   "id": "q2",
+   "type": "detail",
+   "text": "What can you say when someone asks for an immediate answer and you want time to think?",
+   "audio": "q2.mp3",
+   "points": [
+    "You can slow things down.",
+    "Say something like 'Give me a second. I want to think about that.'",
+    "That small pause protects you from reacting out of pressure."
+   ],
+   "phrases": [
+    17,
+    18,
+    19
+   ],
+   "model": "You can slow things down and simply say, 'Give me a second. I want to think about that.' That small pause protects you from reacting out of pressure.",
+   "model_audio": "a2.mp3"
+  },
+  {
+   "id": "q3",
+   "type": "detail",
+   "text": "According to the lesson, why is knowing when you need support a form of good judgement?",
+   "audio": "q3.mp3",
+   "points": [
+    "Asking for help is nothing to be embarrassed about.",
+    "It gives other people a chance to be there for you.",
+    "It shows you know when you need support."
+   ],
+   "phrases": [
+    23,
+    24,
+    25
+   ],
+   "model": "There's no shame in asking for help. Knowing when you need support is good judgement, and it also gives other people a chance to be there for you.",
+   "model_audio": "a3.mp3"
+  },
+  {
+   "id": "q4",
+   "type": "inference",
+   "text": "Why does the lesson suggest that quiet strength doesn't need an audience?",
+   "audio": "q4.mp3",
+   "points": [
+    "It doesn't require pretending everything is fine.",
+    "It includes doubt, mistakes and new beginnings.",
+    "It is about remaining human under pressure, not becoming invulnerable."
+   ],
+   "phrases": [
+    8,
+    32,
+    34
+   ],
+   "model": "Quiet strength doesn't need an audience because it doesn't require pretending everything is fine. It allows room for doubt and mistakes, and it's about remaining human under pressure.",
+   "model_audio": "a4.mp3"
+  }
+ ]
+}
