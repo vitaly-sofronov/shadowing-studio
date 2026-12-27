@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="5353f6326b">
+<meta name="ss-build" content="2305503680">
 <title>Lessons</title>
 <style>
   :root {
@@ -1212,6 +1212,15 @@
           <button class="chip" id="marks-lesson" aria-label="Download bookmarks of this lesson">Lesson marks</button>
           <button class="chip" id="marks-all" aria-label="Download bookmarks of all lessons">All marks</button>
         </div>
+      </div>
+
+      <div class="set-group" id="vault-group" hidden>
+        <div class="set-title">Cloud tokens</div>
+        <div class="set-row">
+          <button class="chip" id="vault-unlock">Unlock from vault</button>
+          <button class="chip" id="vault-forget">Forget password</button>
+        </div>
+        <div class="set-hint" id="vault-status">vault.json is made on your computer: one master password fills in all tokens.</div>
       </div>
 
       <div class="set-group">
@@ -7290,6 +7299,8 @@ function openFolderPrompt(title, value, submit) {
   promptSubmit = submit;
   document.getElementById('prompt-title').textContent = title || 'Folder name';
   const input = document.getElementById('prompt-input');
+  input.type = 'text';
+  input.maxLength = 40;
   input.value = value || '';
   promptSheet.classList.add('open');
   requestAnimationFrame(() => {
@@ -7308,7 +7319,8 @@ function closePrompt() {
 
 function submitPrompt() {
   const input = document.getElementById('prompt-input');
-  const name = String(input.value || '').trim().slice(0, 40);
+  const limit = input.maxLength > 0 ? input.maxLength : 40;
+  const name = String(input.value || '').trim().slice(0, limit);
   if (!name) { input.focus(); return; }
   const fn = promptSubmit;
   promptSubmit = null;
@@ -8077,6 +8089,8 @@ async function syncFromManifest(manual) {
     await syncPlays();
     // Описания, которые не ушли в прошлый раз (офлайн/конфликт), досылаем
     await flushPendingSummaries().catch(() => {});
+    // Если vault.json на сайте обновили — подхватываем новые ключи
+    await refreshVault({}).catch(() => {});
     if (failed) {
       setSyncState('fail');
       note('Lessons not downloaded: ' + failed + ' — tap ⟳ to retry');
@@ -9170,6 +9184,172 @@ document.getElementById('practice-strict').addEventListener('click', () => {
 });
 refreshAiKeysUI();
 
+// --- vault.json: все токены из десктопа под одним мастер-паролем -----------
+// Десктоп шифрует ключи (PBKDF2-SHA256 + AES-256-GCM) и кладёт vault.json
+// рядом с плеером. На новом устройстве мастер-пароль вводится один раз;
+// дальше ключи подставляются сами и обновляются, когда vault.json изменился.
+const VAULT = 'vault.json';
+const VAULT_PASS_KEY = 'ss-player:vault-pass';
+const VAULT_SEEN_KEY = 'ss-player:vault-seen';
+const VAULT_ITER = 250000;
+let vaultInfo = null;
+let vaultPrompted = false;
+
+function vaultB64(s) {
+  const bin = atob(String(s || ''));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function vaultFingerprint(v) {
+  return String(v.iter || VAULT_ITER) + ':' + String(v.salt || '') + ':' + String(v.iv || '');
+}
+
+function loadVaultPass() {
+  try { return localStorage.getItem(VAULT_PASS_KEY) || ''; } catch (e) { return ''; }
+}
+
+function saveVaultPass(p) {
+  try {
+    if (p) localStorage.setItem(VAULT_PASS_KEY, p);
+    else localStorage.removeItem(VAULT_PASS_KEY);
+  } catch (e) {}
+}
+
+function vaultSeen() {
+  try { return localStorage.getItem(VAULT_SEEN_KEY) || ''; } catch (e) { return ''; }
+}
+
+function setVaultSeen(s) {
+  try {
+    if (s) localStorage.setItem(VAULT_SEEN_KEY, s);
+    else localStorage.removeItem(VAULT_SEEN_KEY);
+  } catch (e) {}
+}
+
+async function decryptVault(vault, pass) {
+  if (!window.crypto || !crypto.subtle) throw new Error('WebCrypto is not available');
+  const salt = vaultB64(vault.salt);
+  const iv = vaultB64(vault.iv);
+  const data = vaultB64(vault.data);
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass),
+    'PBKDF2', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: salt, iterations: Number(vault.iter) || VAULT_ITER, hash: 'SHA-256' },
+    base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv }, key, data);
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+
+function refreshVaultUI(state, msg) {
+  const group = document.getElementById('vault-group');
+  const status = document.getElementById('vault-status');
+  if (!group) return;
+  group.hidden = !vaultInfo;
+  if (!vaultInfo || !status) return;
+  const labels = {
+    unlocked: 'Tokens (GitHub, DeepSeek, Groq) are taken from vault.json',
+    locked: 'Enter the master password once — all tokens fill in automatically',
+  };
+  status.textContent = msg || labels[state] || labels.locked;
+}
+
+function applyVaultKeys(keys) {
+  const k = keys || {};
+  if (typeof k.github === 'string' && k.github) {
+    gh.token = k.github;
+    if (!gh.repo && k.github_repo) gh.repo = String(k.github_repo);
+    if (k.github_branch) gh.branch = String(k.github_branch);
+    if (k.github_dir) gh.dir = String(k.github_dir);
+    saveGh();
+    const input = document.getElementById('gh-token');
+    if (input) input.value = '';
+    ghStatus('Token taken from vault.json');
+  }
+  try {
+    if (typeof k.deepseek === 'string' && k.deepseek) localStorage.setItem(DEEPSEEK_KEY_STORE, k.deepseek);
+    if (typeof k.groq === 'string' && k.groq) localStorage.setItem(GROQ_KEY_STORE, k.groq);
+  } catch (e) {}
+  refreshAiKeysUI();
+  refreshVaultUI('unlocked');
+}
+
+async function vaultApply(vault, pass, silent) {
+  try {
+    const keys = await decryptVault(vault, pass);
+    saveVaultPass(pass);
+    applyVaultKeys(keys);
+    setVaultSeen(vaultFingerprint(vault));
+    return true;
+  } catch (e) {
+    // Сохранённый пароль перестал подходить (сменили на компьютере)
+    if (loadVaultPass() === pass) saveVaultPass('');
+    if (!silent) note('Wrong master password');
+    return false;
+  }
+}
+
+function promptVaultPass() {
+  if (!vaultInfo) return;
+  openFolderPrompt('Master password (vault.json)', '', pass => {
+    const vault = vaultInfo;
+    if (!vault || !pass) return;
+    vaultApply(vault, pass, false).then(ok => {
+      if (ok) {
+        note('Tokens unlocked from vault');
+      } else {
+        refreshVaultUI('locked', 'Wrong master password — check it in the desktop app (Tokens)');
+      }
+    });
+  });
+  const input = document.getElementById('prompt-input');
+  input.type = 'password';
+  input.maxLength = 128;
+}
+
+// Забирает vault.json. Если он тот же и ключи на месте — ничего не делает;
+// если пришёл новый и пароль уже вводили — расшифровывает сама; если пароля
+// ещё нет — один раз спрашивает (или по кнопке Unlock).
+async function refreshVault(opts) {
+  const o = opts || {};
+  let vault = null;
+  try {
+    const r = await fetchLesson(VAULT, '?t=' + Date.now());
+    vault = await r.json();
+  } catch (e) { vault = null; }
+  if (!vault || typeof vault !== 'object' || !vault.salt || !vault.iv || !vault.data) {
+    if (!vaultInfo) refreshVaultUI('none');
+    return false;
+  }
+  vaultInfo = vault;
+  const fp = vaultFingerprint(vault);
+  const saved = loadVaultPass();
+  const keys = aiKeys();
+  const needKeys = !gh.token || !keys.groq || !keys.deepseek;
+  const changed = fp !== vaultSeen();
+  if (!changed && !needKeys) { refreshVaultUI('unlocked'); return true; }
+  if (saved) {
+    if (await vaultApply(vault, saved, true)) return true;
+  }
+  refreshVaultUI('locked');
+  if (o.prompt || (changed && needKeys && !vaultPrompted)) {
+    vaultPrompted = true;
+    promptVaultPass();
+  }
+  return false;
+}
+
+document.getElementById('vault-unlock').addEventListener('click', () => {
+  refreshVault({ prompt: true }).catch(() => {});
+});
+document.getElementById('vault-forget').addEventListener('click', () => {
+  saveVaultPass('');
+  setVaultSeen('');
+  refreshVaultUI('locked', 'Master password forgotten on this device');
+  note('Master password forgotten on this device');
+});
+
 // Версия плеера: отпечаток сборки из <meta name="ss-build">.
 // Сравниваем со свежим player.html с сервера — так видно, что вышла новая сборка.
 const BUILD = (document.querySelector('meta[name="ss-build"]') || {}).content || '';
@@ -9403,6 +9583,8 @@ if ('serviceWorker' in navigator) {
 }
 (async () => {
   await loadLessons();
+  // Общий пакет ключей с компьютера: спросит мастер-пароль один раз
+  await refreshVault({ prompt: true }).catch(() => {});
   await syncFromManifest(false);
   let last = null;
   try { last = localStorage.getItem(LAST_KEY); } catch (e) {}
