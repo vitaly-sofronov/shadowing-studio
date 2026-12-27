@@ -150,12 +150,6 @@ setTimeout(() => {
         practice.index = 0;
         out.mapQ = practiceQ().id;
 
-        document.getElementById('groq-key').value = 'g';
-        document.getElementById('deepseek-key').value = 'd';
-        document.getElementById('ai-keys-test').click();
-        await new Promise(r => setTimeout(r, 50));
-        out.keysStatus = document.getElementById('ai-keys-status').textContent;
-
         // --- Список уроков: значок Practice и корзина ---
         DATA.key = 'Fun';
         lessons = [

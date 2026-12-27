@@ -70,6 +70,7 @@ if str(BASE) not in sys.path:
 try:
     import make_shadowing_mp3 as core
     import shadow_player as sp
+    import ss_vault
     import text_prep as tp
 except Exception:
     fatal(traceback.format_exc())
@@ -84,6 +85,10 @@ LEGACY_SETTINGS_FILE = BASE / "settings.json"
 LEGACY_LOG_FILE = BASE / "shadowing.log"
 ELEVEN_KEY_FILE = APP_DIR / "elevenlabs.key"
 GITHUB_KEY_FILE = APP_DIR / "github.key"
+GROQ_KEY_FILE = APP_DIR / "groq.key"
+# Зашифрованный мастер-паролем пакет со всеми токенами (для плееров)
+VAULT_FILE = APP_DIR / "vault.json"
+VAULT_NAME = "vault.json"
 GITHUB_DEFAULT_REPO = "vitaly-sofronov/shadowing-studio"
 GITHUB_DEFAULT_BRANCH = "main"
 GITHUB_DEFAULT_DIR = "docs"
@@ -303,6 +308,25 @@ def save_eleven_key(key):
         return False
 
 
+def load_groq_key():
+    try:
+        if GROQ_KEY_FILE.exists():
+            return GROQ_KEY_FILE.read_text(encoding="utf-8").strip()
+    except Exception:
+        pass
+    return os.environ.get("GROQ_API_KEY", "").strip()
+
+
+def save_groq_key(key):
+    try:
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(GROQ_KEY_FILE, (key or "").strip())
+        return True
+    except Exception as e:
+        log_event(f"Не удалось сохранить ключ Groq: {e}")
+        return False
+
+
 def load_deepseek_key():
     try:
         if DEEPSEEK_KEY_FILE.exists():
@@ -323,10 +347,11 @@ def save_deepseek_key(key):
 
 
 GITHUB_CRED_TARGET = "ShadowingStudio:GitHubToken"
+VAULT_PASS_CRED_TARGET = "ShadowingStudio:VaultPass"
 
 
-def _cred_read():
-    """Читает токен из Windows Credential Manager. None — нет или не Windows."""
+def _cred_read_target(target):
+    """Читает секрет из Windows Credential Manager. None — нет или не Windows."""
     if os.name != "nt":
         return None
     try:
@@ -347,7 +372,7 @@ def _cred_read():
 
         advapi = ctypes.windll.advapi32
         ptr = ctypes.POINTER(CREDENTIAL)()
-        ok = advapi.CredReadW(GITHUB_CRED_TARGET, 1, 0, ctypes.byref(ptr))
+        ok = advapi.CredReadW(target, 1, 0, ctypes.byref(ptr))
         if not ok:
             return None
         try:
@@ -360,8 +385,8 @@ def _cred_read():
         return None
 
 
-def _cred_write(token):
-    """Кладёт токен в Windows Credential Manager. False — не получилось."""
+def _cred_write_target(target, token, comment, user):
+    """Кладёт секрет в Windows Credential Manager. False — не получилось."""
     if os.name != "nt":
         return False
     try:
@@ -385,15 +410,34 @@ def _cred_write(token):
         buf = ctypes.create_string_buffer(blob, len(blob))
         cred = CREDENTIAL()
         cred.Type = 1                      # CRED_TYPE_GENERIC
-        cred.TargetName = GITHUB_CRED_TARGET
-        cred.Comment = "Shadowing Studio: GitHub token"
+        cred.TargetName = target
+        cred.Comment = comment
         cred.CredentialBlobSize = len(blob)
         cred.CredentialBlob = ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))
         cred.Persist = 2                   # CRED_PERSIST_LOCAL_MACHINE
-        cred.UserName = "github"
+        cred.UserName = user
         return bool(advapi.CredWriteW(ctypes.byref(cred), 0))
     except Exception:
         return False
+
+
+def _cred_delete_target(target):
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        ctypes.windll.advapi32.CredDeleteW(target, 1, 0)
+    except Exception:
+        pass
+
+
+def _cred_read():
+    return _cred_read_target(GITHUB_CRED_TARGET)
+
+
+def _cred_write(token):
+    return _cred_write_target(GITHUB_CRED_TARGET, token,
+                              "Shadowing Studio: GitHub token", "github")
 
 
 def load_github_key():
@@ -413,12 +457,7 @@ def save_github_key(key):
     key = (key or "").strip()
     if not key:
         # Пустой токен — стираем сохранённый
-        if os.name == "nt":
-            try:
-                import ctypes
-                ctypes.windll.advapi32.CredDeleteW(GITHUB_CRED_TARGET, 1, 0)
-            except Exception:
-                pass
+        _cred_delete_target(GITHUB_CRED_TARGET)
         try:
             if GITHUB_KEY_FILE.exists():
                 GITHUB_KEY_FILE.unlink()
@@ -440,6 +479,161 @@ def save_github_key(key):
     except Exception as e:
         log_event(f"Не удалось сохранить ключ GitHub: {e}")
         return False
+
+
+def load_vault_pass():
+    """Мастер-пароль vault.json: Windows Credential Manager или переменная окружения."""
+    key = _cred_read_target(VAULT_PASS_CRED_TARGET)
+    if key:
+        return key
+    return os.environ.get("SS_VAULT_PASS", "").strip()
+
+
+def save_vault_pass(passphrase):
+    passphrase = (passphrase or "").strip()
+    if not passphrase:
+        _cred_delete_target(VAULT_PASS_CRED_TARGET)
+        return True
+    return _cred_write_target(VAULT_PASS_CRED_TARGET, passphrase,
+                              "Shadowing Studio: master password (vault.json)", "vault")
+
+
+# --- Общий vault.json: все токены под одним мастер-паролем -----------------
+def cloud_vault_keys(saved=None):
+    """Ключи, которые уезжают в зашифрованный vault.json для плеера."""
+    s = saved if isinstance(saved, dict) else load_settings()
+    return {
+        "github": load_github_key(),
+        "github_repo": s.get("github_repo") or GITHUB_DEFAULT_REPO,
+        "github_branch": s.get("github_branch") or GITHUB_DEFAULT_BRANCH,
+        "github_dir": (s.get("github_dir") or GITHUB_DEFAULT_DIR).strip("/"),
+        "deepseek": load_deepseek_key(),
+        "groq": load_groq_key(),
+        "elevenlabs": load_eleven_key(),
+    }
+
+
+def build_cloud_vault(passphrase, saved=None):
+    """Собирает зашифрованный vault.json из сохранённых на компьютере ключей."""
+    return ss_vault.build_vault_bytes(cloud_vault_keys(saved), passphrase)
+
+
+def save_local_vault(vault_bytes):
+    # Байты как есть: без перевода переводов строк (иначе файл не сравнить с GitHub)
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    tmp_path = VAULT_FILE.with_name(VAULT_FILE.name + ".tmp")
+    tmp_path.write_bytes(vault_bytes)
+    os.replace(tmp_path, VAULT_FILE)
+    return VAULT_FILE
+
+
+def rebuild_local_vault(saved=None):
+    """Пересобирает локальный vault.json, если мастер-пароль уже сохранён.
+
+    Нужен после смены любого ключа в «старых» диалогах, чтобы файл для
+    плеера не отставал. False — пароля нет или ключи не изменились.
+    """
+    passphrase = load_vault_pass()
+    if not passphrase:
+        return False
+    try:
+        data = build_cloud_vault(passphrase, saved)
+        if VAULT_FILE.exists() and VAULT_FILE.read_bytes() == data:
+            return False
+        save_local_vault(data)
+        return True
+    except Exception as e:
+        log_event(f"Не удалось пересобрать vault.json: {e}")
+        return False
+
+
+def upload_vault_on_github(token, repo, branch, folder, vault_bytes):
+    """Выгружает vault.json в docs репозитория (если файл изменился)."""
+    folder = (folder or "").strip("/")
+    path = (folder + "/" if folder else "") + VAULT_NAME
+    old = github_get_file(token, repo, branch, path)
+    if old == vault_bytes:
+        return False, "vault.json в GitHub уже актуален."
+    github_put_file(token, repo, branch, path, vault_bytes, "Ключи: vault.json")
+    return True, "vault.json выгружен в GitHub."
+
+
+def _probe_key(url, headers, timeout=20):
+    """Короткий запрос к API для проверки ключа: (True/False, текст)."""
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            if 200 <= r.status < 300:
+                return True, "OK"
+            return False, f"HTTP {r.status}"
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            return False, "ключ отклонён"
+        if e.code == 404:
+            return False, "API недоступен (404)"
+        return False, f"ошибка {e.code}"
+    except Exception:
+        return False, "нет связи"
+
+
+def check_github_key(token, repo):
+    """Проверяет GitHub-токен и доступ к репозиторию (как в диалоге выгрузки)."""
+    token = (token or "").strip()
+    if not token:
+        return False, "токен не указан"
+    repo = (repo or "").strip()
+    if not repo:
+        return False, "укажите репозиторий"
+    try:
+        login = github_check(token, repo)
+        return True, f"OK: доступ к {repo} есть ({login})"
+    except GitHubError as e:
+        return False, str(e)
+
+
+def check_deepseek_key(key):
+    key = (key or "").strip()
+    if not key:
+        return False, "ключ не указан"
+    return _probe_key("https://api.deepseek.com/models",
+                      {"Authorization": "Bearer " + key, "Accept": "application/json",
+                       "User-Agent": "ShadowingStudio"})
+
+
+def check_groq_key(key):
+    key = (key or "").strip()
+    if not key:
+        return False, "ключ не указан"
+    return _probe_key("https://api.groq.com/openai/v1/models",
+                      {"Authorization": "Bearer " + key, "Accept": "application/json",
+                       "User-Agent": "ShadowingStudio"})
+
+
+def check_eleven_key(key):
+    key = (key or "").strip()
+    if not key:
+        return False, "ключ не указан"
+    return _probe_key("https://api.elevenlabs.io/v1/models",
+                      {"xi-api-key": key, "Accept": "application/json",
+                       "User-Agent": "ShadowingStudio"})
+
+
+def verify_master_pass(passphrase):
+    """Проверка мастер-пароля: подходит ли он к локальному vault.json."""
+    passphrase = (passphrase or "").strip()
+    if not passphrase:
+        return False, "пароль не указан"
+    if not VAULT_FILE.exists():
+        return True, "задан (vault.json ещё не создан)"
+    try:
+        vault = json.loads(VAULT_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return True, "задан (vault.json не читается)"
+    try:
+        ss_vault.decrypt_vault(vault, passphrase)
+        return True, "подходит к vault.json"
+    except Exception:
+        return False, "не подходит к текущему vault.json (при сохранении файл перешифруется)"
 
 
 class GitHubError(Exception):
@@ -633,6 +827,12 @@ def update_player_on_github(token, repo, branch, folder):
              ("manifest.webmanifest",
               json.dumps(PLAYER_MANIFEST, ensure_ascii=False, indent=1).encode("utf-8"),
               "Плеер: установка на телефон")]
+    # Зашифрованный пакет с ключами едет вместе с плеером (если уже создан)
+    if VAULT_FILE.exists():
+        try:
+            files.append((VAULT_NAME, VAULT_FILE.read_bytes(), "Плеер: ключи (vault.json)"))
+        except Exception:
+            pass
     changed = []
     for name, content, message in files:
         old = github_get_file(token, repo, branch, prefix + name)
@@ -2313,31 +2513,17 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
         </div>
       </div>
 
-      <div class="set-group">
-        <div class="set-title">GitHub</div>
+      <div class="set-group" id="vault-group">
+        <div class="set-title">Cloud tokens</div>
         <div class="set-row">
-          <input class="gh-input" id="gh-token" type="password" placeholder="fine-grained token: this repo, Contents RW" autocomplete="off" spellcheck="false">
-          <button class="chip" id="gh-save">Save</button>
-          <button class="chip" id="gh-check">Check</button>
+          <button class="chip" id="vault-unlock">Unlock from vault</button>
+          <button class="chip" id="vault-forget">Forget password</button>
         </div>
-        <div class="set-hint" id="gh-status">A token is needed to delete lessons and save marks</div>
+        <div class="set-hint" id="vault-status">Tokens are kept in vault.json made on your computer.</div>
       </div>
 
       <div class="set-group">
         <div class="set-title">Practice</div>
-        <div class="set-row">
-          <input class="gh-input" id="groq-key" type="password" placeholder="Groq API key — speech recognition" autocomplete="off" spellcheck="false">
-        </div>
-        <div class="set-row">
-          <input class="gh-input" id="deepseek-key" type="password" placeholder="DeepSeek API key — feedback" autocomplete="off" spellcheck="false">
-        </div>
-        <div class="set-row">
-          <button class="chip" id="ai-keys-save">Save keys</button>
-          <button class="chip" id="ai-keys-test">Test keys</button>
-          <button class="chip" id="ai-keys-forget">Forget keys</button>
-        </div>
-        <div class="set-hint" id="ai-keys-status">Keys are stored only in this browser</div>
-        <div class="set-hint">Get keys: <a class="set-link" href="https://console.groq.com/keys" target="_blank" rel="noopener">Groq</a> · <a class="set-link" href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener">DeepSeek</a></div>
         <div class="set-row">
           <button class="chip" id="practice-soft" aria-pressed="true">Soft feedback</button>
           <button class="chip" id="practice-strict" aria-pressed="false">Strict feedback</button>
@@ -4483,53 +4669,7 @@ function paintPracticeMode() {
 }
 
 function refreshAiKeysUI() {
-  const keys = aiKeys();
-  const g = document.getElementById('groq-key');
-  const d = document.getElementById('deepseek-key');
-  if (g) g.value = keys.groq;
-  if (d) d.value = keys.deepseek;
-  const status = document.getElementById('ai-keys-status');
-  if (status) {
-    status.textContent = (keys.groq && keys.deepseek)
-      ? 'Keys are saved in this browser'
-      : 'Add both keys to get automatic feedback';
-  }
   paintPracticeMode();
-}
-
-async function probeAiKey(url, key) {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 12000);
-  try {
-    const r = await fetch(url, {
-      headers: { 'Authorization': 'Bearer ' + key },
-      signal: ctrl.signal,
-    });
-    if (r.ok) return 'OK';
-    if (r.status === 401) return 'key rejected';
-    return 'error ' + r.status;
-  } catch (e) {
-    return 'could not verify';
-  } finally {
-    clearTimeout(t);
-  }
-}
-
-// Проверка ключей по кнопке: короткий запрос к API, без расхода токенов на ответы
-async function testAiKeys() {
-  const status = document.getElementById('ai-keys-status');
-  const g = document.getElementById('groq-key').value.trim();
-  const d = document.getElementById('deepseek-key').value.trim();
-  if (!g || !d) {
-    if (status) status.textContent = 'Enter both keys first';
-    return;
-  }
-  if (status) status.textContent = 'Testing keys…';
-  const results = await Promise.all([
-    probeAiKey('https://api.groq.com/openai/v1/models', g),
-    probeAiKey('https://api.deepseek.com/models', d),
-  ]);
-  if (status) status.textContent = 'Groq: ' + results[0] + ' · DeepSeek: ' + results[1];
 }
 
 function openPractice() {
@@ -8389,6 +8529,8 @@ function openFolderPrompt(title, value, submit) {
   promptSubmit = submit;
   document.getElementById('prompt-title').textContent = title || 'Folder name';
   const input = document.getElementById('prompt-input');
+  input.type = 'text';
+  input.maxLength = 40;
   input.value = value || '';
   promptSheet.classList.add('open');
   requestAnimationFrame(() => {
@@ -8407,7 +8549,8 @@ function closePrompt() {
 
 function submitPrompt() {
   const input = document.getElementById('prompt-input');
-  const name = String(input.value || '').trim().slice(0, 40);
+  const limit = input.maxLength > 0 ? input.maxLength : 40;
+  const name = String(input.value || '').trim().slice(0, limit);
   if (!name) { input.focus(); return; }
   const fn = promptSubmit;
   promptSubmit = null;
@@ -9176,6 +9319,8 @@ async function syncFromManifest(manual) {
     await syncPlays();
     // Описания, которые не ушли в прошлый раз (офлайн/конфликт), досылаем
     await flushPendingSummaries().catch(() => {});
+    // Если vault.json на сайте обновили — подхватываем новые ключи
+    await refreshVault({}).catch(() => {});
     if (failed) {
       setSyncState('fail');
       note('Lessons not downloaded: ' + failed + ' — tap ⟳ to retry');
@@ -9327,11 +9472,6 @@ function saveGh() {
 
 function hasToken() { return !!gh.token; }
 
-function ghStatus(text) {
-  const el = document.getElementById('gh-status');
-  if (el) el.textContent = text;
-}
-
 async function ghRequest(method, path, body, keepalive) {
   const res = await fetch(GH_API + path, {
     method,
@@ -9369,20 +9509,6 @@ function ghFromLocation() {
     if (/\\.html?$/i.test(parts[0])) return;
     gh.repo = host.split('.')[0] + '/' + parts[0];
     gh.dir = 'docs';
-  }
-}
-
-async function ghCheck() {
-  if (!gh.token) { ghStatus('Paste the token first'); return; }
-  ghStatus('Checking…');
-  try {
-    const me = await ghRequest('GET', '/user');
-    if (!gh.repo) ghFromLocation();
-    if (!gh.repo) { ghStatus('Could not detect the repository — open the player from GitHub Pages'); return; }
-    await ghRequest('GET', '/repos/' + gh.repo);
-    ghStatus('OK: access to ' + gh.repo + ' granted (' + (me && me.login) + ')');
-  } catch (e) {
-    ghStatus('Failed: ' + (e.message || e));
   }
 }
 
@@ -10124,18 +10250,6 @@ document.getElementById('trash-open').addEventListener('click', () => {
   switchToBin();
 });
 
-// Токен GitHub для удаления уроков и записи пометок
-document.getElementById('gh-save').addEventListener('click', () => {
-  const input = document.getElementById('gh-token');
-  gh.token = input.value.trim();
-  if (!gh.repo) ghFromLocation();
-  saveGh();
-  input.value = '';
-  ghStatus(gh.token ? 'Token saved on this device' : 'Token removed');
-  refreshLessons();
-});
-document.getElementById('gh-check').addEventListener('click', ghCheck);
-
 // Practice: запись ответа, проверка и ключи
 document.getElementById('practice-back').addEventListener('click', closePractice);
 document.getElementById('practice-done').addEventListener('click', closePractice);
@@ -10240,25 +10354,6 @@ if (window.visualViewport) {
   });
 }
 
-document.getElementById('ai-keys-save').addEventListener('click', () => {
-  const g = document.getElementById('groq-key').value.trim();
-  const d = document.getElementById('deepseek-key').value.trim();
-  try {
-    localStorage.setItem(GROQ_KEY_STORE, g);
-    localStorage.setItem(DEEPSEEK_KEY_STORE, d);
-  } catch (e) {}
-  refreshAiKeysUI();
-});
-document.getElementById('ai-keys-test').addEventListener('click', testAiKeys);
-document.getElementById('ai-keys-forget').addEventListener('click', () => {
-  try {
-    localStorage.removeItem(GROQ_KEY_STORE);
-    localStorage.removeItem(DEEPSEEK_KEY_STORE);
-  } catch (e) {}
-  document.getElementById('groq-key').value = '';
-  document.getElementById('deepseek-key').value = '';
-  refreshAiKeysUI();
-});
 document.getElementById('practice-soft').addEventListener('click', () => {
   try { localStorage.setItem(PRACTICE_MODE_STORE, 'soft'); } catch (e) {}
   paintPracticeMode();
@@ -10268,6 +10363,173 @@ document.getElementById('practice-strict').addEventListener('click', () => {
   paintPracticeMode();
 });
 refreshAiKeysUI();
+
+// --- vault.json: все токены из десктопа под одним мастер-паролем -----------
+// Десктоп шифрует ключи (PBKDF2-SHA256 + AES-256-GCM) и кладёт vault.json
+// рядом с плеером. На новом устройстве мастер-пароль вводится один раз;
+// дальше ключи подставляются сами и обновляются, когда vault.json изменился.
+const VAULT = 'vault.json';
+const VAULT_PASS_KEY = 'ss-player:vault-pass';
+const VAULT_SEEN_KEY = 'ss-player:vault-seen';
+const VAULT_ITER = 250000;
+let vaultInfo = null;
+let vaultPrompted = false;
+
+function vaultB64(s) {
+  const bin = atob(String(s || ''));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function vaultFingerprint(v) {
+  return String(v.iter || VAULT_ITER) + ':' + String(v.salt || '') + ':' + String(v.iv || '');
+}
+
+function loadVaultPass() {
+  try { return localStorage.getItem(VAULT_PASS_KEY) || ''; } catch (e) { return ''; }
+}
+
+function saveVaultPass(p) {
+  try {
+    if (p) localStorage.setItem(VAULT_PASS_KEY, p);
+    else localStorage.removeItem(VAULT_PASS_KEY);
+  } catch (e) {}
+}
+
+function vaultSeen() {
+  try { return localStorage.getItem(VAULT_SEEN_KEY) || ''; } catch (e) { return ''; }
+}
+
+function setVaultSeen(s) {
+  try {
+    if (s) localStorage.setItem(VAULT_SEEN_KEY, s);
+    else localStorage.removeItem(VAULT_SEEN_KEY);
+  } catch (e) {}
+}
+
+async function decryptVault(vault, pass) {
+  if (!window.crypto || !crypto.subtle) throw new Error('WebCrypto is not available');
+  const salt = vaultB64(vault.salt);
+  const iv = vaultB64(vault.iv);
+  const data = vaultB64(vault.data);
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass),
+    'PBKDF2', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: salt, iterations: Number(vault.iter) || VAULT_ITER, hash: 'SHA-256' },
+    base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv }, key, data);
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+
+function refreshVaultUI(state, msg) {
+  const status = document.getElementById('vault-status');
+  if (!status) return;
+  const labels = {
+    none: 'vault.json not found — create it on your computer (Tokens → Save)',
+    unlocked: 'Tokens (GitHub, DeepSeek, Groq) are taken from vault.json',
+    locked: 'Enter the master password once — all tokens fill in automatically',
+  };
+  if (msg) { status.textContent = msg; return; }
+  if (state && labels[state]) { status.textContent = labels[state]; return; }
+  if (vaultInfo) status.textContent = labels.locked;
+}
+
+function applyVaultKeys(keys) {
+  const k = keys || {};
+  if (typeof k.github === 'string' && k.github) {
+    gh.token = k.github;
+    if (!gh.repo && k.github_repo) gh.repo = String(k.github_repo);
+    if (k.github_branch) gh.branch = String(k.github_branch);
+    if (k.github_dir) gh.dir = String(k.github_dir);
+    saveGh();
+  }
+  try {
+    if (typeof k.deepseek === 'string' && k.deepseek) localStorage.setItem(DEEPSEEK_KEY_STORE, k.deepseek);
+    if (typeof k.groq === 'string' && k.groq) localStorage.setItem(GROQ_KEY_STORE, k.groq);
+  } catch (e) {}
+  refreshAiKeysUI();
+  refreshVaultUI('unlocked');
+}
+
+async function vaultApply(vault, pass, silent) {
+  try {
+    const keys = await decryptVault(vault, pass);
+    saveVaultPass(pass);
+    applyVaultKeys(keys);
+    setVaultSeen(vaultFingerprint(vault));
+    return true;
+  } catch (e) {
+    // Сохранённый пароль перестал подходить (сменили на компьютере)
+    if (loadVaultPass() === pass) saveVaultPass('');
+    if (!silent) note('Wrong master password');
+    return false;
+  }
+}
+
+function promptVaultPass() {
+  if (!vaultInfo) return;
+  openFolderPrompt('Master password (vault.json)', '', pass => {
+    const vault = vaultInfo;
+    if (!vault || !pass) return;
+    vaultApply(vault, pass, false).then(ok => {
+      if (ok) {
+        note('Tokens unlocked from vault');
+      } else {
+        refreshVaultUI('locked', 'Wrong master password — check it in the desktop app (Tokens)');
+      }
+    });
+  });
+  const input = document.getElementById('prompt-input');
+  input.type = 'password';
+  input.maxLength = 128;
+}
+
+// Забирает vault.json. Если он тот же и ключи на месте — ничего не делает;
+// если пришёл новый и пароль уже вводили — расшифровывает сама; если пароля
+// ещё нет — один раз спрашивает (или по кнопке Unlock).
+async function refreshVault(opts) {
+  const o = opts || {};
+  let vault = null;
+  let notFound = false;
+  try {
+    const r = await fetchLesson(VAULT, '?t=' + Date.now());
+    vault = await r.json();
+  } catch (e) {
+    vault = null;
+    notFound = String((e && e.message) || '').indexOf('404') >= 0;
+  }
+  if (!vault || typeof vault !== 'object' || !vault.salt || !vault.iv || !vault.data) {
+    if (!vaultInfo && notFound) refreshVaultUI('none');
+    return false;
+  }
+  vaultInfo = vault;
+  const fp = vaultFingerprint(vault);
+  const saved = loadVaultPass();
+  const keys = aiKeys();
+  const needKeys = !gh.token || !keys.groq || !keys.deepseek;
+  const changed = fp !== vaultSeen();
+  if (!changed && !needKeys) { refreshVaultUI('unlocked'); return true; }
+  if (saved) {
+    if (await vaultApply(vault, saved, true)) return true;
+  }
+  refreshVaultUI('locked');
+  if (o.prompt || (changed && needKeys && !vaultPrompted)) {
+    vaultPrompted = true;
+    promptVaultPass();
+  }
+  return false;
+}
+
+document.getElementById('vault-unlock').addEventListener('click', () => {
+  refreshVault({ prompt: true }).catch(() => {});
+});
+document.getElementById('vault-forget').addEventListener('click', () => {
+  saveVaultPass('');
+  setVaultSeen('');
+  refreshVaultUI('locked', 'Master password forgotten on this device');
+  note('Master password forgotten on this device');
+});
 
 // Версия плеера: отпечаток сборки из <meta name="ss-build">.
 // Сравниваем со свежим player.html с сервера — так видно, что вышла новая сборка.
@@ -10492,7 +10754,6 @@ loadPlays();
 loadFolders();
 loadOutbox();
 if (!gh.repo) ghFromLocation();
-ghStatus(gh.token ? 'Token saved on this device' : 'Fine-grained token · this repo · Contents RW');
 render();
 // Авто-концентрация включена, а телефон уже лежит горизонтально
 if (state.autoFocus && landscape.matches) setFocus(true);
@@ -10502,6 +10763,8 @@ if ('serviceWorker' in navigator) {
 }
 (async () => {
   await loadLessons();
+  // Общий пакет ключей с компьютера: спросит мастер-пароль один раз
+  await refreshVault({ prompt: true }).catch(() => {});
   await syncFromManifest(false);
   let last = null;
   try { last = localStorage.getItem(LAST_KEY); } catch (e) {}
@@ -12969,6 +13232,9 @@ def run_gui(problems, dnd):
     gh_btn = ttk.Button(top, text=("GitHub: настроен" if load_github_key() else "GitHub: не настроен"),
                         command=lambda: github_settings_dialog())
     gh_btn.pack(side="right", padx=(0, 10))
+    # Все токены (GitHub, DeepSeek, Groq, ElevenLabs) и мастер-пароль — в одном окне
+    ttk.Button(top, text="Токены",
+               command=lambda: tokens_dialog()).pack(side="right", padx=(0, 10))
 
     main = frame(root, bg="app")
     main.grid(row=1, column=0, sticky="nsew", padx=24)
@@ -14044,6 +14310,7 @@ def run_gui(problems, dnd):
             nonlocal eleven_key
             eleven_key = var.get().strip()
             save_eleven_key(eleven_key)
+            rebuild_local_vault(settings)   # если мастер-пароль уже задан
             key_status.set("ключ задан" if eleven_key else "ключ не задан")
             dlg.destroy()
 
@@ -14401,6 +14668,8 @@ def run_gui(problems, dnd):
                             command=lambda: generate_summaries())
     export_menu.add_command(label="Practice: ключ и промты",
                             command=lambda: practice_settings_dialog())
+    export_menu.add_command(label="Токены и мастер-пароль (для плееров)",
+                            command=lambda: tokens_dialog())
     export_menu.add_separator()
     export_menu.add_command(label="Для VLC (mp4 + субтитры)",
                             command=lambda: export_for_vlc())
@@ -14729,6 +14998,12 @@ def run_gui(problems, dnd):
                                 cb(m[1], m[2])
                             except tk.TclError:
                                 pass
+                elif m[0] == "ui_call":
+                    # Выполнить функцию в главном потоке (результаты фоновых проверок)
+                    try:
+                        m[1]()
+                    except Exception:
+                        pass
                 elif m[0] == "player_update_done":
                     busy["mode"] = None
                     export_btn.configure(state="normal")
@@ -15607,6 +15882,7 @@ def run_gui(problems, dnd):
             settings["github_dir"] = (dir_var.get().strip() or GITHUB_DEFAULT_DIR).strip("/")
             save_settings(settings)
             save_github_key(token_var.get().strip())
+            rebuild_local_vault(settings)   # если мастер-пароль уже задан
             try:
                 gh_btn.configure(text=("GitHub: настроен" if load_github_key()
                                        else "GitHub: не настроен"))
@@ -15690,7 +15966,8 @@ def run_gui(problems, dnd):
         dlg.configure(bg=p["app"])
         dlg.transient(root)
         tk.Label(dlg, text="Ключ DeepSeek нужен только на компьютере — для генерации вопросов.\n"
-                           "Ключи Groq и DeepSeek для телефона вводятся в настройках плеера.",
+                           "Все ключи для плеера (GitHub, DeepSeek, Groq) удобнее задать в одном месте —\n"
+                           "кнопка «Токены» вверху окна; тогда на телефоне спросят только мастер-пароль.",
                  bg=p["app"], fg=p["text"], font=F_UI, anchor="w", justify="left",
                  wraplength=680).pack(fill="x", padx=18, pady=(16, 8))
         key_row = tk.Frame(dlg, bg=p["app"])
@@ -15740,6 +16017,7 @@ def run_gui(problems, dnd):
             }
             save_settings(settings)
             save_deepseek_key(key_var.get().strip())
+            rebuild_local_vault(settings)   # если мастер-пароль уже задан
 
         def restore():
             soft_text.delete("1.0", "end")
@@ -15782,6 +16060,277 @@ def run_gui(problems, dnd):
         ttk.Button(row_btns, text="По умолчанию", command=restore).pack(side="right", padx=8)
         ttk.Button(row_btns, text="Сохранить", style="Accent.TButton",
                    command=save).pack(side="right", padx=8)
+        dlg.update_idletasks()
+        try:
+            x = root.winfo_rootx() + (root.winfo_width() - dlg.winfo_reqwidth()) // 2
+            y = root.winfo_rooty() + (root.winfo_height() - dlg.winfo_reqheight()) // 3
+            dlg.geometry(f"+{max(0, x)}+{max(0, y)}")
+        except tk.TclError:
+            pass
+
+    def tokens_dialog():
+        """Все токены в одном месте + мастер-пароль для зашифрованного vault.json."""
+        import secrets as _secrets
+        p = P()
+        dlg = tk.Toplevel(root)
+        dlg.title("Токены и ключи")
+        dlg.configure(bg=p["app"])
+        dlg.resizable(False, False)
+        dlg.transient(root)
+        tk.Label(dlg, text="Все ключи — в одном месте. Они хранятся на этом компьютере, а в GitHub\n"
+                           "уезжает зашифрованный мастер-паролем vault.json. Плеер на телефоне при\n"
+                           "первом запуске спросит только мастер-пароль — ключи подставятся сами.",
+                 bg=p["app"], fg=p["text"], font=F_UI, anchor="w", justify="left",
+                 wraplength=560).pack(fill="x", padx=18, pady=(16, 10))
+        form = tk.Frame(dlg, bg=p["app"])
+        form.pack(fill="x", padx=18)
+        form.columnconfigure(1, weight=1)
+        gh_var = tk.StringVar(value=load_github_key())
+        repo_var = tk.StringVar(value=settings.get("github_repo") or GITHUB_DEFAULT_REPO)
+        branch_var = tk.StringVar(value=settings.get("github_branch") or GITHUB_DEFAULT_BRANCH)
+        dir_var = tk.StringVar(value=settings.get("github_dir") or GITHUB_DEFAULT_DIR)
+        ds_var = tk.StringVar(value=load_deepseek_key())
+        groq_var = tk.StringVar(value=load_groq_key())
+        el_var = tk.StringVar(value=load_eleven_key())
+        pass_var = tk.StringVar(value=load_vault_pass())
+        def gen_pass():
+            pass_var.set(_secrets.token_urlsafe(9))
+
+        def toggle_secret(ent, btn):
+            """Глазик: показать/скрыть содержимое поля."""
+            hidden = bool(ent.cget("show"))
+            ent.configure(show="" if hidden else "•")
+            btn.configure(style="Eye.TButton" if hidden else "EyeOn.TButton")
+
+        field_row = {"r": 0}
+        check_btns = {}
+        check_labels = {}
+
+        def fail_color():
+            return "#e05c5c" if state["theme"] == "dark" else "#c0392b"
+
+        def add_field(text, var, secret=False, check=None, buttons=()):
+            r = field_row["r"]
+            tk.Label(form, text=text, bg=p["app"], fg=p["muted"], font=F_UI,
+                     anchor="w").grid(row=r, column=0, sticky="w", pady=3)
+            ent = ttk.Entry(form, textvariable=var, show="•" if secret else "")
+            ent.grid(row=r, column=1, sticky="ew", padx=(10, 0), pady=3)
+            col = 2
+            if secret:
+                eye = ttk.Button(form, text="👁", width=3, style="Eye.TButton")
+                eye.grid(row=r, column=col, padx=(6, 0), pady=3)
+                eye.configure(command=lambda e=ent, b=eye: toggle_secret(e, b))
+                col += 1
+            for btn_text, cmd in buttons:
+                ttk.Button(form, text=btn_text, command=cmd).grid(
+                    row=r, column=col, padx=(6, 0), pady=3)
+                col += 1
+            if check:
+                btn = ttk.Button(form, text="Проверить",
+                                 command=lambda n=check: run_check(n))
+                btn.grid(row=r, column=col, padx=(6, 0), pady=3)
+                check_btns[check] = btn
+            r += 1
+            if check:
+                var_s = tk.StringVar(value="")
+                lbl = tk.Label(form, textvariable=var_s, bg=p["app"], fg=p["muted"],
+                               font=F_SMALL, anchor="w", justify="left", wraplength=460)
+                lbl.grid(row=r, column=1, columnspan=5, sticky="w", padx=(10, 0))
+                check_labels[check] = {"var": var_s, "lbl": lbl}
+                r += 1
+            field_row["r"] = r
+            return ent
+
+        check_fns = {
+            "github": check_github_key,
+            "deepseek": check_deepseek_key,
+            "groq": check_groq_key,
+            "eleven": check_eleven_key,
+            "masterpass": verify_master_pass,
+        }
+
+        def check_args(name):
+            # Значения полей читаем в главном потоке: StringVar из фонового потока
+            # читать нельзя (Tkinter ругается «main thread is not in main loop»)
+            if name == "github":
+                return (gh_var.get().strip(),
+                        repo_var.get().strip() or GITHUB_DEFAULT_REPO)
+            if name == "deepseek":
+                return (ds_var.get().strip(),)
+            if name == "groq":
+                return (groq_var.get().strip(),)
+            if name == "eleven":
+                return (el_var.get().strip(),)
+            return (pass_var.get().strip(),)
+        check_names = ("github", "deepseek", "groq", "eleven", "masterpass")
+        check_titles = {"github": "GitHub", "deepseek": "DeepSeek", "groq": "Groq",
+                        "eleven": "ElevenLabs", "masterpass": "Мастер-пароль"}
+        check_busy = {n: False for n in check_names}
+
+        def show_result(name, ok, text):
+            info = check_labels.get(name)
+            if not info:
+                return
+            try:
+                if not dlg.winfo_exists():
+                    return
+                info["var"].set(("✓ " if ok else "✗ ") + text)
+                info["lbl"].configure(fg=(p["text"] if ok else fail_color()))
+            except tk.TclError:
+                pass
+
+        def run_check(name, after=None):
+            if check_busy[name]:
+                return
+            check_busy[name] = True
+            btn = check_btns.get(name)
+            info = check_labels.get(name)
+            if info:
+                try:
+                    info["var"].set("Проверяю…")
+                    info["lbl"].configure(fg=p["muted"])
+                except tk.TclError:
+                    pass
+            if btn:
+                try:
+                    btn.configure(state="disabled")
+                except tk.TclError:
+                    pass
+
+            args = check_args(name)
+            fn = check_fns[name]
+
+            def worker():
+                try:
+                    ok, text = fn(*args)
+                except Exception as e:
+                    ok, text = False, str(e)
+
+                def done():
+                    check_busy[name] = False
+                    try:
+                        if btn and dlg.winfo_exists():
+                            btn.configure(state="normal")
+                    except tk.TclError:
+                        pass
+                    show_result(name, ok, text)
+                    if after:
+                        after(name, ok, text)
+
+                q.put(("ui_call", done))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        all_state = {"busy": False}
+
+        def check_all():
+            if all_state["busy"]:
+                return
+            all_state["busy"] = True
+            try:
+                all_btn.configure(state="disabled")
+            except tk.TclError:
+                pass
+            status.set("Проверяю все ключи…")
+            results = {}
+
+            def on_one(name, ok, text):
+                results[name] = "OK" if ok else "ошибка"
+                if len(results) < len(check_names):
+                    return
+                all_state["busy"] = False
+                try:
+                    if dlg.winfo_exists():
+                        all_btn.configure(state="normal")
+                except tk.TclError:
+                    pass
+                ok_n = sum(1 for n in check_names if results.get(n) == "OK")
+                parts = " · ".join(
+                    f"{check_titles[n]}: {results.get(n, '—')}" for n in check_names)
+                status.set(f"Проверено {ok_n} из {len(check_names)} — {parts}")
+
+            for n in check_names:
+                run_check(n, after=on_one)
+
+        add_field("GitHub-токен", gh_var, True, "github")
+        add_field("Репозиторий", repo_var)
+        add_field("Ветка", branch_var)
+        add_field("Папка", dir_var)
+        add_field("DeepSeek", ds_var, True, "deepseek")
+        add_field("Groq", groq_var, True, "groq")
+        add_field("ElevenLabs", el_var, True, "eleven")
+        add_field("Мастер-пароль", pass_var, True, "masterpass",
+                  buttons=(("Сгенерировать", gen_pass),))
+        tk.Label(dlg, text="Мастер-пароль хранится в Windows Credential Manager; в плеере его нужно один раз\n"
+                           "ввести на каждом устройстве. Если забыть пароль, vault.json не расшифровать —\n"
+                           "придётся выпустить новый (или ввести ключи в плеере вручную).",
+                 bg=p["app"], fg=p["muted"], font=F_SMALL, anchor="w", justify="left").pack(
+            fill="x", padx=18, pady=(10, 0))
+        status = tk.StringVar(value="")
+        tk.Label(dlg, textvariable=status, bg=p["app"], fg=p["muted"], font=F_SMALL,
+                 anchor="w", justify="left", wraplength=560).pack(fill="x", padx=18, pady=(8, 0))
+
+        def collect():
+            settings["github_repo"] = repo_var.get().strip() or GITHUB_DEFAULT_REPO
+            settings["github_branch"] = branch_var.get().strip() or GITHUB_DEFAULT_BRANCH
+            settings["github_dir"] = (dir_var.get().strip() or GITHUB_DEFAULT_DIR).strip("/")
+            save_settings(settings)
+            save_github_key(gh_var.get().strip())
+            save_deepseek_key(ds_var.get().strip())
+            save_groq_key(groq_var.get().strip())
+            save_eleven_key(el_var.get().strip())
+            save_vault_pass(pass_var.get().strip())
+            try:
+                gh_btn.configure(text=("GitHub: настроен" if load_github_key()
+                                       else "GitHub: не настроен"))
+            except tk.TclError:
+                pass
+
+        def save_tokens():
+            passphrase = pass_var.get().strip()
+            if not passphrase:
+                status.set("Укажите мастер-пароль (можно нажать «Сгенерировать»).")
+                return
+            collect()
+            try:
+                data = build_cloud_vault(passphrase, settings)
+                save_local_vault(data)
+            except Exception as e:
+                status.set(f"Не удалось собрать vault.json: {e}")
+                return
+            token = load_github_key()
+            if not token:
+                status.set("Ключи сохранены, vault.json собран на компьютере. Для выгрузки в GitHub "
+                           "нужен GitHub-токен.")
+                return
+            status.set("Ключи сохранены. Выгружаю vault.json в GitHub…")
+
+            def run():
+                try:
+                    changed, text = upload_vault_on_github(
+                        token, settings["github_repo"], settings["github_branch"],
+                        settings["github_dir"], data)
+                    q.put(("gh_check", True, text + " В плеере на телефоне введите мастер-пароль."))
+                except Exception as e:
+                    q.put(("gh_check", False, f"vault.json собран локально, но не выгружен: {e}"))
+
+            threading.Thread(target=run, daemon=True).start()
+
+        def on_check(ok, text):
+            try:
+                if dlg.winfo_exists():
+                    status.set(text)
+            except tk.TclError:
+                pass
+
+        dlg._gh_check = on_check
+        row_btns = tk.Frame(dlg, bg=p["app"])
+        row_btns.pack(fill="x", padx=18, pady=(12, 16))
+        all_btn = ttk.Button(row_btns, text="Проверить все", command=check_all)
+        all_btn.pack(side="left")
+        ttk.Button(row_btns, text="Закрыть", command=dlg.destroy).pack(side="right")
+        ttk.Button(row_btns, text="Сохранить", style="Accent.TButton",
+                   command=save_tokens).pack(side="right", padx=8)
         dlg.update_idletasks()
         try:
             x = root.winfo_rootx() + (root.winfo_width() - dlg.winfo_reqwidth()) // 2
