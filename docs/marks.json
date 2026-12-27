@@ -367,7 +367,8 @@
    "n": 162
   },
   "Money": {
-   "favorite": true
+   "favorite": false,
+   "folder": "fmy3f05l3el"
   },
   "Balance Isn't a Pair of Scales": {
    "folder": "",
