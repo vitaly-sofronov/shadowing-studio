@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="ss-build" content="a0be9333ab">
+<meta name="ss-build" content="bbf143d546">
 <title>Lessons</title>
 <style>
   :root {
@@ -849,6 +849,13 @@
   .menu-meta {
     text-align: center; font-size: 11px; color: var(--muted); letter-spacing: .03em;
   }
+  .menu-tags {
+    display: flex; flex-wrap: wrap; justify-content: center; gap: 6px;
+  }
+  .menu-tag {
+    padding: 2px 9px; border: 1px solid var(--line); border-radius: 999px;
+    color: var(--muted); font-size: 11px; line-height: 1.5; white-space: nowrap;
+  }
   .menu-summary {
     padding-left: 10px; border-left: 2px solid var(--accent);
     color: var(--text); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere;
@@ -1414,6 +1421,7 @@
     <div class="menu-title" id="menu-title"></div>
     <div class="menu-info" id="menu-info" hidden>
       <div class="menu-meta" id="menu-meta"></div>
+      <div class="menu-tags" id="menu-tags" hidden></div>
       <div class="menu-summary" id="menu-summary" hidden></div>
       <button class="menu-gen" id="menu-gen" type="button" hidden>Generate summary</button>
       <div class="menu-gen-hint" id="menu-gen-hint" hidden>Add a DeepSeek API key in Settings to generate summaries.</div>
@@ -5863,13 +5871,15 @@ function downloadMarks() {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
-// Подпись урока для списка: лейбл длины (SHORT/MEDIUM/LONG), а если его нет —
-// прежние длительность и число фраз («2:14 · 12»).
+// Подпись урока для списка: уровень (B1+), лейбл длины (SHORT/MEDIUM/LONG),
+// а если лейбла нет — прежние длительность и число фраз («2:14 · 12»).
 function lessonMeta(item) {
   const data = (item && item.data) || {};
+  const lvl = String(data.level || '').trim().toUpperCase();
   const label = String(data.length_label || '').trim().toLowerCase();
   if (label === 'short' || label === 'medium' || label === 'long') {
-    return label.toUpperCase();
+    const len = label.toUpperCase();
+    return lvl ? lvl + ' · ' + len : len;
   }
   const n = Array.isArray(data.phrases) ? data.phrases.length : 0;
   let d = Number(data.duration) || 0;
@@ -5878,6 +5888,7 @@ function lessonMeta(item) {
     d = Number(last && last.t1) || 0;
   }
   const parts = [];
+  if (lvl) parts.push(lvl);
   if (d > 0) parts.push(fmt(d));
   if (n) parts.push(String(n));
   return parts.join(' · ');
@@ -6153,6 +6164,8 @@ function lessonSummaryOf(item) {
 function lessonMenuMeta(item) {
   const data = (item && item.data) || {};
   const parts = [];
+  const lvl = String(data.level || '').trim().toUpperCase();
+  if (lvl) parts.push(lvl);
   const label = String(data.length_label || '').trim().toLowerCase();
   if (label === 'short' || label === 'medium' || label === 'long') {
     parts.push(label.toUpperCase());
@@ -6173,6 +6186,20 @@ function renderMenuInfo() {
   const meta = document.getElementById('menu-meta');
   meta.textContent = lessonMenuMeta(item);
   meta.hidden = !meta.textContent;
+  const tagsEl = document.getElementById('menu-tags');
+  if (tagsEl) {
+    tagsEl.textContent = '';
+    const tags = Array.isArray(item.data && item.data.tags) ? item.data.tags : [];
+    tags.forEach(t => {
+      const s = String(t || '').trim();
+      if (!s) return;
+      const chip = document.createElement('span');
+      chip.className = 'menu-tag';
+      chip.textContent = '#' + s;
+      tagsEl.appendChild(chip);
+    });
+    tagsEl.hidden = !tagsEl.childNodes.length;
+  }
   const sumEl = document.getElementById('menu-summary');
   const genBtn = document.getElementById('menu-gen');
   const hint = document.getElementById('menu-gen-hint');
@@ -6302,6 +6329,8 @@ function openPreviewSheet(key) {
   const phrases = Array.isArray(data.phrases) ? data.phrases : [];
   document.getElementById('preview-title').textContent = item.title || key;
   const parts = [];
+  const lvl = String(data.level || '').trim().toUpperCase();
+  if (lvl) parts.push(lvl);
   const label = String(data.length_label || '').toLowerCase();
   if (label === 'short' || label === 'medium' || label === 'long') {
     parts.push(label.toUpperCase());
