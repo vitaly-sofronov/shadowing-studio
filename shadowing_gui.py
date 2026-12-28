@@ -12,6 +12,7 @@ import importlib
 import importlib.util
 import io
 import json
+import math
 import os
 import queue
 import re
@@ -26,6 +27,7 @@ import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -70,6 +72,7 @@ if str(BASE) not in sys.path:
 try:
     import make_shadowing_mp3 as core
     import shadow_player as sp
+    import ss_import
     import ss_vault
     import text_prep as tp
 except Exception:
@@ -117,6 +120,12 @@ ELEVEN_MODELS = {
 ELEVEN_NO_SPEED = {"eleven_v3", "eleven_v3_conversational"}
 # Модели, которые понимают теги интонации вида "[softly]"
 ELEVEN_TAG_MODELS = {"eleven_v3"}
+# Voice Design: модели озвучки превью по описанию (по умолчанию в API — v2;
+# v4 точнее передаёт региональный акцент, поэтому пробуем старшие по очереди)
+ELEVEN_TTV_MODELS = ("eleven_ttv_v4", "eleven_ttv_v3", "eleven_multilingual_ttv_v2")
+# Страница Voice Design в веб-приложении: на free-тарифе голоса создаются только там
+ELEVEN_VOICE_DESIGN_URL = ("https://elevenlabs.io/app/voice-library"
+                           "?action=create&creationType=voiceDesign")
 ENGINES = {"Edge TTS": "edge", "ElevenLabs": "eleven"}
 DEFAULTS = {
     "theme": "dark", "engine": "Edge TTS", "voice": VOICES[0],
@@ -848,12 +857,133 @@ def update_player_on_github(token, repo, branch, folder):
                  "кнопку «Check for updates» нажимать не нужно."
 
 
+_BRIT_DESC_RE = re.compile(
+    r"\b(?:british|britain|brit|rp|london|cockney|scottish|welsh|irish|geordie|scouse|"
+    r"yorkshire|received pronunciation)\b", re.I)
+
+
+class ElevenError(Exception):
+    pass
+
+
+def _read_http_error(e):
+    """Тело ответа из HTTPError (пустая строка, если прочитать не удалось)."""
+    try:
+        return e.read().decode("utf-8", "replace")
+    except Exception:
+        return ""
+
+
+def eleven_error_text(code, body, fallback=""):
+    """Понятный текст ошибки ElevenLabs по HTTP-коду и телу ответа."""
+    detail = fallback or str(code)
+    if body:
+        try:
+            info = json.loads(body)
+            d = info.get("detail") if isinstance(info, dict) else None
+            if isinstance(d, dict):
+                detail = d.get("message") or d.get("code") or detail
+            elif isinstance(d, list) and d and isinstance(d[0], dict):
+                detail = d[0].get("msg") or detail
+            elif isinstance(d, str):
+                detail = d
+        except Exception:
+            detail = body.strip()[:300] or detail
+    low = detail.lower()
+    if code == 401:
+        return "ElevenLabs отклонил API-ключ — проверьте ключ в окне «Токены»."
+    if code == 403 and "paid plan" in low:
+        return ("На бесплатном тарифе ElevenLabs создание голоса через API закрыто — только на "
+                "платном. Создайте голос через Voice Design на сайте ElevenLabs (кнопка "
+                "«Открыть Voice Design на сайте») и нажмите «Проверить новые голоса».")
+    if code == 402 or "quota" in low or "insufficient" in low:
+        return "Не хватает кредитов ElevenLabs (на бесплатном тарифе — 10 000 в месяц)."
+    if code == 429:
+        return "Слишком много запросов к ElevenLabs — повторите через минуту."
+    return f"ElevenLabs: {detail}"
+
+
+def eleven_design_voice(api_key, description, text="", timeout=180):
+    """Voice Design: три превью голоса по текстовому описанию.
+
+    Возвращает (model_id, превью, текст_озвучки), где превью — список словарей
+    {"id", "audio" (mp3-байты), "duration"}. Модели пробуются по очереди
+    (v4 → v3 → v2). На бесплатном тарифе API отвечает 403 «только на платном» —
+    поднимается ElevenError с понятным текстом.
+    """
+    description = (description or "").strip()
+    if not description:
+        raise ElevenError("Опишите голос словами: акцент, пол, возраст, характер.")
+    base = {"voice_description": description}
+    if text:
+        base["text"] = text
+    else:
+        base["auto_generate_text"] = True
+    last = "Voice Design недоступен."
+    for model_id in ELEVEN_TTV_MODELS:
+        req = urllib.request.Request(
+            "https://api.elevenlabs.io/v1/text-to-voice/design",
+            data=json.dumps(dict(base, model_id=model_id)).encode("utf-8"), method="POST",
+            headers={"xi-api-key": api_key, "Content-Type": "application/json",
+                     "Accept": "application/json", "User-Agent": "ShadowingStudio"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                data = json.loads(r.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as e:
+            body = _read_http_error(e)
+            last = eleven_error_text(e.code, body)
+            # Отказ по ключу, тарифу или кредитам сменой модели не лечится
+            if e.code in (401, 402, 429) or (e.code == 403 and "paid plan" in body.lower()):
+                raise ElevenError(last) from None
+            continue
+        except Exception as e:
+            raise ElevenError(f"Нет связи с ElevenLabs: {getattr(e, 'reason', e)}") from None
+        previews = []
+        for pv in data.get("previews") or []:
+            gid = pv.get("generated_voice_id")
+            b64 = pv.get("audio_base_64") or ""
+            if not gid or not b64:
+                continue
+            try:
+                audio = base64.b64decode(b64)
+            except Exception:
+                continue
+            previews.append({"id": gid, "audio": audio,
+                             "duration": float(pv.get("duration_secs") or 0)})
+        if not previews:
+            raise ElevenError("ElevenLabs ответил без превью — попробуйте другое описание.")
+        return model_id, previews, data.get("text") or ""
+    raise ElevenError(last)
+
+
+def eleven_save_generated_voice(api_key, generated_voice_id, name, description,
+                                labels=None, timeout=120):
+    """Сохраняет выбранное превью Voice Design в My Voices. Возвращает объект голоса."""
+    payload = {"voice_name": name, "voice_description": description,
+               "generated_voice_id": generated_voice_id}
+    if labels:
+        payload["labels"] = labels
+    req = urllib.request.Request(
+        "https://api.elevenlabs.io/v1/text-to-voice",
+        data=json.dumps(payload).encode("utf-8"), method="POST",
+        headers={"xi-api-key": api_key, "Content-Type": "application/json",
+                 "Accept": "application/json", "User-Agent": "ShadowingStudio"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        raise ElevenError(eleven_error_text(e.code, _read_http_error(e))) from None
+    except Exception as e:
+        raise ElevenError(f"Нет связи с ElevenLabs: {getattr(e, 'reason', e)}") from None
+
+
 def fetch_british_voices(api_key, model_id=None):
     """Британские голоса, доступные через API на бесплатном тарифе.
 
-    На free-тарифе работают только premade-голоса и свои клоны. Голоса из
-    Voice Library (category professional/high_quality) API отклоняет с
-    ошибкой paid_plan_required, поэтому они не показываются.
+    На free-тарифе работают premade-голоса, свои клоны и голоса, созданные через
+    Voice Design (category «generated», в том числе на сайте ElevenLabs). Голоса
+    из Voice Library (category professional/high_quality) API отклоняет ошибкой
+    paid_plan_required, поэтому они не показываются.
     """
     req = urllib.request.Request(
         "https://api.elevenlabs.io/v1/voices",
@@ -869,7 +999,7 @@ def fetch_british_voices(api_key, model_id=None):
             continue
         # Только голоса, которые точно работают на бесплатном тарифе
         category = str(v.get("category") or "").lower()
-        if category not in ("premade", "cloned"):
+        if category not in ("premade", "cloned", "generated"):
             continue
         labels = v.get("labels") or {}
         accent = str(labels.get("accent") or "").lower()
@@ -877,7 +1007,9 @@ def fetch_british_voices(api_key, model_id=None):
         desc = str(v.get("description") or "").lower()
         is_brit = any(k in accent for k in ("british", "english", "rp", "london", "cockney",
                                              "scottish", "welsh", "irish", "received"))
-        is_brit = is_brit or lang in ("en-gb", "en_gb", "british") or "british" in desc
+        is_brit = is_brit or lang in ("en-gb", "en_gb", "british")
+        # У голосов Voice Design ярлыков может не быть — смотрим описание (это промт)
+        is_brit = is_brit or bool(_BRIT_DESC_RE.search(desc))
         if is_brit:
             key = name if name not in out else f"{name} ({vid[:4]})"
             out[key] = vid
@@ -2148,6 +2280,13 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
   .menu-meta {
     text-align: center; font-size: 11px; color: var(--muted); letter-spacing: .03em;
   }
+  .menu-tags {
+    display: flex; flex-wrap: wrap; justify-content: center; gap: 6px;
+  }
+  .menu-tag {
+    padding: 2px 9px; border: 1px solid var(--line); border-radius: 999px;
+    color: var(--muted); font-size: 11px; line-height: 1.5; white-space: nowrap;
+  }
   .menu-summary {
     padding-left: 10px; border-left: 2px solid var(--accent);
     color: var(--text); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere;
@@ -2713,6 +2852,7 @@ PLAYER_TEMPLATE = """<!DOCTYPE html>
     <div class="menu-title" id="menu-title"></div>
     <div class="menu-info" id="menu-info" hidden>
       <div class="menu-meta" id="menu-meta"></div>
+      <div class="menu-tags" id="menu-tags" hidden></div>
       <div class="menu-summary" id="menu-summary" hidden></div>
       <button class="menu-gen" id="menu-gen" type="button" hidden>Generate summary</button>
       <div class="menu-gen-hint" id="menu-gen-hint" hidden>Add a DeepSeek API key in Settings to generate summaries.</div>
@@ -7162,13 +7302,15 @@ function downloadMarks() {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
-// Подпись урока для списка: лейбл длины (SHORT/MEDIUM/LONG), а если его нет —
-// прежние длительность и число фраз («2:14 · 12»).
+// Подпись урока для списка: уровень (B1+), лейбл длины (SHORT/MEDIUM/LONG),
+// а если лейбла нет — прежние длительность и число фраз («2:14 · 12»).
 function lessonMeta(item) {
   const data = (item && item.data) || {};
+  const lvl = String(data.level || '').trim().toUpperCase();
   const label = String(data.length_label || '').trim().toLowerCase();
   if (label === 'short' || label === 'medium' || label === 'long') {
-    return label.toUpperCase();
+    const len = label.toUpperCase();
+    return lvl ? lvl + ' · ' + len : len;
   }
   const n = Array.isArray(data.phrases) ? data.phrases.length : 0;
   let d = Number(data.duration) || 0;
@@ -7177,6 +7319,7 @@ function lessonMeta(item) {
     d = Number(last && last.t1) || 0;
   }
   const parts = [];
+  if (lvl) parts.push(lvl);
   if (d > 0) parts.push(fmt(d));
   if (n) parts.push(String(n));
   return parts.join(' · ');
@@ -7452,6 +7595,8 @@ function lessonSummaryOf(item) {
 function lessonMenuMeta(item) {
   const data = (item && item.data) || {};
   const parts = [];
+  const lvl = String(data.level || '').trim().toUpperCase();
+  if (lvl) parts.push(lvl);
   const label = String(data.length_label || '').trim().toLowerCase();
   if (label === 'short' || label === 'medium' || label === 'long') {
     parts.push(label.toUpperCase());
@@ -7472,6 +7617,20 @@ function renderMenuInfo() {
   const meta = document.getElementById('menu-meta');
   meta.textContent = lessonMenuMeta(item);
   meta.hidden = !meta.textContent;
+  const tagsEl = document.getElementById('menu-tags');
+  if (tagsEl) {
+    tagsEl.textContent = '';
+    const tags = Array.isArray(item.data && item.data.tags) ? item.data.tags : [];
+    tags.forEach(t => {
+      const s = String(t || '').trim();
+      if (!s) return;
+      const chip = document.createElement('span');
+      chip.className = 'menu-tag';
+      chip.textContent = '#' + s;
+      tagsEl.appendChild(chip);
+    });
+    tagsEl.hidden = !tagsEl.childNodes.length;
+  }
   const sumEl = document.getElementById('menu-summary');
   const genBtn = document.getElementById('menu-gen');
   const hint = document.getElementById('menu-gen-hint');
@@ -7601,6 +7760,8 @@ function openPreviewSheet(key) {
   const phrases = Array.isArray(data.phrases) ? data.phrases : [];
   document.getElementById('preview-title').textContent = item.title || key;
   const parts = [];
+  const lvl = String(data.level || '').trim().toUpperCase();
+  if (lvl) parts.push(lvl);
   const label = String(data.length_label || '').toLowerCase();
   if (label === 'short' || label === 'medium' || label === 'long') {
     parts.push(label.toUpperCase());
@@ -10876,6 +11037,13 @@ def lesson_data(title, timeline):
     summary = lesson_summary_text(timeline.get("summary"))
     if summary:
         data["summary"] = summary
+    # Уровень (CEFR) и теги — для подписи в списке и карточки урока
+    level = tp.normalize_level(timeline.get("level"))
+    if level:
+        data["level"] = level
+    tags = tp.normalize_tags(timeline.get("tags"))
+    if tags:
+        data["tags"] = tags
     return data
 
 
@@ -11698,6 +11866,412 @@ def generate_lesson_summary(api_key, title, texts):
     raise RuntimeError(f"DeepSeek не дал краткое описание: {last}")
 
 
+# --- Перевод и полезные выражения к фразам (для урока из аудио и текста) ----
+TRANSLATE_SYSTEM_PROMPT = (
+    "You are a professional translator for an English listening and shadowing course. "
+    "You translate short English phrases into natural, accurate Russian."
+)
+TRANSLATE_USER_PROMPT = (
+    "Lesson: {{TITLE}}\n\nPhrases (numbered):\n{{LINES}}\n\n"
+    "Translate every phrase into natural Russian. Keep the meaning, tone and details; "
+    "do not explain or add anything. "
+    'Return only a JSON object with the same keys: {"01": "…", "02": "…"}'
+)
+NOTES_SYSTEM_PROMPT = (
+    "You are an English tutor who writes short study notes for an English listening and "
+    "shadowing course. Notes are written in Russian and point out useful expressions, "
+    "collocations, phrasal verbs or grammar in the phrase."
+)
+NOTES_USER_PROMPT = (
+    "Lesson: {{TITLE}}\n\nPhrases (numbered):\n{{LINES}}\n\n"
+    "For each phrase write 1-3 short notes about useful expressions or constructions from it. "
+    "Format each note like: «Nearly ended before it began — чуть не закончилось, прежде чем "
+    "началось. Отличная конструкция для описания почти случившегося события.» — first an exact "
+    "English expression from the phrase, then « — », then a short Russian explanation; a second "
+    "sentence is optional and only if it really helps. Mention grammar only when it is worth it. "
+    "Keep every note plain text, at most 2-3 sentences. "
+    'Return only a JSON object with the same keys: {"01": "…", "02": "…"}'
+)
+
+
+def _ss_prompt_batches(segments, max_lines=12, max_chars=1600):
+    """Порции фраз для запроса к DeepSeek: [[(ключ, "01: текст"), …], …]."""
+    batches, cur, chars = [], [], 0
+    for seg in segments:
+        text = re.sub(r"\s+", " ", str(seg.get("text") or "")).strip()
+        if not text:
+            continue
+        key = str(seg.get("id") or "").zfill(2)
+        if cur and (len(cur) >= max_lines or chars + len(text) > max_chars):
+            batches.append(cur)
+            cur, chars = [], 0
+        cur.append((key, f"{key}: {text}"))
+        chars += len(text)
+    if cur:
+        batches.append(cur)
+    return batches
+
+
+def _deepseek_key_map(api_key, system, user_prompt, keys, temperature=0.4,
+                      max_tokens=1600, max_len=None, timeout=90):
+    """Запрос к DeepSeek: JSON-объект {"01": "текст", …} для всех ключей keys."""
+    base = [{"role": "system", "content": system},
+            {"role": "user", "content": user_prompt}]
+    last = None
+    for attempt in range(2):
+        messages = list(base)
+        if attempt:
+            messages[-1] = {"role": "user", "content": user_prompt + (
+                "\n\nIMPORTANT: previous reply was not a valid JSON object with all keys "
+                f"({last}). Return only the JSON object.")}
+        raw = deepseek_chat(api_key, messages, temperature=temperature + 0.15 * attempt,
+                            max_tokens=max_tokens, timeout=timeout)
+        try:
+            obj = _json_from_text(raw)
+            if not isinstance(obj, dict):
+                raise ValueError("ответ не JSON-объект")
+            for wrap in ("translations", "notes", "items", "result", "data"):
+                if isinstance(obj.get(wrap), dict):
+                    obj = obj[wrap]
+                    break
+            out = {}
+            for k in keys:
+                v = obj.get(k)
+                if v is None:
+                    v = obj.get(str(k))
+                if isinstance(v, list):
+                    v = " ".join(str(x) for x in v)
+                elif isinstance(v, dict):
+                    v = str(v.get("text") or v.get("note") or v.get("value") or "")
+                v = re.sub(r"\s+", " ", str(v or "")).strip()
+                if not v:
+                    raise ValueError(f"нет текста для ключа {k}")
+                if max_len and len(v) > max_len:
+                    v = v[: max_len - 1].rsplit(" ", 1)[0] + "…"
+                out[k] = v
+            return out
+        except Exception as e:
+            last = e
+    raise RuntimeError(f"DeepSeek вернул неполный ответ: {last}")
+
+
+def generate_lesson_translations(api_key, segments, title="", progress=None, cancel=None):
+    """Перевод фраз урока на русский через DeepSeek → {id: перевод}."""
+    out = {}
+    for batch in _ss_prompt_batches(segments):
+        if cancel is not None and cancel.is_set():
+            raise ss_import.CancelledError()
+        keys = [k for k, _ in batch]
+        if progress:
+            progress(f"Перевод фраз {keys[0]}–{keys[-1]}…")
+        user = (TRANSLATE_USER_PROMPT.replace("{{TITLE}}", str(title or ""))
+                .replace("{{LINES}}", "\n".join(ln for _, ln in batch)))
+        out.update(_deepseek_key_map(api_key, TRANSLATE_SYSTEM_PROMPT, user, keys,
+                                     temperature=0.3, max_tokens=1200, max_len=800))
+    return out
+
+
+def generate_lesson_notes(api_key, segments, title="", progress=None, cancel=None):
+    """Полезные выражения к фразам урока через DeepSeek → {id: заметка}."""
+    out = {}
+    for batch in _ss_prompt_batches(segments, max_lines=8, max_chars=1100):
+        if cancel is not None and cancel.is_set():
+            raise ss_import.CancelledError()
+        keys = [k for k, _ in batch]
+        if progress:
+            progress(f"Полезные выражения {keys[0]}–{keys[-1]}…")
+        user = (NOTES_USER_PROMPT.replace("{{TITLE}}", str(title or ""))
+                .replace("{{LINES}}", "\n".join(ln for _, ln in batch)))
+        out.update(_deepseek_key_map(api_key, NOTES_SYSTEM_PROMPT, user, keys,
+                                     temperature=0.5, max_tokens=1600, max_len=700))
+    return out
+
+
+# --- Описание, уровень (CEFR) и теги урока (DeepSeek) ------------------------
+META_SYSTEM_PROMPT = (
+    "You are an editor for an English listening and speaking course. "
+    "You describe lessons for learners and classify their difficulty and topics."
+)
+META_USER_PROMPT = (
+    "Lesson title: {{TITLE}}\n\nLesson phrases:\n{{PHRASES}}\n\n"
+    "Do three things for this lesson:\n"
+    "1. Write a 1-2 sentence summary in plain English (B1 level): what the text is "
+    "about and its main point. Do not quote phrases verbatim.\n"
+    "2. Estimate the CEFR level of the English text: one of A2, B1, B1+, B2, C1.\n"
+    "3. Give 3-5 short topic tags in English, lowercase, 1-2 words each "
+    "(for example: \"small talk\", \"travel\", \"business\").\n"
+    'Return only a JSON object: {"summary": "...", "level": "B1+", "tags": ["...", "..."]}'
+)
+
+
+def generate_lesson_meta(api_key, title, texts):
+    """Просит DeepSeek описание, уровень и теги урока.
+
+    Возвращает {"summary": str, "level": str, "tags": [str, …]}; level и tags
+    могут быть пустыми, если модель ответила не по формату.
+    """
+    lines = []
+    for i, t in enumerate(texts or [], 1):
+        t = re.sub(r"\s+", " ", str(t)).strip()
+        if t:
+            lines.append(f"{i}. {t}")
+    if not lines:
+        raise RuntimeError("в уроке нет текста для описания")
+    user = (META_USER_PROMPT.replace("{{TITLE}}", str(title or ""))
+            .replace("{{PHRASES}}", "\n".join(lines)))
+    base = [{"role": "system", "content": META_SYSTEM_PROMPT},
+            {"role": "user", "content": user}]
+    last = None
+    for attempt in range(2):
+        messages = list(base)
+        if attempt:
+            messages[-1] = {"role": "user", "content": user + (
+                "\n\nIMPORTANT: previous reply was not valid JSON for the required "
+                f"shape ({last}). Return only the JSON object with summary, level and tags.")}
+        raw = deepseek_chat(api_key, messages, temperature=0.3 + 0.2 * attempt,
+                            max_tokens=600)
+        try:
+            obj = _json_from_text(raw)
+            if not isinstance(obj, dict):
+                raise ValueError("ответ не JSON-объект")
+            summary = lesson_summary_text(obj.get("summary"))
+            if not summary:
+                raise ValueError("пустое поле summary")
+            return {"summary": summary,
+                    "level": tp.normalize_level(obj.get("level")),
+                    "tags": tp.normalize_tags(obj.get("tags"))}
+        except Exception as e:
+            last = e
+    raise RuntimeError(f"DeepSeek не дал описание урока: {last}")
+
+
+# --- Разбивка распознанного текста на фразы для шадовинга (DeepSeek) ---
+CHUNK_WINDOW = 1200
+CHUNK_LEVEL = "B1+ → B2"
+CHUNK_SYSTEM_PROMPT = (
+    "You are an experienced English teacher who turns transcripts into shadowing "
+    "lessons for B1+ → B2 learners. You split a transcript into short chunks that "
+    "a learner can repeat aloud after the speaker, one chunk at a time."
+)
+CHUNK_USER_PROMPT = (
+    "Split the transcript into shadowing chunks for a {{LEVEL}} learner.\n\n"
+    "Rules:\n"
+    "1) Size: 8–16 words per chunk. Never more than 20 words and never fewer than 4, "
+    "except a short complete utterance (2–4 words ending with . ! ?) that may stay alone.\n"
+    "2) Each chunk must be repeatable on its own: a complete clause or a complete idea. "
+    "Do not cut inside grammatical units:\n"
+    "   - between a subject and its verb, or a verb and its complement "
+    "(object, adverb phrase, \"almost an hour\");\n"
+    "   - inside a phrasal verb (give up, look after) or a fixed expression "
+    "(take care of, as soon as);\n"
+    "   - between an article/adjective and its noun, or a number/date and its unit;\n"
+    "   - inside a name or a quoted phrase;\n"
+    "   - between a preposition and its object.\n"
+    "3) Prefer breaks at natural boundaries: sentence ends, commas, before conjunctions "
+    "(and, but, so, because, when, if, which, that…). A break may fall right BEFORE a "
+    "conjunction, never right after it: never end a chunk with a conjunction, preposition, "
+    "article or particle (and, but, or, so, because, that, which, to, of, the, a/an, with, "
+    "for, in…), and never start a chunk with a weak fragment like \"of the\", \"and then\", "
+    "\"to be\".\n"
+    "4) Long B2-style sentences: split into clauses at commas/conjunctions so that every "
+    "chunk is a complete clause of a comfortable length. Example (bad): "
+    "\"…that I was spending | almost an hour every day\" — a verb must not be torn from "
+    "its complement. Good: \"…that I was spending almost an hour every day | scrolling "
+    "through my phone…\".\n"
+    "5) Keep chunks roughly balanced: do not leave a 4-word chunk next to a 20-word chunk "
+    "when they can be joined or re-split.\n"
+    "6) Do not add, remove, reorder or change any words, punctuation or capitalization. "
+    "Only choose where to cut.\n\n"
+    "Lesson title: {{TITLE}}\n\n"
+    "Words are numbered. Transcript (word_number word):\n{{WORDS}}\n\n"
+    "Return ONLY a JSON object:\n"
+    '{"chunks":[{"start":1,"end":9},{"start":10,"end":21}]}\n'
+    "- start and end are 1-based word numbers, inclusive.\n"
+    "- Chunks go in order, do not overlap and cover every word exactly once "
+    "(first start = 1, last end = total number of words, next start = previous end + 1).\n"
+    "- No other fields."
+)
+
+
+def _numbered_words(words):
+    """Слова STT с номерами 1..N для промпта (строки по ~150 символов)."""
+    lines = []
+    cur = ""
+    for i, w in enumerate(words, 1):
+        t = re.sub(r"\s+", " ", str(w.get("text") or "")).strip()
+        part = f"{i} {t}"
+        if cur and len(cur) + len(part) + 1 > 150:
+            lines.append(cur)
+            cur = part
+        else:
+            cur = (cur + " " + part).strip()
+    if cur:
+        lines.append(cur)
+    return "\n".join(lines)
+
+
+def deepseek_word_chunks(api_key, words, level=CHUNK_LEVEL, title="", progress=None):
+    """DeepSeek разбивает нумерованные слова STT на фразы для шадовинга.
+
+    Возвращает (chunks, how): chunks — [(start, end)] с 0-based индексами на все
+    слова; how — "deepseek" | "mixed" | "local" (сколько окон удалось нейросети).
+    Большой текст (>CHUNK_WINDOW слов) режется на окна по концам предложений;
+    для окна, где модель не справилась с двух попыток, — локальный разбиватель.
+    """
+    words = [w for w in (words or []) if str(w.get("text") or "").strip()]
+    n = len(words)
+    if n == 0:
+        return [], "local"
+    windows = []
+    a = 0
+    while a < n:
+        b = min(n - 1, a + CHUNK_WINDOW - 1)
+        if b < n - 1:
+            lo = a + max(1, (b - a + 1) * 3 // 4)
+            for k in range(b, lo - 1, -1):
+                if ss_import.is_sentence_end(words[k]):
+                    b = k
+                    break
+        windows.append((a, b))
+        a = b + 1
+    out = []
+    ai_ok = 0
+    local_ok = 0
+    for wi, (a, b) in enumerate(windows, 1):
+        if progress:
+            if len(windows) > 1:
+                progress(f"DeepSeek делит текст на фразы ({wi}/{len(windows)})…")
+            else:
+                progress("DeepSeek делит текст на фразы…")
+        seg = words[a:b + 1]
+        m = len(seg)
+        base_user = (CHUNK_USER_PROMPT.replace("{{LEVEL}}", str(level))
+                     .replace("{{TITLE}}", str(title or ""))
+                     .replace("{{WORDS}}", _numbered_words(seg)))
+        chunks = None
+        err = None
+        for attempt in range(2):
+            try:
+                user = base_user
+                if attempt:
+                    user = base_user + (
+                        "\n\nIMPORTANT: previous reply was rejected: "
+                        f"{err}. Return only the JSON object with valid consecutive "
+                        f"ranges covering words 1..{m}.")
+                raw = deepseek_chat(
+                    api_key,
+                    [{"role": "system", "content": CHUNK_SYSTEM_PROMPT},
+                     {"role": "user", "content": user}],
+                    temperature=0.2 + 0.15 * attempt,
+                    max_tokens=min(4000, 200 + m * 4), timeout=120)
+                got, err = ss_import.validate_chunks(_json_from_text(raw), m)
+                if got is not None:
+                    chunks = ss_import.polish_chunks(seg, got)
+                    break
+            except Exception as e:
+                err = e
+        if chunks is None:
+            chunks = ss_import.local_chunks(seg)
+            local_ok += 1
+        else:
+            ai_ok += 1
+        for s, e in chunks:
+            out.append((a + s, a + e))
+    how = "deepseek" if local_ok == 0 else ("local" if ai_ok == 0 else "mixed")
+    return out, how
+
+
+def enrich_ss_doc(doc, deepseek_key="", do_translate=False, do_notes=False, do_ipa=False,
+                  do_meta=False, progress=None, cancel=None):
+    """Дописывает в .ss перевод, полезные выражения (DeepSeek) и Wiktionary IPA.
+
+    do_meta — ещё описание, уровень (level) и теги (tags) урока в metadata.
+    Заполняет только пустые поля: то, что уже есть в .ss, не трогается.
+    Возвращает список предупреждений (что не удалось сделать).
+    """
+    warnings = []
+    segs = [s for s in (doc.get("segments") or []) if isinstance(s, dict)]
+    title = str((doc.get("metadata") or {}).get("title") or "")
+
+    def say(msg):
+        if progress:
+            progress(msg)
+
+    def stopped():
+        return cancel is not None and cancel.is_set()
+
+    if do_ipa:
+        for i, seg in enumerate(segs, 1):
+            if stopped():
+                raise ss_import.CancelledError()
+            text = str(seg.get("text") or "").strip()
+            if not text or str(seg.get("wiktionary_ipa") or "").strip():
+                continue
+            say(f"Wiktionary IPA: {i}/{len(segs)}…")
+            try:
+                seg["wiktionary_ipa"] = generate_wiktionary_ipa(text)
+            except Exception as e:
+                warnings.append(f"IPA для фразы {i:02d}: {e}")
+
+    def pending(field):
+        return [s for s in segs
+                if str(s.get("text") or "").strip() and not str(s.get(field) or "").strip()]
+
+    if deepseek_key and do_meta:
+        meta = doc.get("metadata")
+        if not isinstance(meta, dict):
+            meta = {}
+            doc["metadata"] = meta
+        need_sum = not lesson_summary_text(meta.get("summary"))
+        need_lvl = not tp.normalize_level(meta.get("level"))
+        need_tags = not tp.normalize_tags(meta.get("tags"))
+        if need_sum or need_lvl or need_tags:
+            texts = [str(s.get("text") or "") for s in segs if str(s.get("text") or "").strip()]
+            try:
+                say("Описание, уровень и теги урока…")
+                got = generate_lesson_meta(deepseek_key, title, texts)
+                if need_sum and got.get("summary"):
+                    meta["summary"] = got["summary"]
+                if need_lvl and got.get("level"):
+                    meta["level"] = got["level"]
+                if need_tags and got.get("tags"):
+                    meta["tags"] = got["tags"]
+            except Exception as e:
+                warnings.append(f"описание, уровень и теги не сгенерированы: {e}")
+
+    if deepseek_key and do_translate:
+        todo = pending("translation")
+        if todo:
+            try:
+                mapping = generate_lesson_translations(deepseek_key, todo, title,
+                                                       progress=say, cancel=cancel)
+                for seg in todo:
+                    key = str(seg.get("id") or "").zfill(2)
+                    if mapping.get(key):
+                        seg["translation"] = mapping[key]
+            except ss_import.CancelledError:
+                raise
+            except Exception as e:
+                warnings.append(f"перевод не сгенерирован: {e}")
+
+    if deepseek_key and do_notes:
+        todo = pending("note")
+        if todo:
+            try:
+                mapping = generate_lesson_notes(deepseek_key, todo, title,
+                                                progress=say, cancel=cancel)
+                for seg in todo:
+                    key = str(seg.get("id") or "").zfill(2)
+                    if mapping.get(key):
+                        seg["note"] = mapping[key]
+            except ss_import.CancelledError:
+                raise
+            except Exception as e:
+                warnings.append(f"полезные выражения не сгенерированы: {e}")
+
+    return warnings
+
+
 def ss_summary_info(path):
     """Возвращает (заголовок, summary, тексты фраз) из файла .ss."""
     p = Path(path)
@@ -11825,7 +12399,10 @@ def synth_quiz_audio(text, engine, voice, out_path, eleven_key=None):
             core.synth_elevenlabs(text, voice, eleven_key, str(out_path))
         else:
             import edge_tts
-            asyncio.run(edge_tts.Communicate(text, voice or VOICES[0]).save(str(out_path)))
+            # У урока из готового аудио «голос» в таймингах — имя файла, а не
+            # голос Edge: такому уроку озвучиваем вопросы голосом по умолчанию
+            edge_voice = voice if voice in VOICES else VOICES[0]
+            asyncio.run(edge_tts.Communicate(text, edge_voice).save(str(out_path)))
     except Exception as e:
         raise RuntimeError(f"озвучка вопроса не удалась: {e}") from None
     if not out_path.exists() or out_path.stat().st_size < 800:
@@ -12036,10 +12613,34 @@ def build_file(chunks, extras, tts_hints, out, cfg, step, cancel):
     if empty:
         raise ValueError("пустой текст в сегментах: " + ", ".join(empty))
     n = len(chunks)
+    # Урок из готового аудио: фразы режутся из исходного файла по таймингам
+    # audio_time из .ss (синтез не нужен, движок и голос не важны)
+    src_audio = str((extras or {}).get("source_audio") or "").strip()
+    a_times = (extras or {}).get("audio_times") or {}
+    from_audio = bool(src_audio)
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
 
         async def synth():
+            if from_audio:
+                if not Path(src_audio).exists():
+                    raise RuntimeError("Не найден исходный аудиофайл: " + src_audio +
+                                       " — верните его на место или пересоздайте урок из аудио.")
+                wavs = []
+                for i, text in enumerate(chunks, 1):
+                    if cancel.is_set():
+                        raise Cancelled()
+                    seg_id = str(i).zfill(2)
+                    if seg_id not in a_times:
+                        raise ValueError(
+                            f"В .ss нет таймингов для фразы {seg_id} — пересоздайте урок из аудио.")
+                    t0, t1 = a_times[seg_id]
+                    wav = tmp / f"c{i:02d}.wav"
+                    ss_import.cut_phrase(src_audio, t0, t1, wav)
+                    core.normalize_wav(wav)
+                    wavs.append(wav)
+                    step(f"Нарезка {i}/{n}: {text[:45]}")
+                return wavs
             if not cfg.dry and cfg.engine == "edge":
                 import edge_tts
             wavs = []
@@ -12136,8 +12737,10 @@ def build_file(chunks, extras, tts_hints, out, cfg, step, cancel):
         except Exception as e:
             log_event(f"Чистая копия для {out} не собрана: {e}")
     try:
-        tl = {"version": 1, "engine": cfg.engine,
-              "voice": cfg.voice if cfg.engine == "edge" else cfg.eleven_voice_id,
+        tl = {"version": 1,
+              "engine": "audio" if from_audio else cfg.engine,
+              "voice": (Path(src_audio).stem if from_audio else
+                        (cfg.voice if cfg.engine == "edge" else cfg.eleven_voice_id)),
               "repeats": cfg.repeats, "pause": cfg.pause,
               "duration": real, "texts": list(chunks), 
               "ipa": extras.get("ipa", {}),
@@ -12147,6 +12750,8 @@ def build_file(chunks, extras, tts_hints, out, cfg, step, cancel):
               "length_label": str(extras.get("length_label") or ""),
               "word_count": int(extras.get("word_count") or 0),
               "summary": str(extras.get("summary") or ""),
+              "level": tp.normalize_level(extras.get("level")),
+              "tags": tp.normalize_tags(extras.get("tags")),
               "entries": timeline}
         atomic_write_text(sp.timeline_path(out), json.dumps(tl, ensure_ascii=False))
     except Exception as e:
@@ -13313,6 +13918,10 @@ def run_gui(problems, dnd):
     eye_btn = ttk.Button(fr, text="👁", width=5, style="Eye.TButton",
                          command=lambda: toggle_hidden())
     eye_btn.pack(side="right")
+    # Урок из готового аудио и текста: распознать речь и разметить фразы
+    import_btn = ttk.Button(fr, text="＋ Из аудио…",
+                            command=lambda: import_audio_dialog())
+    import_btn.pack(side="right", padx=(0, 6))
 
     statuses = []
 
@@ -14325,6 +14934,11 @@ def run_gui(problems, dnd):
     refresh_btn = ttk.Button(eleven_row, text="Обновить список")
     refresh_btn.grid(row=0, column=3, sticky="e", padx=(6, 0))
 
+    # Новый голос через Voice Design (на free-тарифе — только на сайте ElevenLabs)
+    vd_btn = ttk.Button(eleven_row, text="Создать голос…",
+                        command=lambda: voice_design_dialog())
+    vd_btn.grid(row=1, column=4, sticky="e", padx=(6, 0), pady=(6, 0))
+
     # Эмоции: тег audio_tags из .ss ставится перед текстом фразы
     emotions_var = tk.BooleanVar(value=bool(settings.get("eleven_emotions", False)))
     emotions_cb = CheckButton(eleven_row, "Эмоции (audio_tags)", emotions_var, P, bg_key="panel")
@@ -14417,6 +15031,1413 @@ def run_gui(problems, dnd):
         except queue.Empty:
             pass
         root.after(200, poll_voices)
+
+    def voice_design_dialog():
+        """Новый голос (Voice Design): промт → 3 превью → сохранить в My Voices."""
+        if not eleven_key:
+            warn("Сначала задайте ключ ElevenLabs — кнопка «Ключ…» или окно «Токены».")
+            return
+        p = P()
+        dlg = tk.Toplevel(root)
+        dlg.title("Создать голос (Voice Design)")
+        dlg.configure(bg=p["app"])
+        dlg.resizable(False, False)
+        dlg.transient(root)
+        tk.Label(dlg, text="Опишите голос словами — ElevenLabs сделает 3 варианта. Понравившийся\n"
+                           "сохранится в My Voices и сразу появится в списке британских голосов.\n"
+                           "На бесплатном тарифе создание через API закрыто: откройте Voice Design\n"
+                           "на сайте, сохраните голос в My Voices и нажмите «Проверить новые голоса».",
+                 bg=p["app"], fg=p["text"], font=F_UI, anchor="w", justify="left",
+                 wraplength=560).pack(fill="x", padx=18, pady=(16, 8))
+        tk.Label(dlg, text="Описание голоса", bg=p["app"], fg=p["muted"], font=F_SMALL,
+                 anchor="w").pack(fill="x", padx=18)
+        desc_box = tk.Text(dlg, height=3, wrap="word", bd=0, relief="flat", font=F_UI,
+                           padx=8, pady=6, bg=p["input"], fg=p["text"],
+                           insertbackground=p["text"], selectbackground=p["sel"],
+                           highlightthickness=1, highlightbackground=p["border"],
+                           highlightcolor=p["accent"])
+        desc_box.insert("1.0", "A clear, natural British voice with a modern RP accent, "
+                               "warm and friendly, calm conversational pace.")
+        desc_box.pack(fill="x", padx=18, pady=(2, 8))
+
+        btns1 = tk.Frame(dlg, bg=p["app"])
+        btns1.pack(fill="x", padx=18)
+        gen_btn = ttk.Button(btns1, text="Сгенерировать 3 превью (API)",
+                             command=lambda: run_design())
+        gen_btn.pack(side="left")
+        btns2 = tk.Frame(dlg, bg=p["app"])
+        btns2.pack(fill="x", padx=18, pady=(6, 0))
+        site_btn = ttk.Button(btns2, text="Открыть Voice Design на сайте",
+                              command=lambda: open_site())
+        site_btn.pack(side="left")
+        check_btn = ttk.Button(btns2, text="Проверить новые голоса",
+                               command=lambda: run_fetch())
+        check_btn.pack(side="left", padx=(8, 0))
+
+        status_var = tk.StringVar(value="")
+        status_lbl = tk.Label(dlg, textvariable=status_var, bg=p["app"], fg=p["muted"],
+                              font=F_SMALL, anchor="w", justify="left", wraplength=560)
+        status_lbl.pack(fill="x", padx=18, pady=(10, 4))
+
+        prev_frame = tk.Frame(dlg, bg=p["app"])
+        prev_frame.pack(fill="x", padx=18, pady=(2, 0))
+
+        save_row = tk.Frame(dlg, bg=p["app"])
+        save_row.pack(fill="x", padx=18, pady=(10, 0))
+        tk.Label(save_row, text="Имя голоса", bg=p["app"], fg=p["muted"],
+                 font=F_SMALL).pack(side="left")
+        name_var = tk.StringVar(value="British Voice")
+        ttk.Entry(save_row, textvariable=name_var, width=24).pack(side="left", padx=(8, 0))
+        save_btn = ttk.Button(save_row, text="Сохранить в My Voices", state="disabled",
+                              command=lambda: run_save())
+        save_btn.pack(side="left", padx=(10, 0))
+
+        bottom = tk.Frame(dlg, bg=p["app"])
+        bottom.pack(fill="x", padx=18, pady=(12, 14))
+        ttk.Button(bottom, text="Закрыть", command=dlg.destroy).pack(side="right")
+
+        qd = queue.Queue()
+        st = {"busy": False, "previews": [], "paths": [], "text": "", "desc": "",
+              "selected": -1, "pick_btns": [], "known": set(eleven_map.values())}
+
+        def set_status(text, ok=None):
+            try:
+                if not dlg.winfo_exists():
+                    return
+                status_var.set(text)
+                if ok is None:
+                    status_lbl.configure(fg=p["muted"])
+                else:
+                    fail = "#e05c5c" if state["theme"] == "dark" else "#c0392b"
+                    status_lbl.configure(fg=(p["text"] if ok else fail))
+            except tk.TclError:
+                pass
+
+        def set_busy(flag):
+            st["busy"] = flag
+            try:
+                if not dlg.winfo_exists():
+                    return
+                gen_btn.configure(state="disabled" if flag else "normal")
+                check_btn.configure(state="disabled" if flag else "normal")
+                can_save = (not flag) and st["selected"] >= 0 and bool(name_var.get().strip())
+                save_btn.configure(state="normal" if can_save else "disabled")
+            except tk.TclError:
+                pass
+
+        def pick_new_voice(name):
+            # Новый голос сразу выбираем в списке голосов правой панели
+            try:
+                if engine_var.get() == "ElevenLabs":
+                    voice_var.set(name)
+                    collect_settings()
+                    save_settings(settings)
+            except Exception:
+                pass
+
+        def render_previews():
+            for w in prev_frame.winfo_children():
+                w.destroy()
+            st["pick_btns"] = []
+            st["selected"] = -1
+            for i, pv in enumerate(st["previews"]):
+                row = tk.Frame(prev_frame, bg=p["panel"])
+                row.pack(fill="x", pady=2)
+                dur = pv.get("duration") or 0
+                title = f"Вариант {i + 1}" + (f" · {dur:.1f} с" if dur else "")
+                tk.Label(row, text=title, bg=p["panel"], fg=p["text"], font=F_UI,
+                         width=20, anchor="w").pack(side="left", padx=(8, 6), pady=4)
+                ttk.Button(row, text="▶ Прослушать",
+                           command=lambda k=i: play_preview(k)).pack(side="left", padx=(0, 6), pady=4)
+                pick = ttk.Button(row, text="Выбрать", command=lambda k=i: pick_preview(k))
+                pick.pack(side="left", pady=4)
+                st["pick_btns"].append(pick)
+            set_busy(False)
+
+        def pick_preview(i):
+            st["selected"] = i
+            for j, b in enumerate(st["pick_btns"]):
+                try:
+                    b.configure(text=("✓ Выбран" if j == i else "Выбрать"))
+                except tk.TclError:
+                    pass
+            set_busy(False)
+            msg = f"Выбран вариант {i + 1} — нажмите «Сохранить в My Voices»."
+            if st["text"]:
+                msg += f"\nПревью-текст: «{st['text']}»"
+            set_status(msg, True)
+
+        def play_preview(i):
+            if i >= len(st["paths"]):
+                return
+            key = f"vd:{st['previews'][i]['id']}"
+
+            def worker():
+                try:
+                    preview_player.play_file(key, st["paths"][i])
+                except Exception as e:
+                    qd.put(("status", f"⚠ Не удалось воспроизвести превью: {e}"))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def run_design():
+            if st["busy"]:
+                return
+            desc = desc_box.get("1.0", "end").strip()
+            if len(desc) < 8:
+                set_status("Опишите голос словами: акцент, пол, возраст, характер.", False)
+                return
+            st["desc"] = desc
+            set_busy(True)
+            set_status("Генерирую 3 варианта… это может занять 10–40 секунд.")
+
+            def worker():
+                try:
+                    model_id, previews, text = eleven_design_voice(eleven_key, desc)
+                    PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+                    paths = []
+                    for pv in previews:
+                        safe = re.sub(r"[^\w-]+", "_", pv["id"])[:40]
+                        fp = PREVIEW_DIR / f"vd_{safe}.mp3"
+                        fp.write_bytes(pv["audio"])
+                        paths.append(str(fp))
+                except Exception as e:
+                    qd.put(("design_err", str(e)))
+                    return
+                qd.put(("design_ok", model_id, previews, paths, text))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def run_save():
+            if st["busy"] or st["selected"] < 0:
+                return
+            name = name_var.get().strip()
+            if not name:
+                set_status("Введите имя голоса.", False)
+                return
+            pv = st["previews"][st["selected"]]
+            desc = st["desc"]
+            labels = {"accent": "British", "language": "en"} if _BRIT_DESC_RE.search(desc) else None
+            mid = model_id_from_label(model_var.get())
+            known = set(eleven_map.values())
+            set_busy(True)
+            set_status("Сохраняю голос в My Voices…")
+
+            def worker():
+                try:
+                    voice = eleven_save_generated_voice(eleven_key, pv["id"], name, desc,
+                                                        labels=labels)
+                except Exception as e:
+                    qd.put(("save_err", str(e)))
+                    return
+                saved_name = (voice or {}).get("name") or name
+                try:
+                    new_map, new_prev = fetch_british_voices(eleven_key, mid)
+                    new_names = [n for n, vid in new_map.items() if vid not in known]
+                except Exception:
+                    new_map, new_prev, new_names = {}, {}, []
+                qd.put(("saved", saved_name, new_map, new_prev, new_names))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def run_fetch():
+            if st["busy"]:
+                return
+            mid = model_id_from_label(model_var.get())
+            known = set(st["known"])
+            set_busy(True)
+            set_status("Обновляю список голосов ElevenLabs…")
+
+            def worker():
+                try:
+                    new_map, new_prev = fetch_british_voices(eleven_key, mid)
+                except Exception as e:
+                    qd.put(("fetch_err", f"⚠ Не удалось получить список голосов: {e}"))
+                    return
+                new_names = [n for n, vid in new_map.items() if vid not in known]
+                qd.put(("fetch_ok", new_map, new_prev, new_names))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def open_site():
+            st["known"] = set(eleven_map.values())
+            try:
+                webbrowser.open(ELEVEN_VOICE_DESIGN_URL)
+                set_status("Открыл Voice Design в браузере. Сохраните понравившийся вариант в "
+                           "My Voices, вернитесь сюда и нажмите «Проверить новые голоса».")
+            except Exception as e:
+                set_status(f"Не удалось открыть браузер: {e}", False)
+
+        def poll_dlg():
+            try:
+                if not dlg.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+            try:
+                while True:
+                    m = qd.get_nowait()
+                    if m[0] == "design_ok":
+                        st["previews"], st["paths"], st["text"] = m[2], m[3], m[4]
+                        render_previews()
+                        set_status(f"Готово: 3 варианта (модель {m[1]}). Прослушайте и выберите лучший.")
+                    elif m[0] in ("design_err", "save_err", "fetch_err"):
+                        set_busy(False)
+                        set_status(m[1], False)
+                    elif m[0] == "fetch_ok":
+                        if m[1]:
+                            apply_eleven_voices(m[1], m[2])
+                            st["known"] = set(m[1].values())
+                        new_names = m[3]
+                        if new_names and new_names[-1] in eleven_map:
+                            pick_new_voice(new_names[-1])
+                            set_status(f"✓ Новый голос «{new_names[-1]}» добавлен в список и выбран.",
+                                       True)
+                        else:
+                            set_status("Новых британских голосов не найдено. Если создали на сайте — "
+                                       "проверьте, что голос сохранён в My Voices и в описании есть "
+                                       "«British» (например: British RP accent).", False)
+                        set_busy(False)
+                    elif m[0] == "saved":
+                        saved_name, new_map, new_prev, new_names = m[1], m[2], m[3], m[4]
+                        if new_map:
+                            apply_eleven_voices(new_map, new_prev)
+                        st["known"] = set(eleven_map.values())
+                        pick = saved_name if saved_name in eleven_map else (
+                            new_names[-1] if new_names and new_names[-1] in eleven_map else "")
+                        if pick:
+                            pick_new_voice(pick)
+                            set_status(f"✓ Голос «{pick}» сохранён в My Voices и выбран в списке.", True)
+                        else:
+                            set_status(f"✓ Голос «{saved_name}» сохранён в My Voices. "
+                                       "Чтобы выбрать его, нажмите «Обновить список».", True)
+                        st["selected"] = -1
+                        for b in st["pick_btns"]:
+                            try:
+                                b.configure(text="Выбрать")
+                            except tk.TclError:
+                                pass
+                        set_busy(False)
+                    elif m[0] == "status":
+                        set_status(m[1])
+            except queue.Empty:
+                pass
+            try:
+                dlg.after(150, poll_dlg)
+            except tk.TclError:
+                pass
+
+        name_var.trace_add("write", lambda *_: set_busy(False))
+        poll_dlg()
+
+    def import_audio_dialog():
+        """Урок из готового аудио и текста: распознать речь, разметить фразы, собрать .ss."""
+        if busy["mode"]:
+            warn("Дождитесь завершения текущей операции.")
+            return
+        if not find_ffmpeg():
+            err("Не найден ffmpeg — он нужен, чтобы читать и резать аудио.")
+            return
+        p = P()
+        dlg = tk.Toplevel(root)
+        dlg.title("Урок из аудио и текста")
+        dlg.configure(bg=p["app"])
+        dlg.transient(root)
+        dlg.geometry("1000x720")
+        dlg.resizable(True, True)
+
+        audio_var = tk.StringVar()
+        text_var = tk.StringVar()
+        title_var = tk.StringVar()
+        has_ds = bool(load_deepseek_key())
+        tr_var = tk.BooleanVar(value=has_ds)
+        ipa_var = tk.BooleanVar(value=True)
+        nt_var = tk.BooleanVar(value=False)
+
+        st = {"stage": "setup", "busy": False, "cancel": threading.Event(),
+              "items": [], "segs": [], "doc": None, "audio": "", "text": "",
+              "duration": 0.0, "summary": {}, "provider": "", "review_f": None,
+              "go_back": None, "build_clicked": None}
+        qd = queue.Queue()
+
+        top = tk.Frame(dlg, bg=p["app"])
+        top.pack(fill="both", expand=True, padx=18, pady=(14, 0))
+        status_var = tk.StringVar(value="")
+        status_lbl = tk.Label(dlg, textvariable=status_var, bg=p["app"], fg=p["muted"],
+                              font=F_SMALL, anchor="w", justify="left", wraplength=900)
+        status_lbl.pack(fill="x", padx=18, pady=(8, 2))
+        pbar = ttk.Progressbar(dlg, mode="indeterminate")
+        btn_row = tk.Frame(dlg, bg=p["app"])
+        btn_row.pack(fill="x", padx=18, pady=(8, 14))
+
+        def set_status(text, ok=None):
+            try:
+                if not dlg.winfo_exists():
+                    return
+                status_var.set(text)
+                if ok is None:
+                    status_lbl.configure(fg=p["muted"])
+                else:
+                    fail = "#e05c5c" if state["theme"] == "dark" else "#c0392b"
+                    status_lbl.configure(fg=(p["text"] if ok else fail))
+            except tk.TclError:
+                pass
+
+        def set_buttons(specs):
+            for w in btn_row.winfo_children():
+                w.destroy()
+            for text, cmd, style in reversed(specs):
+                kw = {"style": style} if style else {}
+                ttk.Button(btn_row, text=text, command=cmd, **kw).pack(side="right", padx=(8, 0))
+
+        def bar_on():
+            try:
+                pbar.pack(fill="x", padx=18, pady=(0, 2))
+                pbar.start(12)
+            except tk.TclError:
+                pass
+
+        def bar_off():
+            try:
+                pbar.stop()
+                pbar.pack_forget()
+            except tk.TclError:
+                pass
+
+        # --- шаг 1: выбор файлов ---
+        setup_f = tk.Frame(top, bg=p["app"])
+        setup_f.columnconfigure(1, weight=1)
+
+        def pick_path(var, title_, types):
+            f = filedialog.askopenfilename(parent=dlg, title=title_, filetypes=types)
+            if f:
+                var.set(f)
+                # Название подставляем только для .txt: у .ss своё title в metadata
+                if (var is text_var and Path(f).suffix.lower() != ".ss"
+                        and not title_var.get().strip()):
+                    title_var.set(Path(f).stem)
+                if var is audio_var and bool(nt_var.get()) and not title_var.get().strip():
+                    title_var.set(Path(f).stem)
+
+        def add_row(r, text, var, title_, types):
+            tk.Label(setup_f, text=text, bg=p["app"], fg=p["muted"], font=F_UI,
+                     anchor="w").grid(row=r, column=0, sticky="w", pady=4)
+            ent = ttk.Entry(setup_f, textvariable=var)
+            ent.grid(row=r, column=1, sticky="ew", padx=(10, 8))
+            btn = ttk.Button(setup_f, text="Выбрать…",
+                             command=lambda: pick_path(var, title_, types))
+            btn.grid(row=r, column=2, sticky="e")
+            return ent, btn
+
+        add_row(0, "Аудио", audio_var, "Аудиофайл с голосом",
+                [("Аудио", "*.mp3 *.wav *.m4a *.aac *.ogg *.opus *.flac *.wma *.mp4 *.webm"),
+                 ("Все файлы", "*.*")])
+        text_w = add_row(1, "Текст", text_var, "Текст урока (.txt или .ss)",
+                         [("Текст и .ss", "*.txt *.text *.md *.ss"), ("Все файлы", "*.*")])
+        text_hint_lbl = tk.Label(
+            setup_f, text=".txt: каждая непустая строка — отдельная фраза; подойдёт и .ss",
+            bg=p["app"], fg=p["muted"], font=F_SMALL, anchor="w")
+        text_hint_lbl.grid(row=2, column=1, columnspan=2, sticky="w", padx=(10, 0), pady=(0, 6))
+        CheckButton(
+            setup_f,
+            "Текста нет — взять текст из распознавания (DeepSeek разобьёт на фразы)",
+            nt_var, P, bg_key="app").grid(row=3, column=0, columnspan=3, sticky="w", pady=(0, 4))
+
+        def toggle_no_text(*_):
+            nt = bool(nt_var.get())
+            state = "disabled" if nt else "normal"
+            text_w[0].configure(state=state)
+            text_w[1].configure(state=state)
+            text_hint_lbl.configure(
+                text=("текст не нужен: фразы возьмём из распознавания (делим на уровне "
+                      "B1+ → B2" + ("" if has_ds else ", без DeepSeek — по предложениям и паузам")
+                      + "); .ss сохранится рядом с аудио")
+                if nt else ".txt: каждая непустая строка — отдельная фраза; подойдёт и .ss")
+
+        nt_var.trace_add("write", toggle_no_text)
+
+        tk.Label(setup_f, text="Название", bg=p["app"], fg=p["muted"], font=F_UI,
+                 anchor="w").grid(row=4, column=0, sticky="w", pady=4)
+        ttk.Entry(setup_f, textvariable=title_var).grid(row=4, column=1, sticky="ew", padx=(10, 8))
+        tk.Label(setup_f, text="по умолчанию — имя файла", bg=p["app"], fg=p["muted"],
+                 font=F_SMALL).grid(row=4, column=2, sticky="w")
+
+        opts = tk.Frame(setup_f, bg=p["app"])
+        opts.grid(row=5, column=0, columnspan=3, sticky="w", pady=(12, 0))
+        if has_ds:
+            CheckButton(opts, "Перевод, заметки, описание и теги (DeepSeek)", tr_var, P,
+                        bg_key="app").pack(side="left")
+        else:
+            tk.Label(opts, text="Перевод, описание и теги: нужен ключ DeepSeek (окно «Токены»)",
+                     bg=p["app"], fg=p["muted"], font=F_SMALL).pack(side="left")
+        CheckButton(opts, "Wiktionary IPA", ipa_var, P, bg_key="app").pack(side="left", padx=(14, 0))
+        tk.Label(setup_f, text="Речь распознаётся через ElevenLabs Scribe (если есть ключ), иначе Groq Whisper.",
+                 bg=p["app"], fg=p["muted"], font=F_SMALL, anchor="w").grid(
+            row=6, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        setup_f.pack(fill="x")
+
+        def cancel_work():
+            try:
+                st["cancel"].set()
+            except Exception:
+                pass
+            seq_ev = st.get("seq")
+            if seq_ev is not None:
+                try:
+                    seq_ev.set()
+                except Exception:
+                    pass
+            try:
+                preview_player.stop()
+            except Exception:
+                pass
+            try:
+                dlg.destroy()
+            except tk.TclError:
+                pass
+
+        def best_close():
+            if st["busy"]:
+                cancel_work()
+            else:
+                try:
+                    dlg.destroy()
+                except tk.TclError:
+                    pass
+
+        dlg.protocol("WM_DELETE_WINDOW", best_close)
+
+        # --- шаг 2: распознавание и разметка ---
+        def start_analyze():
+            if st["busy"]:
+                return
+            audio = audio_var.get().strip().strip('"')
+            textp = text_var.get().strip().strip('"')
+            no_text = bool(nt_var.get())
+            if not audio or not Path(audio).is_file():
+                set_status("Выберите аудиофайл с голосом.", False)
+                return
+            if not no_text and (not textp or not Path(textp).is_file()):
+                set_status("Выберите текстовый файл (.txt или .ss) или отметьте «Текста нет».",
+                           False)
+                return
+            if no_text:
+                textp = str(Path(audio).with_suffix(".ss"))
+            st["audio"], st["text"] = audio, textp
+            st["busy"] = True
+            st["stage"] = "analyzing"
+            st["cancel"] = threading.Event()
+            cancel_ev = st["cancel"]
+            set_buttons([("Отменить", cancel_work, None)])
+            bar_on()
+            set_status("Читаю файлы…")
+            ekey = eleven_key
+            gkey = load_groq_key()
+            ds_key = load_deepseek_key()
+            title0 = title_var.get().strip()
+
+            def worker():
+                try:
+                    doc = None
+                    segs = []
+                    phrases = []
+                    if not no_text:
+                        doc = ss_import.load_doc(textp)
+                        segs = ss_import.doc_segments(doc)
+                        if not segs:
+                            raise ValueError("в файле нет фраз с текстом")
+                        phrases = [str(s["text"]).strip() for s in segs]
+                    qd.put(("status", "Читаю аудио…"))
+                    pcm = ss_import.decode_pcm(audio)
+                    env = ss_import.rms_envelope(pcm)
+                    duration = len(pcm) / 2.0 / ss_import.ANALYSIS_SR
+                    if cancel_ev.is_set():
+                        return
+                    words, provider = ss_import.transcribe_words(
+                        audio, eleven_key=ekey, groq_key=gkey,
+                        progress=lambda m: qd.put(("status", m)), cancel=cancel_ev)
+                    if cancel_ev.is_set():
+                        return
+                    if no_text:
+                        clean = [w for w in (words or [])
+                                 if str(w.get("text") or "").strip()]
+                        if not clean:
+                            raise ValueError("речь не распознана — слов нет")
+                        if ds_key:
+                            chunks, how = deepseek_word_chunks(
+                                ds_key, clean, title=title0,
+                                progress=lambda m: qd.put(("status", m)))
+                            if how == "deepseek":
+                                chunker = "DeepSeek (B1+ → B2)"
+                            elif how == "mixed":
+                                chunker = "DeepSeek + запасной (B1+ → B2)"
+                            else:
+                                chunker = "по предложениям и паузам"
+                        else:
+                            chunks = ss_import.local_chunks(clean)
+                            chunker = "по предложениям и паузам (нет ключа DeepSeek)"
+                        if cancel_ev.is_set():
+                            return
+                        items, summary = ss_import.items_from_chunks(clean, chunks)
+                        if not items:
+                            raise ValueError("не удалось разбить текст на фразы")
+                        qd.put(("status", "Уточняю границы по тишине…"))
+                        ss_import.refine_times(items, env, duration=duration)
+                        doc = {
+                            "format_version": "1.0",
+                            "metadata": {
+                                "title": title0 or Path(audio).stem,
+                                "source": "audio + STT",
+                                "date": time.strftime("%Y-%m-%d"),
+                            },
+                            "segments": [{"id": f"{i:02d}", "text": it["text"]}
+                                         for i, it in enumerate(items, 1)],
+                        }
+                        segs = ss_import.doc_segments(doc)
+                        qd.put(("review", doc, segs, items, summary,
+                                f"{provider} · разбивка: {chunker} · текст из распознавания",
+                                duration, env))
+                        return
+                    qd.put(("status", "Сопоставляю с текстом…"))
+                    items, summary = ss_import.align_phrases(phrases, words, cancel=cancel_ev)
+                    ss_import.refine_times(items, env, duration=duration)
+                    qd.put(("review", doc, segs, items, summary, provider, duration, env))
+                except ss_import.CancelledError:
+                    return
+                except Exception as e:
+                    qd.put(("error", str(e)))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        # --- шаг 3: экран проверки и правки границ ---
+        def show_review(doc, segs, items, summary, provider, duration, env=None):
+            st.update({"stage": "review", "doc": doc, "segs": segs, "items": items,
+                       "summary": summary, "provider": provider, "duration": duration,
+                       "env": env or [], "wave_bars": [], "wave_ids": {},
+                       "wave_win": (0.0, 1.0), "drag": None, "seq": None, "seq_btn": None,
+                       "wave_c": None})
+            try:
+                setup_f.pack_forget()
+            except tk.TclError:
+                pass
+            if st.get("review_f") is not None:
+                try:
+                    st["review_f"].destroy()
+                except Exception:
+                    pass
+            rf = tk.Frame(top, bg=p["app"])
+            st["review_f"] = rf
+            rf.pack(fill="both", expand=True)
+
+            dur_total = float(st["duration"] or 0) or 1.0
+            frame_sec = ss_import.FRAME_SEC
+            wave_ctx = 0.8
+
+            def placed(it):
+                return it.get("t0") is not None and it.get("t1") is not None
+
+            head = (f"Распознано: {provider}  ·  найдено фраз: {summary['found']} из {summary['total']}"
+                    f"  ·  лишних слов: {summary['extra_total']}")
+            tk.Label(rf, text=head, bg=p["app"], fg=p["text"], font=F_UI, anchor="w").pack(
+                fill="x", pady=(0, 6))
+
+            cols = ("on", "num", "text", "time", "match", "warn")
+            wrap = tk.Frame(rf, bg=p["app"])
+            wrap.pack(fill="both", expand=True)
+            tr = ttk.Treeview(wrap, columns=cols, show="headings", selectmode="browse", height=8)
+            heads = {"on": "✓", "num": "№", "text": "Фраза", "time": "Время, с",
+                     "match": "Совп.", "warn": "Замечания"}
+            widths = {"on": 28, "num": 34, "text": 470, "time": 118, "match": 60, "warn": 190}
+            for c in cols:
+                tr.heading(c, text=heads[c], anchor="w" if c in ("text", "warn") else "center")
+                tr.column(c, width=widths[c], stretch=(c == "text"),
+                          anchor="w" if c in ("text", "warn") else "center")
+            vsb = ttk.Scrollbar(wrap, orient="vertical", command=tr.yview)
+            tr.configure(yscrollcommand=vsb.set)
+            tr.pack(side="left", fill="both", expand=True)
+            vsb.pack(side="right", fill="y")
+
+            wave_c = tk.Canvas(rf, height=104, bg=p["input"], bd=0, highlightthickness=1,
+                               highlightbackground=p["border"], cursor="sb_h_double_arrow")
+            wave_c.pack(fill="x", pady=(8, 0))
+            st["wave_c"] = wave_c
+
+            desc_var = tk.StringVar(value="Выберите фразу в таблице.")
+            tk.Label(rf, textvariable=desc_var, bg=p["app"], fg=p["muted"], font=F_SMALL,
+                     anchor="w", justify="left").pack(fill="x", pady=(6, 0))
+
+            def warn_text(it):
+                if not it.get("found"):
+                    return "не найдено в аудио" if not placed(it) else "границы заданы вручную"
+                parts = []
+                if float(it.get("conf") or 0) < 0.6:
+                    parts.append("мало совпадений")
+                if it.get("missing_count"):
+                    parts.append("нет слов: " + ", ".join(it["missing"][:3]))
+                if it.get("extra"):
+                    parts.append(f"лишних: {it['extra']}")
+                auto = it.get("auto") or {}
+                if (placed(it) and auto.get("t0") is not None
+                        and (abs(float(it["t0"]) - float(auto["t0"])) > 1e-6
+                             or abs(float(it["t1"]) - float(auto["t1"])) > 1e-6)):
+                    parts.append("границы поправлены")
+                return "; ".join(parts)
+
+            def row_vals(i):
+                it = items[i]
+                on = "✓" if it.get("on") else ""
+                num = f"{i + 1:02d}"
+                if not placed(it):
+                    return (on, num, it["text"], "—", "—", warn_text(it))
+                conf = ("—" if not it.get("found")
+                        else f"{int(round(float(it.get('conf') or 0) * 100))}%")
+                return (on, num, it["text"],
+                        f"{float(it['t0']):.2f} – {float(it['t1']):.2f}", conf, warn_text(it))
+
+            for i, it in enumerate(items):
+                it["auto"] = {"t0": it.get("t0"), "t1": it.get("t1"),
+                              "on": bool(it.get("found"))}
+                it["on"] = bool(it.get("found"))
+                tr.insert("", "end", iid=str(i), values=row_vals(i))
+
+            # --- строки правки: время цифрами, шаг, кнопки ---
+            erow = tk.Frame(rf, bg=p["app"])
+            erow.pack(fill="x", pady=(6, 0))
+            t0_var = tk.StringVar()
+            t1_var = tk.StringVar()
+            step_var = tk.StringVar(value="50")
+            tk.Label(erow, text="Начало", bg=p["app"], fg=p["muted"], font=F_SMALL).pack(side="left")
+            e0 = ttk.Entry(erow, textvariable=t0_var, width=7)
+            e0.pack(side="left", padx=(4, 6))
+            tk.Label(erow, text="Конец", bg=p["app"], fg=p["muted"], font=F_SMALL).pack(side="left")
+            e1 = ttk.Entry(erow, textvariable=t1_var, width=7)
+            e1.pack(side="left", padx=(4, 8))
+            tk.Label(erow, text="Шаг", bg=p["app"], fg=p["muted"], font=F_SMALL).pack(side="left")
+            step_cb = ttk.Combobox(erow, textvariable=step_var, values=("10", "50", "200"),
+                                   width=4, state="readonly")
+            step_cb.pack(side="left", padx=(4, 2))
+            tk.Label(erow, text="мс", bg=p["app"], fg=p["muted"], font=F_SMALL).pack(side="left")
+
+            trow = tk.Frame(rf, bg=p["app"])
+            trow.pack(fill="x", pady=(6, 0))
+
+            # --- данные: соседи, окно волны, ограничения ---
+            def selected():
+                sel = tr.selection()
+                return int(sel[0]) if sel else None
+
+            def gap_window(i):
+                lo, hi = 0.0, dur_total
+                for j in range(i - 1, -1, -1):
+                    if placed(items[j]):
+                        lo = float(items[j]["t1"])
+                        break
+                for j in range(i + 1, len(items)):
+                    if placed(items[j]):
+                        hi = float(items[j]["t0"])
+                        break
+                if hi <= lo:
+                    hi = min(dur_total, lo + 2.0)
+                return lo, max(hi, lo + 0.4)
+
+            def wave_window(i):
+                it = items[i]
+                if placed(it):
+                    a = max(0.0, float(it["t0"]) - wave_ctx)
+                    b = min(dur_total, float(it["t1"]) + wave_ctx)
+                    if b - a < 0.5:
+                        b = min(dur_total, a + 0.5)
+                    return a, max(b, a + 0.2)
+                lo, hi = gap_window(i)
+                return lo, max(hi, lo + 0.4)
+
+            def neighbor_limits(i):
+                prev_end = 0.0
+                for j in range(i - 1, -1, -1):
+                    if placed(items[j]):
+                        prev_end = float(items[j]["t1"])
+                        break
+                next_start = dur_total
+                for j in range(i + 1, len(items)):
+                    if placed(items[j]):
+                        next_start = float(items[j]["t0"])
+                        break
+                return prev_end, next_start
+
+            def clamp_bounds(i, a, b):
+                prev_end, next_start = neighbor_limits(i)
+                a = max(prev_end, min(float(a), dur_total))
+                b = min(next_start, max(0.0, float(b)), dur_total)
+                if b < a + 0.05:
+                    b = min(next_start, dur_total, a + 0.05)
+                    if b <= a:
+                        a = max(prev_end, b - 0.05)
+                return round(a, 3), round(b, 3)
+
+            def set_one(i, which, value):
+                it = items[i]
+                prev_end, next_start = neighbor_limits(i)
+                a, b = float(it["t0"]), float(it["t1"])
+                if which == "t0":
+                    lo = max(0.0, prev_end)
+                    hi = max(lo, b - 0.05)
+                    a = min(max(float(value), lo), hi)
+                else:
+                    hi = min(dur_total, next_start)
+                    lo = min(hi, a + 0.05)
+                    b = min(max(float(value), lo), hi)
+                it["t0"], it["t1"] = round(max(0.0, a), 3), round(max(0.0, b), 3)
+
+            def x_pix(t, win, w):
+                pad = 10
+                span = max(0.05, win[1] - win[0])
+                return pad + (float(t) - win[0]) / span * (w - 2 * pad)
+
+            def t_at(x, win, w):
+                pad = 10
+                span = max(0.05, win[1] - win[0])
+                return win[0] + (float(x) - pad) / max(1.0, (w - 2 * pad)) * span
+
+            # --- волна и маркеры ---
+            def recolor_bars():
+                i = selected()
+                if i is None:
+                    return
+                it = items[i]
+                has = placed(it)
+                t0 = float(it["t0"]) if has else -1.0
+                t1 = float(it["t1"]) if has else -1.0
+                for item, tc in st.get("wave_bars") or []:
+                    try:
+                        wave_c.itemconfigure(item, fill=(p["accent_h"] if has and t0 <= tc <= t1
+                                                         else p["muted"]))
+                    except tk.TclError:
+                        pass
+
+            def draw_wave(win=None):
+                wave_c.delete("all")
+                st["wave_bars"] = []
+                st["wave_ids"] = {}
+                w = max(wave_c.winfo_width(), 220)
+                h = int(wave_c.cget("height") or 104)
+                pad = 10
+                i = selected()
+                if i is None:
+                    wave_c.create_text(w / 2, h / 2, text="Выберите фразу в таблице",
+                                       fill=p["muted"], font=F_SMALL)
+                    return
+                it = items[i]
+                env = st.get("env") or []
+                win0, win1 = win if win else wave_window(i)
+                st["wave_win"] = (float(win0), float(win1))
+                span = max(0.05, win1 - win0)
+                cy = h / 2
+                half = h / 2 - 8
+                bins = max(1, int((w - 2 * pad) / 3))
+                fa = max(0, int(win0 / frame_sec))
+                fb = min(len(env), int(math.ceil(win1 / frame_sec)) + 1)
+                vmax = 0.0
+                for k in range(fa, fb):
+                    if env[k] > vmax:
+                        vmax = env[k]
+                if vmax <= 0:
+                    vmax = 1e-6
+                bars = []
+                for b in range(bins):
+                    ta = win0 + span * b / bins
+                    tb = win0 + span * (b + 1) / bins
+                    ia = max(0, int(ta / frame_sec))
+                    ib = min(len(env), max(ia + 1, int(math.ceil(tb / frame_sec))))
+                    v = 0.0
+                    for k in range(ia, ib):
+                        if env[k] > v:
+                            v = env[k]
+                    hh = max(1.0, (v / vmax) * half)
+                    x = x_pix((ta + tb) / 2, (win0, win1), w)
+                    item = wave_c.create_line(x, cy - hh, x, cy + hh, width=2, fill=p["muted"])
+                    bars.append((item, (ta + tb) / 2.0))
+                st["wave_bars"] = bars
+                if placed(it):
+                    t0, t1 = float(it["t0"]), float(it["t1"])
+                    for name, t in (("m0", t0), ("m1", t1)):
+                        x = x_pix(t, (win0, win1), w)
+                        if x < pad - 4 or x > w - pad + 4:
+                            continue
+                        mid = wave_c.create_line(x, 3, x, h - 3, width=2, fill=p["text"])
+                        right_side = x < w - 50
+                        lbl = wave_c.create_text(
+                            x + (5 if right_side else -5), 4, text=f"{t:.2f}",
+                            anchor="nw" if right_side else "ne", fill=p["text"], font=F_SMALL)
+                        st["wave_ids"]["m" + name[1]] = mid
+                        st["wave_ids"]["l" + name[1]] = lbl
+                    recolor_bars()
+                else:
+                    wave_c.create_text(w / 2, 16, text="границы не заданы — включите фразу "
+                                       "или введите время", fill=p["muted"], font=F_SMALL)
+
+            def update_wave_markers(win=None):
+                i = selected()
+                if i is None or not placed(items[i]):
+                    return
+                it = items[i]
+                ids = st.get("wave_ids") or {}
+                win = win or st.get("wave_win") or (0.0, 1.0)
+                w = max(wave_c.winfo_width(), 220)
+                h = int(wave_c.cget("height") or 104)
+                for name, t in (("m0", float(it["t0"])), ("m1", float(it["t1"]))):
+                    mid = ids.get("m" + name[1])
+                    lbl = ids.get("l" + name[1])
+                    if mid is None:
+                        continue
+                    x = x_pix(t, win, w)
+                    try:
+                        wave_c.coords(mid, x, 3, x, h - 3)
+                        if lbl is not None:
+                            wave_c.itemconfigure(lbl, text=f"{t:.2f}")
+                            wave_c.coords(lbl, x + (5 if name == "m0" else -5), 4)
+                    except tk.TclError:
+                        pass
+                recolor_bars()
+
+            def on_wave_down(e):
+                i = selected()
+                if i is None:
+                    return
+                it = items[i]
+                if not placed(it):
+                    set_status("У фразы ещё нет границ — нажмите «Вкл/выкл» или введите время.", False)
+                    return
+                win = st.get("wave_win") or (0.0, 1.0)
+                w = max(wave_c.winfo_width(), 220)
+                x = float(e.x)
+                x0 = x_pix(float(it["t0"]), win, w)
+                x1 = x_pix(float(it["t1"]), win, w)
+                if abs(x - x0) <= abs(x - x1):
+                    which = "t0"
+                    if abs(x - x0) > 10:
+                        set_one(i, "t0", t_at(x, win, w))
+                else:
+                    which = "t1"
+                    if abs(x - x1) > 10:
+                        set_one(i, "t1", t_at(x, win, w))
+                st["drag"] = {"i": i, "which": which, "win": win}
+                refresh_light(i)
+
+            def on_wave_move(e):
+                d = st.get("drag")
+                if not d:
+                    return
+                w = max(wave_c.winfo_width(), 220)
+                x = min(max(float(e.x), 10.0), w - 10.0)
+                set_one(d["i"], d["which"], t_at(x, d["win"], w))
+                refresh_light(d["i"])
+
+            def on_wave_up(_e=None):
+                if not st.get("drag"):
+                    return
+                st["drag"] = None
+                draw_wave()
+                try:
+                    tr.focus_set()
+                except tk.TclError:
+                    pass
+
+            wave_c.bind("<Configure>", lambda _e: draw_wave())
+            wave_c.bind("<Button-1>", on_wave_down)
+            wave_c.bind("<B1-Motion>", on_wave_move)
+            wave_c.bind("<ButtonRelease-1>", on_wave_up)
+
+            # --- синхронизация полей и описания ---
+            def sync_fields():
+                i = selected()
+                st["fields_for"] = i
+                if i is None or not placed(items[i]):
+                    t0_var.set("")
+                    t1_var.set("")
+                    return
+                it = items[i]
+                t0_var.set(f"{float(it['t0']):.2f}")
+                t1_var.set(f"{float(it['t1']):.2f}")
+
+            def update_desc(*_):
+                i = selected()
+                if i is None:
+                    desc_var.set("Выберите фразу в таблице.")
+                    return
+                it = items[i]
+                if not placed(it):
+                    desc_var.set(f"Фраза {i + 1:02d}: в аудио не найдена. "
+                                 "«Вкл/выкл» или ввод времени — задать границы вручную.")
+                    return
+                parts = [f"Фраза {i + 1:02d}: {float(it['t0']):.2f}–{float(it['t1']):.2f} с"]
+                if it.get("found"):
+                    parts.append(f"совпадение {int(round(float(it.get('conf') or 0) * 100))}%")
+                else:
+                    parts.append("границы заданы вручную")
+                if it.get("missing_count"):
+                    parts.append("нет слов: " + ", ".join(it["missing"][:4]))
+                if it.get("extra"):
+                    parts.append(f"лишних слов: {it['extra']}")
+                if not it.get("on"):
+                    parts.append("(выключена)")
+                desc_var.set("  ·  ".join(parts))
+
+            def refresh_light(i):
+                if tr.exists(str(i)):
+                    tr.item(str(i), values=row_vals(i))
+                sync_fields()
+                update_desc()
+                update_wave_markers(st["drag"]["win"] if st.get("drag") else None)
+
+            def refresh_ui(i):
+                if tr.exists(str(i)):
+                    tr.item(str(i), values=row_vals(i))
+                sync_fields()
+                update_desc()
+                draw_wave()
+
+            def on_select(*_):
+                sync_fields()
+                update_desc()
+                draw_wave()
+
+            def step_ms():
+                try:
+                    v = int(float(step_var.get()))
+                except (TypeError, ValueError):
+                    v = 50
+                return max(5, min(1000, v)) / 1000.0
+
+            def nudge(which, delta):
+                i = selected()
+                if i is None:
+                    return
+                it = items[i]
+                if not placed(it):
+                    set_status("У фразы ещё нет границ — нажмите «Вкл/выкл» или введите время.",
+                               False)
+                    return
+                cur = float(it["t0"]) if which == "t0" else float(it["t1"])
+                set_one(i, which, cur + delta)
+                refresh_ui(i)
+
+            def apply_fields(_e=None):
+                # Применяем к той фразе, для которой поля были заполнены
+                # (при щелчке по таблице фокус уходит раньше, чем меняется выбор)
+                i = st.get("fields_for")
+                if i is None or not (0 <= i < len(items)):
+                    return
+                def parse(s):
+                    s = str(s).strip().replace(",", ".")
+                    if not s:
+                        return None
+                    try:
+                        return float(s)
+                    except ValueError:
+                        return None
+                a, b = parse(t0_var.get()), parse(t1_var.get())
+                if a is None or b is None:
+                    sync_fields()
+                    return
+                it = items[i]
+                a2, b2 = clamp_bounds(i, a, b)
+                it["t0"], it["t1"] = a2, b2
+                if not it.get("found") and not it.get("on"):
+                    it["on"] = True
+                refresh_ui(i)
+
+            e0.bind("<Return>", apply_fields)
+            e1.bind("<Return>", apply_fields)
+            e0.bind("<FocusOut>", apply_fields)
+            e1.bind("<FocusOut>", apply_fields)
+
+            def toggle_sel():
+                i = selected()
+                if i is None:
+                    return
+                it = items[i]
+                if it.get("on"):
+                    it["on"] = False
+                    refresh_ui(i)
+                    return
+                if not placed(it):
+                    lo, hi = gap_window(i)
+                    mid = (lo + hi) / 2.0
+                    half = min(1.0, max(0.3, (hi - lo) * 0.15))
+                    a, b = clamp_bounds(i, mid - half, mid + half)
+                    it["t0"], it["t1"] = a, b
+                    it["on"] = True
+                    refresh_ui(i)
+                    set_status(f"Фраза {i + 1:02d}: границы заданы примерно — "
+                               "поправьте маркерами или временем.", True)
+                    return
+                it["on"] = True
+                refresh_ui(i)
+
+            def reset_one(i):
+                it = items[i]
+                a = it.get("auto") or {}
+                it["t0"] = a.get("t0")
+                it["t1"] = a.get("t1")
+                it["on"] = bool(a.get("on"))
+
+            def reset_selected():
+                i = selected()
+                if i is None:
+                    return
+                reset_one(i)
+                refresh_ui(i)
+
+            def reset_all():
+                for k in range(len(items)):
+                    reset_one(k)
+                for k in range(len(items)):
+                    if tr.exists(str(k)):
+                        tr.item(str(k), values=row_vals(k))
+                sel = selected()
+                refresh_ui(sel if sel is not None else -1)
+
+            # --- прослушивание ---
+            def play_sel(with_ctx=False):
+                i = selected()
+                if i is None:
+                    return
+                it = items[i]
+                if not placed(it):
+                    set_status("У этой фразы ещё нет границ — включите её или введите время.",
+                               False)
+                    return
+                t0, t1 = float(it["t0"]), float(it["t1"])
+                if with_ctx:
+                    t0 = max(0.0, t0 - 0.6)
+                    t1 = min(dur_total, t1 + 0.6)
+                key = f"imp:{i}:{t0:.2f}:{t1:.2f}"
+                name = f"imp_slice_{int(t0 * 100)}_{int(t1 * 100)}.wav"
+                set_status(f"Слушаю фразу {i + 1:02d}" + (" с запасом…" if with_ctx else "…"))
+
+                def worker():
+                    try:
+                        PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+                        out = PREVIEW_DIR / name
+                        ss_import.cut_phrase(st["audio"], t0, t1, out)
+                        preview_player.play_file(key, str(out))
+                    except Exception as e:
+                        qd.put(("status_err", f"Не удалось прослушать: {e}"))
+
+                threading.Thread(target=worker, daemon=True).start()
+
+            def play_all():
+                ev = st.get("seq")
+                sbtn = st.get("seq_btn")
+                if ev is not None and not ev.is_set():
+                    ev.set()
+                    try:
+                        preview_player.stop()
+                    except Exception:
+                        pass
+                    if sbtn is not None:
+                        try:
+                            sbtn.configure(text="▶ Всё подряд")
+                        except tk.TclError:
+                            pass
+                    return
+                idxs = [k for k, it in enumerate(items) if it.get("on") and placed(it)]
+                if not idxs:
+                    set_status("Нет включённых фраз с границами.", False)
+                    return
+                ev = threading.Event()
+                st["seq"] = ev
+                if sbtn is not None:
+                    try:
+                        sbtn.configure(text="■ Стоп")
+                    except tk.TclError:
+                        pass
+
+                def worker():
+                    try:
+                        for n, k in enumerate(idxs, 1):
+                            if ev.is_set():
+                                break
+                            it = items[k]
+                            t0, t1 = float(it["t0"]), float(it["t1"])
+                            PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+                            out = PREVIEW_DIR / f"imp_seq_{n:02d}.wav"
+                            ss_import.cut_phrase(st["audio"], t0, t1, out)
+                            if ev.is_set():
+                                break
+                            key = f"impseq:{n}"
+                            preview_player.play_file(key, str(out))
+                            qd.put(("status", f"▶ Всё подряд: {n} из {len(idxs)} — фраза {k + 1:02d}"))
+                            deadline = time.time() + (t1 - t0) + 4.0
+                            while time.time() < deadline and not ev.is_set():
+                                if not preview_player.is_playing(key):
+                                    break
+                                time.sleep(0.05)
+                            if ev.is_set():
+                                break
+                            time.sleep(0.25)
+                        else:
+                            qd.put(("status", "▶ Всё подряд: послушали все фразы."))
+                    except Exception as e:
+                        qd.put(("status_err", f"Не удалось проиграть: {e}"))
+                    finally:
+                        qd.put(("seq_done",))
+
+                threading.Thread(target=worker, daemon=True).start()
+
+            def stop_playback():
+                ev = st.get("seq")
+                if ev is not None:
+                    ev.set()
+                try:
+                    preview_player.stop()
+                except Exception:
+                    pass
+
+            # --- клавиши ---
+            def on_space(_e=None):
+                toggle_sel()
+                return "break"
+
+            def on_enter(_e=None):
+                play_sel(False)
+                return "break"
+
+            def hot(which, sign):
+                def h(_e=None):
+                    nudge(which, sign * step_ms())
+                    return "break"
+                return h
+
+            tr.bind("<<TreeviewSelect>>", on_select)
+            tr.bind("<space>", on_space)
+            tr.bind("<Return>", on_enter)
+            for keys, fn in ((("<bracketleft>", "<Cyrillic_ha>"), hot("t0", -1)),
+                             (("<bracketright>", "<Cyrillic_hardsign>"), hot("t0", 1)),
+                             (("<comma>", "<Cyrillic_be>"), hot("t1", -1)),
+                             (("<period>", "<Cyrillic_yu>"), hot("t1", 1))):
+                for ks in keys:
+                    tr.bind(ks, fn)
+
+            def act(fn):
+                def w():
+                    fn()
+                    try:
+                        tr.focus_set()
+                    except tk.TclError:
+                        pass
+                return w
+
+            for btext, fn in (("Нач −", lambda: nudge("t0", -step_ms())),
+                              ("Нач +", lambda: nudge("t0", step_ms())),
+                              ("Кон −", lambda: nudge("t1", -step_ms())),
+                              ("Кон +", lambda: nudge("t1", step_ms())),
+                              ("Вкл/выкл", toggle_sel),
+                              ("↺ К авто", reset_selected)):
+                ttk.Button(erow, text=btext, command=act(fn)).pack(side="left", padx=(6, 0))
+            ttk.Button(erow, text="↺ Все", command=act(reset_all)).pack(side="left", padx=(6, 0))
+
+            seq_btn = ttk.Button(trow, text="▶ Всё подряд", command=act(play_all))
+            st["seq_btn"] = seq_btn
+            ttk.Button(trow, text="▶ Слушать", command=act(lambda: play_sel(False))).pack(
+                side="left", padx=(0, 6))
+            ttk.Button(trow, text="▶ С запасом", command=act(lambda: play_sel(True))).pack(
+                side="left", padx=(0, 6))
+            seq_btn.pack(side="left", padx=(0, 10))
+            tk.Label(trow, text="клавиши: ↑↓ выбор · [ ] начало · , . конец · Пробел вкл/выкл · "
+                                "Enter слушать",
+                     bg=p["app"], fg=p["muted"], font=F_SMALL).pack(side="left")
+
+            def go_back():
+                if st["busy"]:
+                    return
+                stop_playback()
+                try:
+                    rf.destroy()
+                except Exception:
+                    pass
+                st["review_f"] = None
+                st["stage"] = "setup"
+                setup_f.pack(fill="x")
+                set_buttons([("Отмена", dlg.destroy, None),
+                             ("Распознать и разметить", start_analyze, "Accent.TButton")])
+                set_status("")
+
+            def build_clicked():
+                if st["busy"]:
+                    return
+                kept = [{"seg": segs[i], "t0": items[i]["t0"], "t1": items[i]["t1"]}
+                        for i in range(len(items))
+                        if items[i].get("on") and placed(items[i])]
+                if not kept:
+                    set_status("Не выбрано ни одной фразы — включите хотя бы одну.", False)
+                    return
+                stop_playback()
+                doc = ss_import.finalize_doc(st["doc"], kept)
+                meta = doc.get("metadata")
+                if not isinstance(meta, dict):
+                    meta = {}
+                    doc["metadata"] = meta
+                title = (title_var.get().strip() or str(meta.get("title") or "")
+                         or Path(st["text"]).stem)
+                meta["title"] = title
+                text_path = Path(st["text"])
+                if text_path.suffix.lower() == ".ss":
+                    out_ss = text_path
+                    need_confirm = False
+                else:
+                    out_ss = text_path.with_suffix(".ss")
+                    need_confirm = out_ss.exists()
+                # Путь к исходному аудио — относительно папки .ss, чтобы урок
+                # можно было переносить; на другой диск — абсолютный
+                audio_abs = Path(st["audio"]).resolve()
+                try:
+                    rel = os.path.relpath(audio_abs, out_ss.parent.resolve())
+                    meta["source_audio"] = rel.replace("\\", "/")
+                except ValueError:
+                    meta["source_audio"] = str(audio_abs)
+                if need_confirm:
+                    ok = ask_confirm(dlg, P(), f"Файл {out_ss.name} уже существует. Заменить его?",
+                                     "Урок из аудио")
+                    if not ok:
+                        return
+                do_tr = bool(tr_var.get())
+                do_notes = do_tr
+                do_ipa = bool(ipa_var.get())
+                ds_key = load_deepseek_key()
+                st["busy"] = True
+                st["stage"] = "building"
+                st["cancel"] = threading.Event()
+                cancel_ev = st["cancel"]
+                set_buttons([("Отменить", cancel_work, None)])
+                bar_on()
+                set_status("Готовлю текст урока…")
+
+                def worker():
+                    try:
+                        warnings = []
+                        if do_tr and not ds_key:
+                            warnings.append("перевод, заметки, описание и теги пропущены: "
+                                            "нет ключа DeepSeek")
+                            if do_ipa:
+                                warnings += enrich_ss_doc(
+                                    doc, do_ipa=True,
+                                    progress=lambda m: qd.put(("status", m)), cancel=cancel_ev)
+                        elif do_tr or do_ipa:
+                            warnings += enrich_ss_doc(
+                                doc, deepseek_key=ds_key if do_tr else "",
+                                do_translate=do_tr, do_notes=do_notes, do_ipa=do_ipa,
+                                do_meta=do_tr,
+                                progress=lambda m: qd.put(("status", m)), cancel=cancel_ev)
+                        if cancel_ev.is_set():
+                            return
+                        qd.put(("status", "Записываю .ss…"))
+                        atomic_write_text(out_ss, json.dumps(doc, ensure_ascii=False, indent=2),
+                                          backup=out_ss.exists())
+                        qd.put(("built", str(out_ss), warnings))
+                    except ss_import.CancelledError:
+                        return
+                    except Exception as e:
+                        qd.put(("error", str(e)))
+
+                threading.Thread(target=worker, daemon=True).start()
+
+            st["go_back"] = go_back
+            st["build_clicked"] = build_clicked
+            set_buttons([("← Назад", go_back, None),
+                         ("Отмена", dlg.destroy, None),
+                         ("Собрать урок", build_clicked, "Accent.TButton")])
+            set_status("Проверьте границы: таблица, волна с маркерами, кнопки или время цифрами.")
+
+            # Первая фраза выбрана сразу — волна видна без лишнего клика
+            if items:
+                tr.selection_set("0")
+                on_select()
+                tr.focus_set()
+
+        def finish_import(ss_path, warnings):
+            try:
+                dlg.destroy()
+            except tk.TclError:
+                pass
+            for w in warnings or []:
+                log_line("⚠ " + w)
+            add_paths([ss_path])
+            idx = -1
+            for k, f in enumerate(files):
+                try:
+                    if Path(f) == Path(ss_path):
+                        idx = k
+                        break
+                except Exception:
+                    continue
+            refresh_list()
+            if idx < 0:
+                return
+            try:
+                tree.selection_set(str(idx))
+            except tk.TclError:
+                pass
+            log_line(f"≡ {Path(ss_path).name}: урок из аудио — собираю озвучку")
+            start([idx])
+
+        def poll_dlg():
+            try:
+                if not dlg.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+            try:
+                while True:
+                    m = qd.get_nowait()
+                    if m[0] == "status":
+                        set_status(m[1])
+                    elif m[0] == "status_err":
+                        set_status(m[1], False)
+                    elif m[0] == "seq_done":
+                        ev2 = st.get("seq")
+                        if ev2 is not None:
+                            try:
+                                ev2.set()
+                            except Exception:
+                                pass
+                        st["seq"] = None
+                        sb = st.get("seq_btn")
+                        if sb is not None:
+                            try:
+                                sb.configure(text="▶ Всё подряд")
+                            except tk.TclError:
+                                pass
+                    elif m[0] == "error":
+                        st["busy"] = False
+                        bar_off()
+                        if st["stage"] == "building" and st.get("go_back"):
+                            st["stage"] = "review"
+                            set_buttons([("← Назад", st["go_back"], None),
+                                         ("Отмена", dlg.destroy, None),
+                                         ("Собрать урок", st["build_clicked"], "Accent.TButton")])
+                        else:
+                            st["stage"] = "setup"
+                            setup_f.pack(fill="x")
+                            set_buttons([("Отмена", dlg.destroy, None),
+                                         ("Распознать и разметить", start_analyze, "Accent.TButton")])
+                        set_status(m[1], False)
+                    elif m[0] == "review":
+                        st["busy"] = False
+                        bar_off()
+                        show_review(*m[1:])
+                    elif m[0] == "built":
+                        finish_import(m[1], m[2])
+            except queue.Empty:
+                pass
+            try:
+                dlg.after(150, poll_dlg)
+            except tk.TclError:
+                pass
+
+        set_buttons([("Отмена", dlg.destroy, None),
+                     ("Распознать и разметить", start_analyze, "Accent.TButton")])
+        poll_dlg()
 
     def poll_previews():
         try:
@@ -14645,6 +16666,9 @@ def run_gui(problems, dnd):
     _mp = P()
     export_menu = tk.Menu(root, tearoff=0, bg=_mp["panel"], fg=_mp["text"],
                           activebackground=_mp["accent"], activeforeground=_mp["white"], bd=0)
+    export_menu.add_command(label="Урок из аудио и текста…",
+                            command=lambda: import_audio_dialog())
+    export_menu.add_separator()
     export_menu.add_command(label="Собрать аудио для всех",
                             command=lambda: start(None))
     export_menu.add_command(label="Собрать аудио для выбранных",

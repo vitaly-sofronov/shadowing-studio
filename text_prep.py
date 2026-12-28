@@ -37,6 +37,33 @@ def read_text_any(path):
     return _decode(Path(path).read_bytes())
 
 
+# Уровень урока (CEFR) и теги — необязательные подсказки из metadata
+LESSON_LEVELS = ("A1", "A2", "B1", "B1+", "B2", "C1", "C2")
+
+
+def normalize_level(value):
+    """Уровень урока: A2 / B1 / B1+ / B2 / C1 … ('' — если значение не подходит)."""
+    s = "".join(str(value or "").split()).upper()
+    return s if s in LESSON_LEVELS else ""
+
+
+def normalize_tags(value):
+    """Теги урока: до 5 коротких строк в нижнем регистре без повторов."""
+    if isinstance(value, str):
+        value = value.split(",")
+    if not isinstance(value, (list, tuple)):
+        return []
+    out = []
+    for t in value:
+        t = " ".join(str(t or "").split()).lower().strip(" .,;:#")
+        if not t or len(t) > 32 or t in out:
+            continue
+        out.append(t)
+        if len(out) >= 5:
+            break
+    return out
+
+
 # --------------------------------------------------------------------------
 # Разбор .ss (JSON)
 # --------------------------------------------------------------------------
@@ -55,6 +82,7 @@ def parse_ss_file(raw_text):
         note_dict = {}
         tts_dict = {}
         tags_dict = {}
+        time_dict = {}
 
         for i, seg in enumerate(segments, 1):
             # Доп. данные храним по порядковому номеру (01, 02, …), а не по полю id:
@@ -76,6 +104,15 @@ def parse_ss_file(raw_text):
             tag = str(seg.get("audio_tags") or "").strip()
             if tag:
                 tags_dict[seg_id] = tag
+            # Урок из готового аудио: границы фразы в исходном файле (секунды)
+            at = seg.get("audio_time")
+            if isinstance(at, (list, tuple)) and len(at) >= 2:
+                try:
+                    a, b = float(at[0]), float(at[1])
+                    if b > a >= 0:
+                        time_dict[seg_id] = (a, b)
+                except (TypeError, ValueError):
+                    pass
 
         # Метаданные текста: лейбл длины (short/medium/long) и число слов.
         # В плеере вместо времени и числа фраз показывается этот лейбл.
@@ -90,6 +127,11 @@ def parse_ss_file(raw_text):
         except (TypeError, ValueError):
             words = 0
         summary = " ".join(str(meta.get("summary") or "").split())
+        # Исходный аудиофайл урока-импорта (если урок собран из готовой записи)
+        source_audio = str(meta.get("source_audio") or "").strip()
+        # Уровень (CEFR) и теги урока — подсказки для списка в плеере
+        level = normalize_level(meta.get("level"))
+        tags = normalize_tags(meta.get("tags"))
 
         extras = {
             "ipa": ipa_dict,
@@ -97,9 +139,13 @@ def parse_ss_file(raw_text):
             "translation": trans_dict,
             "notes": note_dict,
             "audio_tags": tags_dict,
+            "audio_times": time_dict,
+            "source_audio": source_audio,
             "length_label": label,
             "word_count": max(0, words),
-            "summary": summary
+            "summary": summary,
+            "level": level,
+            "tags": tags
         }
         return chunks, extras, tts_dict
     except Exception:
@@ -114,6 +160,11 @@ def load_ss(path):
     chunks, extras, tts_hints = parse_ss_file(raw)
     if not chunks:
         raise ValueError("в файле нет сегментов .ss")
+    # source_audio импорт пишет относительно папки .ss (чтобы урок можно было
+    # переносить); старые .ss с абсолютным путём оставляем как есть.
+    src = str(extras.get("source_audio") or "").strip()
+    if src and not Path(src).is_absolute():
+        extras["source_audio"] = str((Path(path).resolve().parent / src).resolve())
     return chunks, extras, tts_hints
 
 
