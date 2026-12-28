@@ -1,0 +1,85 @@
+{
+ "version": 2,
+ "lesson": "Hold Your Own",
+ "title": "Hold Your Own",
+ "stamp": 1798483853,
+ "n": 69,
+ "engine": "audio",
+ "voice": "Hold Your Own",
+ "questions": [
+  {
+   "id": "q1",
+   "type": "gist",
+   "text": "What is the main message of the lesson about how we should deal with our lives and feelings?",
+   "audio": "q1.mp3",
+   "points": [
+    "We should hold onto ourselves and what we feel",
+    "We should stop craving things to feel complete",
+    "We should accept things and let them be"
+   ],
+   "phrases": [
+    3,
+    10,
+    50,
+    68
+   ],
+   "model": "The main message is that we should hold our own and stay connected to what we really feel. Instead of chasing things to feel whole, we should stop craving and accept life as it is.",
+   "model_audio": "a1.mp3"
+  },
+  {
+   "id": "q2",
+   "type": "detail",
+   "text": "According to the text, what happens to the wolves that hunt you if you love them right?",
+   "audio": "q2.mp3",
+   "points": [
+    "They become dogs that bring your slippers",
+    "They will kiss you when they come to bite",
+    "You learn to know the wolves that hunt you"
+   ],
+   "phrases": [
+    37,
+    38,
+    39
+   ],
+   "model": "The text says you should know the wolves that hunt you, because in time they will become the dogs that bring your slippers. If you love them right, you will feel them kiss you when they come to bite.",
+   "model_audio": "a2.mp3"
+  },
+  {
+   "id": "q3",
+   "type": "detail",
+   "text": "What does the speaker say about buying things to make yourself feel whole?",
+   "audio": "q3.mp3",
+   "points": [
+    "Nothing you can buy will make you more whole",
+    "Happiness as a brand is not real happiness",
+    "We search for happiness in things we crave but never really find it there"
+   ],
+   "phrases": [
+    42,
+    44,
+    45,
+    57
+   ],
+   "model": "The speaker says nothing you can buy will ever make you more whole. We keep searching for happiness in whatever we crave, but we can never really find it there, because happiness the brand is not happiness.",
+   "model_audio": "a3.mp3"
+  },
+  {
+   "id": "q4",
+   "type": "inference",
+   "text": "Why does the speaker say that even with the lover, car and ring you dreamed of, you may still feel unsure?",
+   "audio": "q4.mp3",
+   "points": [
+    "Because we are always made to feel incomplete",
+    "Because craving things in the moment does not bring real happiness",
+    "Because some part of you still doubts what you really want"
+   ],
+   "phrases": [
+    43,
+    44,
+    49
+   ],
+   "model": "The speaker suggests that this whole thing thrives on us feeling incomplete, so we keep craving things. That is why even with the lover, car and ring you dreamed of, some part of you will still be unsure this is what you really want.",
+   "model_audio": "a4.mp3"
+  }
+ ]
+}
