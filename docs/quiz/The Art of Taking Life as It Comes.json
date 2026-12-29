@@ -1,0 +1,86 @@
+{
+ "version": 2,
+ "lesson": "The Art of Taking Life as It Comes",
+ "title": "The Art of Taking Life as It Comes",
+ "stamp": 1798520117,
+ "n": 64,
+ "engine": "edge",
+ "voice": "en-GB-RyanNeural",
+ "questions": [
+  {
+   "id": "q1",
+   "type": "gist",
+   "text": "What is the main message of this lesson about dealing with life?",
+   "audio": "q1.mp3",
+   "points": [
+    "You can't control every turn, so respond to what's in front of you.",
+    "Take small, sensible steps and leave room for the unexpected.",
+    "Carry on gently through hard times rather than treating every setback as a lesson."
+   ],
+   "phrases": [
+    6,
+    7,
+    23,
+    30
+   ],
+   "model": "The lesson says you can't control every turn, so you should notice what's in front of you and respond. Make sensible plans but leave room for the unexpected, and carry on gently when things get hard.",
+   "model_audio": "a1.mp3"
+  },
+  {
+   "id": "q2",
+   "type": "detail",
+   "text": "According to the text, what can you do when you get stuck?",
+   "audio": "q2.mp3",
+   "points": [
+    "Take a step back and give yourself a moment to see the situation more clearly.",
+    "Realise the problem may be smaller than it first appeared, or that you're just tired.",
+    "Rest or a change of pace can help you feel settled and think clearly."
+   ],
+   "phrases": [
+    12,
+    13,
+    14,
+    16
+   ],
+   "model": "When you get stuck, it's worth taking a step back and giving yourself a moment to see things more clearly. The problem may be smaller than it seemed, and rest or a change of pace can help you think clearly.",
+   "model_audio": "a2.mp3"
+  },
+  {
+   "id": "q3",
+   "type": "detail",
+   "text": "What kinds of small, ordinary actions does the lesson give as examples of progress that counts?",
+   "audio": "q3.mp3",
+   "points": [
+    "Answering one difficult email.",
+    "Cooking something simple.",
+    "Going for a walk."
+   ],
+   "phrases": [
+    9,
+    10,
+    11
+   ],
+   "model": "The lesson mentions answering one difficult email, cooking something simple, or going for a walk. These may not sound like much, but they count as steady progress in small, ordinary ways.",
+   "model_audio": "a3.mp3"
+  },
+  {
+   "id": "q4",
+   "type": "inference",
+   "text": "Why does the lesson warn against confusing a slow week with a failed life?",
+   "audio": "q4.mp3",
+   "points": [
+    "Life rarely moves in a straight line, so slow periods are normal.",
+    "A difficult spell doesn't mean you have failed; you just have to get through it.",
+    "Not every disappointment needs to become a story about who you are."
+   ],
+   "phrases": [
+    4,
+    21,
+    27,
+    28
+   ],
+   "model": "Life rarely moves in a straight line, so a slow week is normal and doesn't mean you've failed. You may just have to get through a difficult spell, and not every disappointment needs to become a story about who you are.",
+   "model_audio": "a4.mp3"
+  }
+ ]
+}
