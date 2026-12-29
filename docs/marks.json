@@ -457,12 +457,6 @@
    "at": 1798280205603
   },
   {
-   "id": "fmy3f19zet2",
-   "name": "Idea bank",
-   "color": "#e05a4f",
-   "at": 1798280210341
-  },
-  {
    "id": "fmy7n51e457",
    "name": "Poetry",
    "color": "",
@@ -471,6 +465,7 @@
  ],
  "folders_deleted": {
   "fmxhlcaxj": 1798228760543,
-  "fmxprdydt": 1798228764203
+  "fmxprdydt": 1798228764203,
+  "fmy3f19zet2": 1798518302296
  }
 }
