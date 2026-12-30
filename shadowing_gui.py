@@ -7,6 +7,7 @@
 """
 import asyncio
 import base64
+import copy
 import hashlib
 import importlib
 import importlib.util
@@ -11705,7 +11706,7 @@ def _json_from_text(text):
 
 
 def deepseek_chat(api_key, messages, temperature=0.6, max_tokens=1600, timeout=90):
-    """Запрос к DeepSeek. Возвращает текст ответа модели."""
+    """Запрос к DeepSeek (при обрыве связи и временных сбоях — до 3 попыток)."""
     if not api_key:
         raise RuntimeError("не задан ключ DeepSeek")
     payload = {
@@ -11720,24 +11721,36 @@ def deepseek_chat(api_key, messages, temperature=0.6, max_tokens=1600, timeout=9
         DEEPSEEK_URL, data=json.dumps(payload).encode("utf-8"), method="POST",
         headers={"Content-Type": "application/json",
                  "Authorization": f"Bearer {api_key}"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            data = json.loads(r.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        detail = ""
+    delay = 1.5
+    data = None
+    for attempt in range(3):
         try:
-            detail = e.read().decode("utf-8", "ignore")[:300]
-        except Exception:
-            pass
-        if e.code == 401:
-            raise RuntimeError("DeepSeek: ключ не принят (401)") from None
-        if e.code == 402:
-            raise RuntimeError("DeepSeek: на счёте API закончились средства (402)") from None
-        if e.code == 429:
-            raise RuntimeError("DeepSeek: слишком много запросов (429)") from None
-        raise RuntimeError(f"DeepSeek: ошибка {e.code} {detail}".strip()) from None
-    except urllib.error.URLError as e:
-        raise RuntimeError(f"DeepSeek: нет связи ({e.reason})") from None
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as e:
+            detail = ""
+            try:
+                detail = e.read().decode("utf-8", "ignore")[:300]
+            except Exception:
+                pass
+            if e.code == 401:
+                raise RuntimeError("DeepSeek: ключ не принят (401)") from None
+            if e.code == 402:
+                raise RuntimeError("DeepSeek: на счёте API закончились средства (402)") from None
+            if e.code == 429:
+                if attempt >= 2:
+                    raise RuntimeError("DeepSeek: слишком много запросов (429)") from None
+            elif e.code not in (500, 502, 503, 504) or attempt >= 2:
+                raise RuntimeError(f"DeepSeek: ошибка {e.code} {detail}".strip()) from None
+            time.sleep(delay)
+            delay *= 2
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            if attempt >= 2:
+                reason = getattr(e, "reason", e)
+                raise RuntimeError(f"DeepSeek: нет связи ({reason})") from None
+            time.sleep(delay)
+            delay *= 2
     try:
         return data["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError):
@@ -12867,6 +12880,13 @@ class PreviewPlayer:
         with self._lock:
             return self._playing and self._current_key == key
 
+    def position(self, key):
+        """Сколько секунд уже проиграно для key (None — если не играет)."""
+        with self._lock:
+            if not self._playing or self._current_key != key or self._sr <= 0:
+                return None
+            return self._pos / float(self._sr)
+
     def _start_stream(self, pcm, key, sr):
         import sounddevice as sd
         with self._lock:
@@ -13919,7 +13939,7 @@ def run_gui(problems, dnd):
                          command=lambda: toggle_hidden())
     eye_btn.pack(side="right")
     # Урок из готового аудио и текста: распознать речь и разметить фразы
-    import_btn = ttk.Button(fr, text="＋ Из аудио…",
+    import_btn = ttk.Button(fr, text="＋ Из аудио/видео…",
                             command=lambda: import_audio_dialog())
     import_btn.pack(side="right", padx=(0, 6))
 
@@ -15331,7 +15351,7 @@ def run_gui(problems, dnd):
         poll_dlg()
 
     def import_audio_dialog():
-        """Урок из готового аудио и текста: распознать речь, разметить фразы, собрать .ss."""
+        """Урок из аудио/видео и текста: распознать речь, разметить фразы, собрать .ss."""
         if busy["mode"]:
             warn("Дождитесь завершения текущей операции.")
             return
@@ -15340,11 +15360,19 @@ def run_gui(problems, dnd):
             return
         p = P()
         dlg = tk.Toplevel(root)
-        dlg.title("Урок из аудио и текста")
+        dlg.title("Урок из аудио/видео и текста")
         dlg.configure(bg=p["app"])
         dlg.transient(root)
-        dlg.geometry("1000x720")
+        dlg.geometry("1040x610")
+        dlg.minsize(880, 580)
         dlg.resizable(True, True)
+
+        def stage_geom(name):
+            """Высота окна под шаг: выбор файла — компактнее, проверка фраз — выше."""
+            try:
+                dlg.geometry("1040x760" if name == "review" else "1040x610")
+            except tk.TclError:
+                pass
 
         audio_var = tk.StringVar()
         text_var = tk.StringVar()
@@ -15357,7 +15385,12 @@ def run_gui(problems, dnd):
         st = {"stage": "setup", "busy": False, "cancel": threading.Event(),
               "items": [], "segs": [], "doc": None, "audio": "", "text": "",
               "duration": 0.0, "summary": {}, "provider": "", "review_f": None,
-              "go_back": None, "build_clicked": None}
+              "go_back": None, "build_clicked": None,
+              "full_path": "", "full_dur": 0.0, "full_env": [], "full_job": None,
+              "frag": None, "frag_drag": None, "full_bars": [], "full_ids": {},
+              "play": None, "frag_pos": 0.0, "fscale_sync": False, "tick": None,
+              "frag_view": None, "undo": [], "undo_fn": None}
+        PLAYHEAD = "#e8a04c"
         qd = queue.Queue()
 
         top = tk.Frame(dlg, bg=p["app"])
@@ -15404,9 +15437,13 @@ def run_gui(problems, dnd):
             except tk.TclError:
                 pass
 
-        # --- шаг 1: выбор файлов ---
+        # --- шаг 1: файл, фрагмент, параметры ---
         setup_f = tk.Frame(top, bg=p["app"])
         setup_f.columnconfigure(1, weight=1)
+        tk.Label(setup_f, anchor="w", justify="left", bg=p["app"], fg=p["muted"], font=F_SMALL,
+                 text="Шаг 1 из 2: выберите аудио, видео или текст (при желании — только "
+                      "фрагмент записи), затем нажмите «Распознать и разметить».").grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
 
         def pick_path(var, title_, types):
             f = filedialog.askopenfilename(parent=dlg, title=title_, filetypes=types)
@@ -15422,32 +15459,39 @@ def run_gui(problems, dnd):
         def add_row(r, text, var, title_, types):
             tk.Label(setup_f, text=text, bg=p["app"], fg=p["muted"], font=F_UI,
                      anchor="w").grid(row=r, column=0, sticky="w", pady=4)
-            ent = ttk.Entry(setup_f, textvariable=var)
-            ent.grid(row=r, column=1, sticky="ew", padx=(10, 8))
-            btn = ttk.Button(setup_f, text="Выбрать…",
+            box = tk.Frame(setup_f, bg=p["app"])
+            box.grid(row=r, column=1, sticky="ew", padx=(10, 0), pady=4)
+            ent = ttk.Entry(box, textvariable=var)
+            ent.pack(side="left", fill="x", expand=True)
+            btn = ttk.Button(box, text="Выбрать…", width=10,
                              command=lambda: pick_path(var, title_, types))
-            btn.grid(row=r, column=2, sticky="e")
+            btn.pack(side="left", padx=(8, 0))
             return ent, btn
 
-        add_row(0, "Аудио", audio_var, "Аудиофайл с голосом",
-                [("Аудио", "*.mp3 *.wav *.m4a *.aac *.ogg *.opus *.flac *.wma *.mp4 *.webm"),
+        add_row(1, "Аудио/видео", audio_var, "Аудио- или видеофайл с голосом",
+                [("Аудио и видео", "*.mp3 *.wav *.m4a *.aac *.ogg *.opus *.flac *.wma "
+                                   "*.mp4 *.webm *.mkv *.mov *.avi *.m4v *.ts *.3gp *.flv"),
                  ("Все файлы", "*.*")])
-        text_w = add_row(1, "Текст", text_var, "Текст урока (.txt или .ss)",
+        text_w = add_row(2, "Текст", text_var, "Текст урока (.txt или .ss)",
                          [("Текст и .ss", "*.txt *.text *.md *.ss"), ("Все файлы", "*.*")])
         text_hint_lbl = tk.Label(
             setup_f, text=".txt: каждая непустая строка — отдельная фраза; подойдёт и .ss",
             bg=p["app"], fg=p["muted"], font=F_SMALL, anchor="w")
-        text_hint_lbl.grid(row=2, column=1, columnspan=2, sticky="w", padx=(10, 0), pady=(0, 6))
+        text_hint_lbl.grid(row=3, column=1, sticky="w", padx=(10, 0), pady=(0, 4))
         CheckButton(
             setup_f,
             "Текста нет — взять текст из распознавания (DeepSeek разобьёт на фразы)",
-            nt_var, P, bg_key="app").grid(row=3, column=0, columnspan=3, sticky="w", pady=(0, 4))
+            nt_var, P, bg_key="app").grid(row=4, column=0, columnspan=2, sticky="w", pady=(0, 4))
 
         def toggle_no_text(*_):
             nt = bool(nt_var.get())
             state = "disabled" if nt else "normal"
             text_w[0].configure(state=state)
             text_w[1].configure(state=state)
+            if nt and not title_var.get().strip():
+                ap = audio_var.get().strip().strip('"')
+                if ap and Path(ap).is_file():
+                    title_var.set(Path(ap).stem)
             text_hint_lbl.configure(
                 text=("текст не нужен: фразы возьмём из распознавания (делим на уровне "
                       "B1+ → B2" + ("" if has_ds else ", без DeepSeek — по предложениям и паузам")
@@ -15457,13 +15501,12 @@ def run_gui(problems, dnd):
         nt_var.trace_add("write", toggle_no_text)
 
         tk.Label(setup_f, text="Название", bg=p["app"], fg=p["muted"], font=F_UI,
-                 anchor="w").grid(row=4, column=0, sticky="w", pady=4)
-        ttk.Entry(setup_f, textvariable=title_var).grid(row=4, column=1, sticky="ew", padx=(10, 8))
-        tk.Label(setup_f, text="по умолчанию — имя файла", bg=p["app"], fg=p["muted"],
-                 font=F_SMALL).grid(row=4, column=2, sticky="w")
+                 anchor="w").grid(row=5, column=0, sticky="w", pady=4)
+        ttk.Entry(setup_f, textvariable=title_var).grid(
+            row=5, column=1, sticky="ew", padx=(10, 0), pady=4)
 
         opts = tk.Frame(setup_f, bg=p["app"])
-        opts.grid(row=5, column=0, columnspan=3, sticky="w", pady=(12, 0))
+        opts.grid(row=7, column=0, columnspan=2, sticky="w", pady=(12, 0))
         if has_ds:
             CheckButton(opts, "Перевод, заметки, описание и теги (DeepSeek)", tr_var, P,
                         bg_key="app").pack(side="left")
@@ -15471,9 +15514,682 @@ def run_gui(problems, dnd):
             tk.Label(opts, text="Перевод, описание и теги: нужен ключ DeepSeek (окно «Токены»)",
                      bg=p["app"], fg=p["muted"], font=F_SMALL).pack(side="left")
         CheckButton(opts, "Wiktionary IPA", ipa_var, P, bg_key="app").pack(side="left", padx=(14, 0))
-        tk.Label(setup_f, text="Речь распознаётся через ElevenLabs Scribe (если есть ключ), иначе Groq Whisper.",
+
+        # --- фрагмент: волна всего файла, маркеры «Начало» и «Конец» ---
+        frag_f = tk.Frame(setup_f, bg=p["app"])
+        frag_f.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        fhead = tk.Frame(frag_f, bg=p["app"])
+        fhead.pack(fill="x")
+        tk.Label(fhead, text="Фрагмент", bg=p["app"], fg=p["text"], font=F_UI).pack(side="left")
+        frag_hint_var = tk.StringVar(
+            value="Волна появится после выбора аудио- или видеофайла.")
+        tk.Label(fhead, textvariable=frag_hint_var, bg=p["app"], fg=p["muted"],
+                 font=F_SMALL).pack(side="left", padx=(10, 0))
+        fwave = tk.Canvas(frag_f, height=88, bg=p["input"], bd=0, highlightthickness=1,
+                          highlightbackground=p["border"], cursor="sb_h_double_arrow")
+        fwave.pack(fill="x", pady=(4, 2))
+        fsrow = tk.Frame(frag_f, bg=p["app"])
+        fsrow.pack(fill="x", pady=(0, 4))
+        fscale_var = tk.DoubleVar(value=0.0)
+        fpos_var = tk.StringVar(value="0:00.0")
+        fscale = ttk.Scale(fsrow, orient="horizontal", from_=0.0, to=1.0,
+                           variable=fscale_var, command=lambda v: on_fscale_move(v))
+        fscale.pack(side="left", fill="x", expand=True, padx=(8, 8))
+        tk.Label(fsrow, textvariable=fpos_var, bg=p["app"], fg=p["muted"],
+                 font=F_SMALL, width=7, anchor="e").pack(side="left")
+        frow = tk.Frame(frag_f, bg=p["app"])
+        frow.pack(fill="x")
+        f0_var = tk.StringVar()
+        f1_var = tk.StringVar()
+        tk.Label(frow, text="Начало", bg=p["app"], fg=p["muted"], font=F_SMALL).pack(side="left")
+        f0_e = ttk.Entry(frow, textvariable=f0_var, width=8)
+        f0_e.pack(side="left", padx=(4, 8))
+        tk.Label(frow, text="Конец", bg=p["app"], fg=p["muted"], font=F_SMALL).pack(side="left")
+        f1_e = ttk.Entry(frow, textvariable=f1_var, width=8)
+        f1_e.pack(side="left", padx=(4, 10))
+
+        def fmt_ts(t):
+            """Время фрагмента: м:сс.д (или ч:мм:сс.д)."""
+            t = round(max(0.0, float(t or 0.0)), 1)
+            h = int(t // 3600)
+            m = int((t % 3600) // 60)
+            s = t - h * 3600 - m * 60
+            return f"{h}:{m:02d}:{s:04.1f}" if h else f"{m}:{s:04.1f}"
+
+        def parse_ts(s):
+            s = str(s or "").strip().replace(",", ".")
+            if not s:
+                return None
+            try:
+                total = 0.0
+                for part in s.split(":"):
+                    total = total * 60.0 + float(part)
+                return max(0.0, total)
+            except ValueError:
+                return None
+
+        def fview():
+            """Видимое окно волны фрагмента (v0, v1) с учётом масштаба."""
+            dur = float(st.get("full_dur") or 0.0)
+            if dur <= 0:
+                return 0.0, 1.0
+            vw = st.get("frag_view")
+            if vw:
+                v0, v1 = max(0.0, float(vw[0])), min(dur, float(vw[1]))
+                if v1 - v0 >= 0.05:
+                    return v0, v1
+            return 0.0, dur
+
+        def draw_full_wave():
+            fwave.delete("all")
+            st["full_bars"] = []
+            st["full_ids"] = {}
+            w = max(fwave.winfo_width(), 220)
+            h = int(fwave.cget("height") or 88)
+            env = st.get("full_env") or []
+            dur = float(st.get("full_dur") or 0.0)
+            fr = st.get("frag")
+            if not env or dur <= 0 or not fr:
+                fwave.create_text(w / 2, h / 2, text="Волна появится после выбора файла",
+                                  fill=p["muted"], font=F_SMALL)
+                return
+            pad = 10
+            cy = h / 2
+            half = h / 2 - 8
+            bins = max(1, int((w - 2 * pad) / 3))
+            n = len(env)
+            v0, v1 = fview()
+            span = max(0.05, v1 - v0)
+            fa = max(0, int(v0 / ss_import.FRAME_SEC))
+            fb = min(n, int(math.ceil(v1 / ss_import.FRAME_SEC)) + 1)
+            vmax = 0.0
+            for k in range(fa, fb):
+                if env[k] > vmax:
+                    vmax = env[k]
+            if vmax <= 0:
+                vmax = 1e-6
+            a0, a1 = float(fr[0]), float(fr[1])
+            for b in range(bins):
+                ta = v0 + span * b / bins
+                tb = v0 + span * (b + 1) / bins
+                ia = max(0, min(n - 1, int(ta / ss_import.FRAME_SEC)))
+                ib = min(n, max(ia + 1, int(math.ceil(tb / ss_import.FRAME_SEC))))
+                v = 0.0
+                for k in range(ia, ib):
+                    if env[k] > v:
+                        v = env[k]
+                hh = max(1.0, (v / vmax) * half)
+                x = pad + (b + 0.5) * (w - 2 * pad) / bins
+                tc = (ta + tb) / 2.0
+                item = fwave.create_line(x, cy - hh, x, cy + hh, width=2,
+                                         fill=(p["accent_h"] if a0 <= tc <= a1 else p["muted"]))
+                st["full_bars"].append((item, tc))
+            for name, t in (("m0", a0), ("m1", a1)):
+                if t < v0 - 0.001 or t > v1 + 0.001:
+                    continue
+                x = pad + ((t - v0) / span) * (w - 2 * pad)
+                mid = fwave.create_line(x, 3, x, h - 3, width=2, fill=p["text"])
+                knob = fwave.create_polygon(x - 5, 2, x + 5, 2, x, 11,
+                                            fill=p["text"], outline=p["text"])
+                right = x < w - 76
+                lbl = fwave.create_text(x + (7 if right else -7), 3, text=fmt_ts(t),
+                                        anchor="nw" if right else "ne",
+                                        fill=p["text"], font=F_SMALL)
+                st["full_ids"]["m" + name[1]] = mid
+                st["full_ids"]["k" + name[1]] = knob
+                st["full_ids"]["l" + name[1]] = lbl
+            pos = float(st.get("frag_pos") or 0.0)
+            if v0 <= pos <= v1:
+                xp = pad + ((pos - v0) / span) * (w - 2 * pad)
+                st["full_ids"]["p"] = fwave.create_line(xp, 3, xp, h - 3, width=2,
+                                                        fill=PLAYHEAD)
+
+        def recolor_full():
+            fr = st.get("frag")
+            if not fr:
+                return
+            a0, a1 = float(fr[0]), float(fr[1])
+            for item, tc in st.get("full_bars") or []:
+                try:
+                    fwave.itemconfigure(item, fill=(p["accent_h"] if a0 <= tc <= a1
+                                                    else p["muted"]))
+                except tk.TclError:
+                    pass
+
+        def update_full_markers():
+            fr = st.get("frag")
+            ids = st.get("full_ids") or {}
+            if not fr or not ids:
+                return
+            w = max(fwave.winfo_width(), 220)
+            h = int(fwave.cget("height") or 88)
+            v0, v1 = fview()
+            span = max(0.05, v1 - v0)
+            pad = 10
+            for name, t in (("m0", fr[0]), ("m1", fr[1])):
+                x = pad + ((float(t) - v0) / span) * (w - 2 * pad)
+                mid = ids.get("m" + name[1])
+                knob = ids.get("k" + name[1])
+                lbl = ids.get("l" + name[1])
+                if mid is not None:
+                    try:
+                        fwave.coords(mid, x, 3, x, h - 3)
+                    except tk.TclError:
+                        pass
+                if knob is not None:
+                    try:
+                        fwave.coords(knob, x - 5, 2, x + 5, 2, x, 11)
+                    except tk.TclError:
+                        pass
+                if lbl is not None:
+                    right = x < w - 76
+                    try:
+                        fwave.itemconfigure(lbl, text=fmt_ts(t),
+                                            anchor="nw" if right else "ne")
+                        fwave.coords(lbl, x + (7 if right else -7), 3)
+                    except tk.TclError:
+                        pass
+            recolor_full()
+
+        def clear_frag(msg=""):
+            st["full_path"] = ""
+            st["full_dur"] = 0.0
+            st["full_env"] = []
+            st["frag"] = None
+            st["frag_drag"] = None
+            st["frag_pos"] = 0.0
+            st["frag_view"] = None
+            st["play"] = None
+            st["undo"] = []
+            f0_var.set("")
+            f1_var.set("")
+            frag_hint_var.set(msg or "Волна появится после выбора аудио- или видеофайла.")
+            try:
+                fpos_var.set("0:00.0")
+                st["fscale_sync"] = True
+                fscale_var.set(0.0)
+            except tk.TclError:
+                pass
+            finally:
+                st["fscale_sync"] = False
+            draw_full_wave()
+
+        def push_undo_setup():
+            if not st.get("frag"):
+                return
+            stack = st.setdefault("undo", [])
+            stack.append({"stage": "setup", "frag": list(st["frag"])})
+            if len(stack) > 100:
+                del stack[: len(stack) - 100]
+
+        def set_frag(a, b, record=False):
+            dur = float(st.get("full_dur") or 0.0)
+            if dur <= 0:
+                return
+            a = max(0.0, min(float(a), dur))
+            b = max(0.0, min(float(b), dur))
+            min_len = min(0.2, dur)
+            if b < a + min_len:
+                if a + min_len <= dur:
+                    b = a + min_len
+                else:
+                    b = dur
+                    a = max(0.0, b - min_len)
+            new = [round(a, 3), round(b, 3)]
+            if record and st.get("frag") and new != st["frag"]:
+                push_undo_setup()
+            st["frag"] = new
+            f0_var.set(fmt_ts(a))
+            f1_var.set(fmt_ts(b))
+            if a <= 0.001 and abs(b - dur) <= 0.001:
+                frag_hint_var.set(f"Весь файл — {fmt_ts(dur)}. Потяните маркеры "
+                                  "или введите время.")
+            else:
+                frag_hint_var.set(f"Выбран фрагмент: {fmt_ts(a)} – {fmt_ts(b)}  ·  "
+                                  f"длина {fmt_ts(b - a)}")
+            if st.get("full_ids"):
+                update_full_markers()
+            else:
+                draw_full_wave()
+
+        def frag_x(t, w):
+            v0, v1 = fview()
+            return 10 + ((float(t) - v0) / max(0.05, v1 - v0)) * (w - 20)
+
+        def frag_t(x, w):
+            dur = float(st.get("full_dur") or 0.0)
+            v0, v1 = fview()
+            t = v0 + (float(x) - 10) / max(1.0, (w - 20)) * max(0.05, v1 - v0)
+            return max(0.0, min(dur, t))
+
+        def zoom_frag_view(factor, x=None):
+            dur = float(st.get("full_dur") or 0.0)
+            if dur <= 0 or not st.get("frag"):
+                return
+            v0, v1 = fview()
+            span = max(0.05, v1 - v0)
+            new_span = max(0.1, min(dur, span / factor))
+            w = max(fwave.winfo_width(), 220)
+            frac = 0.5
+            if x is not None:
+                frac = min(1.0, max(0.0, (float(x) - 10) / max(1.0, w - 20)))
+            tm = v0 + frac * span
+            n0 = max(0.0, min(dur - new_span, tm - frac * new_span))
+            st["frag_view"] = [round(n0, 3), round(n0 + new_span, 3)]
+            draw_full_wave()
+
+        def pan_frag_view(frac):
+            dur = float(st.get("full_dur") or 0.0)
+            if dur <= 0 or not st.get("frag"):
+                return
+            v0, v1 = fview()
+            span = v1 - v0
+            if span >= dur - 1e-6:
+                return
+            n0 = max(0.0, min(dur - span, v0 + frac * span))
+            st["frag_view"] = [round(n0, 3), round(n0 + span, 3)]
+            draw_full_wave()
+
+        def on_fw_wheel(e, step=None):
+            if not st.get("frag") or not st.get("full_dur"):
+                return "break"
+            if step is None:
+                step = getattr(e, "delta", 0)
+            if not step:
+                return "break"
+            if getattr(e, "state", 0) & 0x0001:      # Shift — сдвиг по времени
+                pan_frag_view(-0.15 if step > 0 else 0.15)
+            else:
+                zoom_frag_view(1.25 if step > 0 else 0.8, getattr(e, "x", None))
+            return "break"
+
+        def reset_frag_zoom(_e=None):
+            if st.get("frag"):
+                st["frag_view"] = None
+                draw_full_wave()
+            return "break"
+
+        def fw_hit_marker(x, w, tol=9.0):
+            """Маркер под курсором: 0 — начало, 1 — конец, None — мимо."""
+            fr = st.get("frag")
+            if not fr:
+                return None
+            v0, v1 = fview()
+            cand = []
+            for k, t in ((0, float(fr[0])), (1, float(fr[1]))):
+                if v0 - 0.001 <= t <= v1 + 0.001:
+                    cand.append((abs(float(x) - frag_x(t, w)), k))
+            if not cand:
+                return None
+            d, k = min(cand)
+            return k if d <= tol else None
+
+        def fw_drag_marker(e):
+            d = st.get("frag_drag")
+            if not d or d.get("mode") != "marker":
+                return
+            w = max(fwave.winfo_width(), 220)
+            x = min(max(float(e.x), 10.0), w - 10.0)
+            t = frag_t(x, w)
+            a, b = st["frag"]
+            if not d.get("pushed"):
+                push_undo_setup()
+                d["pushed"] = True
+            if d["which"] == 0:
+                set_frag(t, b)
+                set_status(f"Начало фрагмента: {fmt_ts(st['frag'][0])}", True)
+            else:
+                set_frag(a, t)
+                set_status(f"Конец фрагмента: {fmt_ts(st['frag'][1])}", True)
+            # маркер ушёл за край увеличенного вида — двигаем окно за ним
+            dur = float(st.get("full_dur") or 0.0)
+            v0, v1 = fview()
+            span = max(0.05, v1 - v0)
+            if span < dur - 1e-6 and (t < v0 or t > v1):
+                n0 = t - (0.05 * span if t < v0 else 0.95 * span)
+                n0 = max(0.0, min(dur - span, n0))
+                st["frag_view"] = [round(n0, 3), round(n0 + span, 3)]
+                draw_full_wave()
+
+        def on_fw_down(e):
+            # Левая кнопка: на маркере — захватить и двигать маркер,
+            # иначе — ползунок воспроизведения; отпустили — играем с этой точки
+            if not st.get("frag") or not st.get("full_dur"):
+                return
+            try:
+                fwave.focus_set()
+            except tk.TclError:
+                pass
+            w = max(fwave.winfo_width(), 220)
+            x = float(e.x)
+            hit = fw_hit_marker(x, w)
+            on_fscale_press()
+            if hit is not None:
+                st["frag_drag"] = {"mode": "marker", "which": hit, "pushed": False}
+                return
+            set_frag_pos(frag_t(x, w))
+            st["frag_drag"] = {"mode": "play"}
+
+        def on_fw_move(e):
+            d = st.get("frag_drag")
+            if not d:
+                return
+            if d.get("mode") == "marker":
+                fw_drag_marker(e)
+                return
+            if d.get("mode") != "play":
+                return
+            if not st.get("frag") or not st.get("full_dur"):
+                return
+            w = max(fwave.winfo_width(), 220)
+            x = min(max(float(e.x), 10.0), w - 10.0)
+            set_frag_pos(frag_t(x, w), from_play=True)
+
+        def on_fw_up(_e=None):
+            d = st.get("frag_drag")
+            if not d:
+                return
+            st["frag_drag"] = None
+            if d.get("mode") == "play":
+                try:
+                    t = float(fscale_var.get())
+                except (TypeError, ValueError, tk.TclError):
+                    t = float(st.get("frag_pos") or 0.0)
+                frag_play("pos", t)
+
+        def on_fw_r_down(e):
+            # Правая кнопка: на маркере — захватить и двигать его,
+            # иначе — поставить начало или конец фрагмента
+            if not st.get("frag") or not st.get("full_dur"):
+                return
+            w = max(fwave.winfo_width(), 220)
+            x = float(e.x)
+            a, b = float(st["frag"][0]), float(st["frag"][1])
+            hit = fw_hit_marker(x, w)
+            on_fscale_press()
+            if hit is not None:
+                st["frag_drag"] = {"mode": "marker", "which": hit, "pushed": False}
+                return
+            t = frag_t(x, w)
+            # Левее ползунка воспроизведения — начало, правее — конец
+            which = 0 if t < float(st.get("frag_pos") or 0.0) else 1
+            push_undo_setup()
+            if which == 0:
+                set_frag(t, b)
+                set_status(f"Начало фрагмента: {fmt_ts(st['frag'][0])}", True)
+            else:
+                set_frag(a, t)
+                set_status(f"Конец фрагмента: {fmt_ts(st['frag'][1])}", True)
+            st["frag_drag"] = {"mode": "marker", "which": which, "pushed": True}
+
+        def on_fw_r_move(e):
+            fw_drag_marker(e)
+
+        def on_fw_r_up(_e=None):
+            d = st.get("frag_drag")
+            if d and d.get("mode") == "marker":
+                st["frag_drag"] = None
+
+        def reset_frag_all():
+            set_frag(0.0, float(st.get("full_dur") or 0.0), record=True)
+            st["frag_view"] = None
+            draw_full_wave()
+
+        def undo_setup():
+            stack = st.get("undo") or []
+            if not stack or stack[-1].get("stage") != "setup":
+                set_status("Отменять нечего.", False)
+                return False
+            snap = stack.pop()
+            if st.get("frag"):
+                set_frag(snap["frag"][0], snap["frag"][1])
+                set_status("Действие отменено.", True)
+            return True
+
+        def apply_frag_fields(_e=None):
+            if not st.get("frag") or not st.get("full_dur"):
+                return
+            a = parse_ts(f0_var.get())
+            b = parse_ts(f1_var.get())
+            if a is None or b is None:
+                a, b = st["frag"]
+                f0_var.set(fmt_ts(a))
+                f1_var.set(fmt_ts(b))
+                return
+            set_frag(a, b, record=True)
+
+        def update_full_playhead():
+            ids = st.get("full_ids") or {}
+            pid = ids.get("p")
+            fr = st.get("frag")
+            dur = float(st.get("full_dur") or 0.0)
+            if pid is None or not fr or dur <= 0:
+                return
+            w = max(fwave.winfo_width(), 220)
+            h = int(fwave.cget("height") or 88)
+            v0, v1 = fview()
+            t = min(max(float(st.get("frag_pos") or 0.0), 0.0), dur)
+            x = 10 + ((t - v0) / max(0.05, v1 - v0)) * (w - 20)
+            try:
+                fwave.coords(pid, x, 3, x, h - 3)
+            except tk.TclError:
+                pass
+
+        def set_frag_pos(t, from_play=False):
+            dur = float(st.get("full_dur") or 0.0)
+            if dur <= 0:
+                return
+            t = max(0.0, min(float(t or 0.0), dur))
+            st["frag_pos"] = t
+            if not from_play:
+                st["play"] = None
+            try:
+                fpos_var.set(fmt_ts(t))
+            except tk.TclError:
+                pass
+            st["fscale_sync"] = True
+            try:
+                fscale_var.set(t)
+            except tk.TclError:
+                pass
+            finally:
+                st["fscale_sync"] = False
+            update_full_playhead()
+
+        def on_fscale_move(val):
+            if st.get("fscale_sync"):
+                return
+            if not st.get("frag") or not st.get("full_dur"):
+                return
+            try:
+                set_frag_pos(float(val))
+            except (TypeError, ValueError):
+                pass
+
+        def on_fscale_press(_e=None):
+            if not st.get("frag"):
+                return
+            try:
+                preview_player.stop()
+            except Exception:
+                pass
+            st["play"] = None
+
+        def on_fscale_release(_e=None):
+            if not st.get("frag"):
+                return
+            try:
+                t = float(fscale_var.get())
+            except (TypeError, ValueError, tk.TclError):
+                t = float(st.get("frag_pos") or 0.0)
+            frag_play("pos", t)
+
+        def tick_frag():
+            info = st.get("play")
+            if not info:
+                return
+            try:
+                if not preview_player.is_playing(info["key"]):
+                    return
+                pos = preview_player.position(info["key"])
+            except Exception:
+                pos = None
+            if pos is None:
+                return
+            t = min(float(info["t1"]), float(info["t0"]) + max(0.0, float(pos)))
+            set_frag_pos(t, from_play=True)
+
+        def frag_play(kind, at=None):
+            path = (st.get("full_path") or "").strip()
+            fr = st.get("frag")
+            if not path or not Path(path).is_file() or not fr:
+                set_status("Сначала выберите аудио- или видеофайл.", False)
+                return
+            a, b = float(fr[0]), float(fr[1])
+            dur = float(st.get("full_dur") or b)
+            note = ""
+            if kind == "pos":
+                p = max(0.0, min(float(at if at is not None
+                                       else st.get("frag_pos") or 0.0), dur))
+                if a <= p <= b:
+                    t0, t1 = p, b
+                else:
+                    t0, t1 = p, min(dur, p + 5.0)
+                tag = "▶ С позиции"
+            elif kind == "from":
+                t0, t1 = a, min(dur, a + 5.0)
+                tag = "▶ Отсюда"
+            elif kind == "to":
+                t0, t1 = max(0.0, b - 5.0), b
+                tag = "▶ До сюда"
+            else:
+                t0, t1 = a, min(b, a + 60.0)
+                tag = "▶ Выбранное"
+                if b - a > 60.0:
+                    note = " (первые 60 с)"
+            if t1 - t0 < 0.1:
+                return
+            set_status(f"{tag}{note}: {fmt_ts(t0)} – {fmt_ts(t1)}")
+            key = f"frag:{kind}:{t0:.2f}:{t1:.2f}"
+            tagh = hashlib.sha1(f"{path}|{t0:.2f}|{t1:.2f}".encode("utf-8")).hexdigest()[:12]
+
+            def worker():
+                try:
+                    PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+                    out = PREVIEW_DIR / f"frag_{tagh}.wav"
+                    ss_import.cut_phrase(path, t0, t1, out)
+                    st["play"] = {"key": key, "t0": t0, "t1": t1}
+                    preview_player.play_file(key, str(out))
+                except Exception as e:
+                    qd.put(("status_err", f"Не удалось прослушать: {e}"))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def on_fw_space(_e=None):
+            # Пробел: пуск/стоп; пуск — с текущей позиции ползунка
+            info = st.get("play")
+            if info:
+                try:
+                    playing = preview_player.is_playing(info["key"])
+                except Exception:
+                    playing = False
+                if playing:
+                    on_fscale_press()
+                    set_status("Остановлено.")
+                    return "break"
+            fr = st.get("frag")
+            if not fr or not st.get("full_dur"):
+                return "break"
+            a, b = float(fr[0]), float(fr[1])
+            p = float(st.get("frag_pos") or 0.0)
+            if p < a or p >= b - 0.1:
+                p = a
+            frag_play("pos", p)
+            return "break"
+
+        fscale.bind("<ButtonPress-1>", on_fscale_press)
+        fscale.bind("<ButtonRelease-1>", on_fscale_release)
+
+        ttk.Button(frow, text="▶ Отсюда", command=lambda: frag_play("from")).pack(
+            side="left", padx=(0, 6))
+        ttk.Button(frow, text="▶ До сюда", command=lambda: frag_play("to")).pack(
+            side="left", padx=(0, 6))
+        ttk.Button(frow, text="▶ Выбранное", command=lambda: frag_play("all")).pack(
+            side="left", padx=(0, 6))
+        ttk.Button(frow, text="↺ Весь файл", command=reset_frag_all).pack(
+            side="left", padx=(0, 6))
+        ttk.Button(frow, text="↶ Отменить", command=lambda: undo_setup()).pack(
+            side="left", padx=(0, 6))
+
+        fwave.bind("<Configure>", lambda _e: draw_full_wave())
+        fwave.bind("<Button-1>", on_fw_down)
+        fwave.bind("<B1-Motion>", on_fw_move)
+        fwave.bind("<ButtonRelease-1>", on_fw_up)
+        fwave.bind("<Button-3>", on_fw_r_down)
+        fwave.bind("<B3-Motion>", on_fw_r_move)
+        fwave.bind("<ButtonRelease-3>", on_fw_r_up)
+        fwave.bind("<MouseWheel>", lambda e: on_fw_wheel(e))
+        fwave.bind("<Button-4>", lambda e: on_fw_wheel(e, 120))
+        fwave.bind("<Button-5>", lambda e: on_fw_wheel(e, -120))
+        fwave.bind("<KeyPress-0>", reset_frag_zoom)
+        fwave.bind("<KP_0>", reset_frag_zoom)
+        fwave.bind("<space>", on_fw_space)
+        f0_e.bind("<Return>", apply_frag_fields)
+        f1_e.bind("<Return>", apply_frag_fields)
+        f0_e.bind("<FocusOut>", apply_frag_fields)
+        f1_e.bind("<FocusOut>", apply_frag_fields)
+
+        def load_full_wave():
+            st["full_job"] = None
+            path = audio_var.get().strip().strip('"')
+            if not path or not Path(path).is_file():
+                if st.get("full_path") or st.get("full_env"):
+                    clear_frag()
+                return
+            if st.get("full_path") == path and st.get("full_env"):
+                return
+            if st.get("full_path") != path:
+                clear_frag("Читаю файл, строю волну…")
+            else:
+                frag_hint_var.set("Читаю файл, строю волну…")
+
+            def worker():
+                try:
+                    pcm = ss_import.decode_pcm(path)
+                    env = ss_import.rms_envelope(pcm)
+                    dur = len(pcm) / 2.0 / ss_import.ANALYSIS_SR
+                except Exception as e:
+                    qd.put(("full_wave_err", path, str(e)))
+                    return
+                qd.put(("full_wave", path, dur, env))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def on_audio_var(*_):
+            job = st.get("full_job")
+            if job:
+                try:
+                    dlg.after_cancel(job)
+                except (tk.TclError, ValueError):
+                    pass
+                st["full_job"] = None
+            st["full_job"] = dlg.after(400, load_full_wave)
+
+        audio_var.trace_add("write", on_audio_var)
+
+        tk.Label(setup_f, text="Речь распознаётся: ElevenLabs Scribe (если есть ключ), иначе "
+                               "Groq Whisper. Из видео берётся звуковая дорожка.",
                  bg=p["app"], fg=p["muted"], font=F_SMALL, anchor="w").grid(
-            row=6, column=0, columnspan=3, sticky="w", pady=(8, 0))
+            row=8, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        tk.Label(setup_f, anchor="w", justify="left", bg=p["app"], fg=p["muted"], font=F_SMALL,
+                 wraplength=980,
+                 text="Волна: левая кнопка — ползунок воспроизведения, правая — начало слева "
+                      "от ползунка, конец справа; маркеры можно тянуть мышкой.\n"
+                      "Колесо — масштаб · Shift+колесо — сдвиг · 0 — сброс · "
+                      "Пробел — пуск/стоп · Ctrl+Z — отменить").grid(
+            row=9, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        st["tick"] = tick_frag
+        st["undo_fn"] = undo_setup
         setup_f.pack(fill="x")
 
         def cancel_work():
@@ -15506,6 +16222,7 @@ def run_gui(problems, dnd):
                     pass
 
         dlg.protocol("WM_DELETE_WINDOW", best_close)
+        dlg.bind("<Escape>", lambda _e: best_close())
 
         # --- шаг 2: распознавание и разметка ---
         def start_analyze():
@@ -15515,7 +16232,7 @@ def run_gui(problems, dnd):
             textp = text_var.get().strip().strip('"')
             no_text = bool(nt_var.get())
             if not audio or not Path(audio).is_file():
-                set_status("Выберите аудиофайл с голосом.", False)
+                set_status("Выберите аудио- или видеофайл с голосом.", False)
                 return
             if not no_text and (not textp or not Path(textp).is_file()):
                 set_status("Выберите текстовый файл (.txt или .ss) или отметьте «Текста нет».",
@@ -15523,7 +16240,21 @@ def run_gui(problems, dnd):
                 return
             if no_text:
                 textp = str(Path(audio).with_suffix(".ss"))
+            # Выбранный на волне фрагмент: работаем с вырезанным куском
+            trim = None
+            full_dur = float(st.get("full_dur") or 0.0)
+            fr = st.get("frag")
+            if st.get("full_path") == audio and full_dur > 0 and fr:
+                a, b = float(fr[0]), float(fr[1])
+                if a > 0.05 or full_dur - b > 0.05:
+                    trim = (max(0.0, a), min(full_dur, b))
+            try:
+                preview_player.stop()
+            except Exception:
+                pass
+            st["play"] = None
             st["audio"], st["text"] = audio, textp
+            st["orig_audio"] = audio
             st["busy"] = True
             st["stage"] = "analyzing"
             st["cancel"] = threading.Event()
@@ -15547,14 +16278,21 @@ def run_gui(problems, dnd):
                         if not segs:
                             raise ValueError("в файле нет фраз с текстом")
                         phrases = [str(s["text"]).strip() for s in segs]
+                    work_audio = audio
+                    if trim is not None:
+                        qd.put(("status", "Вырезаю фрагмент…"))
+                        clip = Path(audio).with_name(Path(audio).stem + ".clip.mp3")
+                        ss_import.cut_audio(audio, trim[0], trim[1], clip)
+                        work_audio = str(clip)
+                    st["audio"] = work_audio
                     qd.put(("status", "Читаю аудио…"))
-                    pcm = ss_import.decode_pcm(audio)
+                    pcm = ss_import.decode_pcm(work_audio)
                     env = ss_import.rms_envelope(pcm)
                     duration = len(pcm) / 2.0 / ss_import.ANALYSIS_SR
                     if cancel_ev.is_set():
                         return
                     words, provider = ss_import.transcribe_words(
-                        audio, eleven_key=ekey, groq_key=gkey,
+                        work_audio, eleven_key=ekey, groq_key=gkey,
                         progress=lambda m: qd.put(("status", m)), cancel=cancel_ev)
                     if cancel_ev.is_set():
                         return
@@ -15611,11 +16349,13 @@ def run_gui(problems, dnd):
 
         # --- шаг 3: экран проверки и правки границ ---
         def show_review(doc, segs, items, summary, provider, duration, env=None):
+            prev_undo = [u for u in (st.get("undo") or []) if u.get("stage") == "setup"]
             st.update({"stage": "review", "doc": doc, "segs": segs, "items": items,
                        "summary": summary, "provider": provider, "duration": duration,
-                       "env": env or [], "wave_bars": [], "wave_ids": {},
-                       "wave_win": (0.0, 1.0), "drag": None, "seq": None, "seq_btn": None,
-                       "wave_c": None})
+                       "env": env or [], "wave_bars": [], "wave_ids": {}, "word_ids": [],
+                       "wave_win": None, "drag": None, "seq": None, "seq_btn": None,
+                       "wave_c": None, "wave_pos": None, "wpos_sync": False, "play": None,
+                       "undo": prev_undo})
             try:
                 setup_f.pack_forget()
             except tk.TclError:
@@ -15627,24 +16367,43 @@ def run_gui(problems, dnd):
                     pass
             rf = tk.Frame(top, bg=p["app"])
             st["review_f"] = rf
+            st["tr"] = None
             rf.pack(fill="both", expand=True)
 
             dur_total = float(st["duration"] or 0) or 1.0
             frame_sec = ss_import.FRAME_SEC
             wave_ctx = 0.8
+            no_text_mode = (str((doc.get("metadata") or {}).get("source") or "")
+                            == "audio + STT")
+            stage_geom("review")
 
             def placed(it):
                 return it.get("t0") is not None and it.get("t1") is not None
 
-            head = (f"Распознано: {provider}  ·  найдено фраз: {summary['found']} из {summary['total']}"
-                    f"  ·  лишних слов: {summary['extra_total']}")
-            tk.Label(rf, text=head, bg=p["app"], fg=p["text"], font=F_UI, anchor="w").pack(
-                fill="x", pady=(0, 6))
+            def head_text():
+                total = len(items)
+                found = sum(1 for it in items if it.get("found"))
+                extra = sum(int(it.get("extra") or 0) for it in items)
+                if total and found == total and not extra:
+                    return f"{provider}  ·  фраз: {total}"
+                return (f"{provider}  ·  найдено фраз: {found} из {total}"
+                        f"  ·  лишних слов: {extra}")
+
+            head_var = tk.StringVar(value=head_text())
+            tk.Label(rf, textvariable=head_var, bg=p["app"], fg=p["text"], font=F_UI,
+                     anchor="w").pack(fill="x", pady=(0, 6))
+
+            def update_head():
+                try:
+                    head_var.set(head_text())
+                except tk.TclError:
+                    pass
 
             cols = ("on", "num", "text", "time", "match", "warn")
             wrap = tk.Frame(rf, bg=p["app"])
             wrap.pack(fill="both", expand=True)
             tr = ttk.Treeview(wrap, columns=cols, show="headings", selectmode="browse", height=8)
+            st["tr"] = tr
             heads = {"on": "✓", "num": "№", "text": "Фраза", "time": "Время, с",
                      "match": "Совп.", "warn": "Замечания"}
             widths = {"on": 28, "num": 34, "text": 470, "time": 118, "match": 60, "warn": 190}
@@ -15652,6 +16411,9 @@ def run_gui(problems, dnd):
                 tr.heading(c, text=heads[c], anchor="w" if c in ("text", "warn") else "center")
                 tr.column(c, width=widths[c], stretch=(c == "text"),
                           anchor="w" if c in ("text", "warn") else "center")
+            if no_text_mode:
+                # Текст из распознавания: «Совп.» всегда 100% — колонка лишняя
+                tr.configure(displaycolumns=("on", "num", "text", "time", "warn"))
             vsb = ttk.Scrollbar(wrap, orient="vertical", command=tr.yview)
             tr.configure(yscrollcommand=vsb.set)
             tr.pack(side="left", fill="both", expand=True)
@@ -15661,6 +16423,17 @@ def run_gui(problems, dnd):
                                highlightbackground=p["border"], cursor="sb_h_double_arrow")
             wave_c.pack(fill="x", pady=(8, 0))
             st["wave_c"] = wave_c
+            words_c = tk.Canvas(rf, height=26, bg=p["app"], bd=0, highlightthickness=0)
+            words_c.pack(fill="x", pady=(2, 0))
+            wsrow = tk.Frame(rf, bg=p["app"])
+            wsrow.pack(fill="x", pady=(4, 0))
+            wpos_var = tk.DoubleVar(value=0.0)
+            wpos_lbl_var = tk.StringVar(value="0.00")
+            wscale = ttk.Scale(wsrow, orient="horizontal", from_=0.0, to=1.0,
+                               variable=wpos_var, command=lambda v: on_wscale_move(v))
+            wscale.pack(side="left", fill="x", expand=True, padx=(8, 8))
+            tk.Label(wsrow, textvariable=wpos_lbl_var, bg=p["app"], fg=p["muted"],
+                     font=F_SMALL, width=7, anchor="e").pack(side="left")
 
             desc_var = tk.StringVar(value="Выберите фразу в таблице.")
             tk.Label(rf, textvariable=desc_var, bg=p["app"], fg=p["muted"], font=F_SMALL,
@@ -15706,12 +16479,22 @@ def run_gui(problems, dnd):
             t0_var = tk.StringVar()
             t1_var = tk.StringVar()
             step_var = tk.StringVar(value="50")
+
+            def nudge_btn(parent, which, sign):
+                b = ttk.Button(parent, text=("−" if sign < 0 else "+"), width=2)
+                b.configure(command=lambda: (nudge(which, sign * step_ms()), tr.focus_set()))
+                return b
+
             tk.Label(erow, text="Начало", bg=p["app"], fg=p["muted"], font=F_SMALL).pack(side="left")
             e0 = ttk.Entry(erow, textvariable=t0_var, width=7)
-            e0.pack(side="left", padx=(4, 6))
+            e0.pack(side="left", padx=(4, 2))
+            nudge_btn(erow, "t0", -1).pack(side="left", padx=(0, 1))
+            nudge_btn(erow, "t0", 1).pack(side="left", padx=(0, 12))
             tk.Label(erow, text="Конец", bg=p["app"], fg=p["muted"], font=F_SMALL).pack(side="left")
             e1 = ttk.Entry(erow, textvariable=t1_var, width=7)
-            e1.pack(side="left", padx=(4, 8))
+            e1.pack(side="left", padx=(4, 2))
+            nudge_btn(erow, "t1", -1).pack(side="left", padx=(0, 1))
+            nudge_btn(erow, "t1", 1).pack(side="left", padx=(0, 12))
             tk.Label(erow, text="Шаг", bg=p["app"], fg=p["muted"], font=F_SMALL).pack(side="left")
             step_cb = ttk.Combobox(erow, textvariable=step_var, values=("10", "50", "200"),
                                    width=4, state="readonly")
@@ -15720,6 +16503,8 @@ def run_gui(problems, dnd):
 
             trow = tk.Frame(rf, bg=p["app"])
             trow.pack(fill="x", pady=(6, 0))
+            xrow = tk.Frame(rf, bg=p["app"])
+            xrow.pack(fill="x", pady=(6, 0))
 
             # --- данные: соседи, окно волны, ограничения ---
             def selected():
@@ -15751,41 +16536,25 @@ def run_gui(problems, dnd):
                 lo, hi = gap_window(i)
                 return lo, max(hi, lo + 0.4)
 
-            def neighbor_limits(i):
-                prev_end = 0.0
-                for j in range(i - 1, -1, -1):
-                    if placed(items[j]):
-                        prev_end = float(items[j]["t1"])
-                        break
-                next_start = dur_total
-                for j in range(i + 1, len(items)):
-                    if placed(items[j]):
-                        next_start = float(items[j]["t0"])
-                        break
-                return prev_end, next_start
-
             def clamp_bounds(i, a, b):
-                prev_end, next_start = neighbor_limits(i)
-                a = max(prev_end, min(float(a), dur_total))
-                b = min(next_start, max(0.0, float(b)), dur_total)
+                # Границы фразы без привязки к соседям: только 0 … конец файла
+                a = max(0.0, min(float(a), dur_total))
+                b = min(dur_total, max(0.0, float(b)))
                 if b < a + 0.05:
-                    b = min(next_start, dur_total, a + 0.05)
-                    if b <= a:
-                        a = max(prev_end, b - 0.05)
+                    if a + 0.05 <= dur_total:
+                        b = a + 0.05
+                    else:
+                        b = dur_total
+                        a = max(0.0, b - 0.05)
                 return round(a, 3), round(b, 3)
 
             def set_one(i, which, value):
                 it = items[i]
-                prev_end, next_start = neighbor_limits(i)
                 a, b = float(it["t0"]), float(it["t1"])
                 if which == "t0":
-                    lo = max(0.0, prev_end)
-                    hi = max(lo, b - 0.05)
-                    a = min(max(float(value), lo), hi)
+                    a = min(max(float(value), 0.0), max(0.0, b - 0.05))
                 else:
-                    hi = min(dur_total, next_start)
-                    lo = min(hi, a + 0.05)
-                    b = min(max(float(value), lo), hi)
+                    b = max(min(float(value), dur_total), min(dur_total, a + 0.05))
                 it["t0"], it["t1"] = round(max(0.0, a), 3), round(max(0.0, b), 3)
 
             def x_pix(t, win, w):
@@ -15797,6 +16566,150 @@ def run_gui(problems, dnd):
                 pad = 10
                 span = max(0.05, win[1] - win[0])
                 return win[0] + (float(x) - pad) / max(1.0, (w - 2 * pad)) * span
+
+            # --- лента слов под волной ---
+            def word_times(i):
+                it = items[i] if 0 <= i < len(items) else {}
+                ws = it.get("words")
+                out = []
+                if isinstance(ws, (list, tuple)):
+                    for w in ws:
+                        try:
+                            txt, wa, wb = str(w[0]), float(w[1]), float(w[2])
+                        except (TypeError, ValueError, IndexError):
+                            continue
+                        if txt.strip():
+                            out.append((txt, wa, wb))
+                return out
+
+            def draw_words(win=None):
+                words_c.delete("all")
+                st["word_ids"] = []
+                i = selected()
+                if i is None:
+                    return
+                it = items[i]
+                w = max(words_c.winfo_width(), 220)
+                h = 26
+                win0, win1 = win or st.get("wave_win") or (0.0, 1.0)
+                ws = word_times(i)
+                if not ws:
+                    return
+                if not (isinstance(it.get("words"), (list, tuple)) and it.get("words")):
+                    # нет таймингов слов (фраза не найдена) — просто текст
+                    words_c.create_text(10, h / 2, text=str(it.get("text") or ""), anchor="w",
+                                        fill=p["muted"], font=F_SMALL)
+                    return
+                for txt, wa, wb in ws:
+                    xm = x_pix((wa + wb) / 2.0, (win0, win1), w)
+                    if xm < 2 or xm > w - 2:
+                        continue
+                    inside = (placed(it) and wa >= float(it["t0"]) - 0.02
+                              and wb <= float(it["t1"]) + 0.02)
+                    item = words_c.create_text(xm, h / 2, text=txt, anchor="center",
+                                               fill=(p["text"] if inside else p["muted"]),
+                                               font=F_SMALL)
+                    st["word_ids"].append((item, wa, wb))
+
+            def recolor_words():
+                i = selected()
+                if i is None:
+                    return
+                it = items[i]
+                has = placed(it)
+                t0 = float(it["t0"]) if has else -1.0
+                t1 = float(it["t1"]) if has else -1.0
+                for item, wa, wb in st.get("word_ids") or []:
+                    try:
+                        words_c.itemconfigure(
+                            item, fill=(p["text"] if has and wa >= t0 - 0.02
+                                        and wb <= t1 + 0.02 else p["muted"]))
+                    except tk.TclError:
+                        pass
+
+            # --- ползунок воспроизведения ---
+            def update_wave_playhead(t=None):
+                win = st.get("wave_win") or (0.0, 1.0)
+                pid = (st.get("wave_ids") or {}).get("p")
+                if pid is None:
+                    return
+                if t is None:
+                    t = st.get("wave_pos")
+                if t is None:
+                    return
+                w = max(wave_c.winfo_width(), 220)
+                h = int(wave_c.cget("height") or 104)
+                x = x_pix(float(t), win, w)
+                try:
+                    wave_c.coords(pid, x, 3, x, h - 3)
+                except tk.TclError:
+                    pass
+
+            def set_wave_pos(t, from_play=False):
+                st["wave_pos"] = float(t)
+                if not from_play:
+                    st["play"] = None
+                try:
+                    wpos_lbl_var.set(f"{float(t):.2f}")
+                except tk.TclError:
+                    pass
+                st["wpos_sync"] = True
+                try:
+                    wpos_var.set(float(t))
+                except tk.TclError:
+                    pass
+                finally:
+                    st["wpos_sync"] = False
+                update_wave_playhead(float(t))
+
+            def on_wscale_move(val):
+                if st.get("wpos_sync"):
+                    return
+                try:
+                    t = float(val)
+                except (TypeError, ValueError):
+                    return
+                win = st.get("wave_win") or (0.0, 1.0)
+                t = max(win[0], min(win[1], t))
+                st["wave_pos"] = t
+                try:
+                    wpos_lbl_var.set(f"{t:.2f}")
+                except tk.TclError:
+                    pass
+                update_wave_playhead(t)
+
+            def on_wscale_press(_e=None):
+                ev = st.get("seq")
+                if ev is not None and not ev.is_set():
+                    ev.set()
+                sbtn = st.get("seq_btn")
+                if sbtn is not None:
+                    try:
+                        sbtn.configure(text="▶ Всё подряд")
+                    except tk.TclError:
+                        pass
+                try:
+                    preview_player.stop()
+                except Exception:
+                    pass
+                st["play"] = None
+
+            def on_wscale_release(_e=None):
+                i = selected()
+                win = st.get("wave_win")
+                if i is None or not win:
+                    return
+                if not placed(items[i]):
+                    set_status("У фразы нет границ — включите её или введите время.", False)
+                    return
+                try:
+                    t = float(wpos_var.get())
+                except (TypeError, ValueError, tk.TclError):
+                    t = float(st.get("wave_pos") or win[0])
+                t = max(win[0], min(win[1], t))
+                if win[1] - t < 0.05:
+                    t = max(win[0], win[1] - 2.0)
+                play_range(t, win[1])
 
             # --- волна и маркеры ---
             def recolor_bars():
@@ -15828,7 +16741,12 @@ def run_gui(problems, dnd):
                     return
                 it = items[i]
                 env = st.get("env") or []
-                win0, win1 = win if win else wave_window(i)
+                if win is not None:
+                    win0, win1 = float(win[0]), float(win[1])
+                elif st.get("wave_win") is not None:
+                    win0, win1 = st["wave_win"]
+                else:
+                    win0, win1 = wave_window(i)
                 st["wave_win"] = (float(win0), float(win1))
                 span = max(0.05, win1 - win0)
                 cy = h / 2
@@ -15864,16 +16782,45 @@ def run_gui(problems, dnd):
                         if x < pad - 4 or x > w - pad + 4:
                             continue
                         mid = wave_c.create_line(x, 3, x, h - 3, width=2, fill=p["text"])
+                        knob = wave_c.create_polygon(x - 5, 2, x + 5, 2, x, 11,
+                                                     fill=p["text"], outline=p["text"])
                         right_side = x < w - 50
                         lbl = wave_c.create_text(
-                            x + (5 if right_side else -5), 4, text=f"{t:.2f}",
+                            x + (7 if right_side else -7), 4, text=f"{t:.2f}",
                             anchor="nw" if right_side else "ne", fill=p["text"], font=F_SMALL)
                         st["wave_ids"]["m" + name[1]] = mid
+                        st["wave_ids"]["k" + name[1]] = knob
                         st["wave_ids"]["l" + name[1]] = lbl
                     recolor_bars()
                 else:
                     wave_c.create_text(w / 2, 16, text="границы не заданы — включите фразу "
                                        "или введите время", fill=p["muted"], font=F_SMALL)
+                # ползунок: диапазон = видимое окно, курсор — позиция воспроизведения
+                try:
+                    wscale.configure(from_=win0, to=max(win0 + 0.01, win1))
+                except tk.TclError:
+                    pass
+                if placed(it):
+                    ppos = st.get("wave_pos")
+                    if ppos is None:
+                        st["wave_pos"] = float(it["t0"])
+                    elif not (win0 <= float(ppos) <= win1):
+                        if not st.get("play"):
+                            st["wave_pos"] = float(it["t0"])
+                    ppos = st.get("wave_pos")
+                    if ppos is not None and win0 <= float(ppos) <= win1:
+                        xp = x_pix(float(ppos), (win0, win1), w)
+                        st["wave_ids"]["p"] = wave_c.create_line(
+                            xp, 3, xp, h - 3, width=2, fill=PLAYHEAD)
+                        st["wpos_sync"] = True
+                        try:
+                            wpos_var.set(float(ppos))
+                            wpos_lbl_var.set(f"{float(ppos):.2f}")
+                        except tk.TclError:
+                            pass
+                        finally:
+                            st["wpos_sync"] = False
+                draw_words((win0, win1))
 
             def update_wave_markers(win=None):
                 i = selected()
@@ -15886,54 +16833,233 @@ def run_gui(problems, dnd):
                 h = int(wave_c.cget("height") or 104)
                 for name, t in (("m0", float(it["t0"])), ("m1", float(it["t1"]))):
                     mid = ids.get("m" + name[1])
+                    knob = ids.get("k" + name[1])
                     lbl = ids.get("l" + name[1])
                     if mid is None:
                         continue
                     x = x_pix(t, win, w)
                     try:
                         wave_c.coords(mid, x, 3, x, h - 3)
+                        if knob is not None:
+                            wave_c.coords(knob, x - 5, 2, x + 5, 2, x, 11)
                         if lbl is not None:
                             wave_c.itemconfigure(lbl, text=f"{t:.2f}")
-                            wave_c.coords(lbl, x + (5 if name == "m0" else -5), 4)
+                            wave_c.coords(lbl, x + (7 if name == "m0" else -7), 4)
                     except tk.TclError:
                         pass
                 recolor_bars()
+                recolor_words()
 
-            def on_wave_down(e):
+            # --- масштаб/сдвиг волны; левая кнопка — ползунок, правая — границы ---
+            MIN_WAVE_SPAN = 0.1
+
+            def clamp_view(v0, v1):
+                span = max(MIN_WAVE_SPAN, min(dur_total, float(v1) - float(v0)))
+                a = float(v0)
+                if a < 0.0:
+                    a = 0.0
+                if a + span > dur_total:
+                    a = max(0.0, dur_total - span)
+                return (round(a, 3), round(a + span, 3))
+
+            def zoom_wave(factor, x=None):
                 i = selected()
                 if i is None:
                     return
+                win = st.get("wave_win") or wave_window(i)
+                w = max(wave_c.winfo_width(), 220)
+                span = max(0.05, win[1] - win[0])
+                new_span = max(MIN_WAVE_SPAN, min(dur_total, span / factor))
+                frac = 0.5
+                if x is not None:
+                    frac = min(1.0, max(0.0, (float(x) - 10) / max(1.0, w - 20)))
+                tm = win[0] + frac * span
+                draw_wave(clamp_view(tm - frac * new_span, tm - frac * new_span + new_span))
+
+            def pan_wave(frac):
+                i = selected()
+                if i is None:
+                    return
+                win = st.get("wave_win") or wave_window(i)
+                span = win[1] - win[0]
+                if span >= dur_total - 1e-6:
+                    return
+                draw_wave(clamp_view(win[0] + frac * span, win[1] + frac * span))
+
+            def reset_wave_zoom(_e=None):
+                i = selected()
+                if i is not None:
+                    draw_wave(wave_window(i))
+                return "break"
+
+            def on_wave_wheel(e, step=None):
+                if not items:
+                    return "break"
+                if step is None:
+                    step = getattr(e, "delta", 0)
+                if not step:
+                    return "break"
+                if getattr(e, "state", 0) & 0x0001:      # Shift — сдвиг по времени
+                    pan_wave(-0.15 if step > 0 else 0.15)
+                else:
+                    zoom_wave(1.25 if step > 0 else 0.8, getattr(e, "x", None))
+                return "break"
+
+            def follow_view(t, win):
+                v0, v1 = float(win[0]), float(win[1])
+                span = max(0.1, v1 - v0)
+                if span >= dur_total - 1e-6:
+                    return None
+                t = float(t)
+                if v0 <= t <= v1:
+                    return None
+                n0 = t - (0.05 * span if t < v0 else 0.95 * span)
+                n0 = max(0.0, min(dur_total - span, n0))
+                return (round(n0, 3), round(n0 + span, 3))
+
+            def wave_hit_marker(x, win, i, w, tol=9.0):
+                """Маркер фразы под курсором: 0 — начало, 1 — конец, None — мимо."""
                 it = items[i]
                 if not placed(it):
-                    set_status("У фразы ещё нет границ — нажмите «Вкл/выкл» или введите время.", False)
+                    return None
+                cand = []
+                for k, key_ in ((0, "t0"), (1, "t1")):
+                    px = x_pix(float(it[key_]), win, w)
+                    if 6 <= px <= w - 6:          # только видимый на волне маркер
+                        cand.append((abs(float(x) - px), k))
+                if not cand:
+                    return None
+                d, k = min(cand)
+                return k if d <= tol else None
+
+            def wave_drag_marker(e):
+                d = st.get("drag")
+                if not d or d.get("mode") != "marker":
                     return
-                win = st.get("wave_win") or (0.0, 1.0)
+                w = max(wave_c.winfo_width(), 220)
+                win = d["win"]
+                if not d.get("pushed"):
+                    push_undo()
+                    d["pushed"] = True
+                set_one(d["i"], d["which"], t_at(float(e.x), win, w))
+                val = items[d["i"]][d["which"]]
+                set_status(f"Фраза {d['i'] + 1:02d}: "
+                           + ("начало" if d["which"] == "t0" else "конец")
+                           + f" {float(val):.2f} с", True)
+                refresh_light(d["i"])
+                nv = follow_view(float(items[d["i"]][d["which"]]), st.get("wave_win") or win)
+                if nv is not None:
+                    d["win"] = nv
+                    draw_wave(nv)
+
+            def on_wave_down(e):
+                # Левая кнопка: на маркере — захватить и двигать маркер,
+                # иначе — ползунок воспроизведения; отпустили — играем с этой точки
+                i = selected()
+                if i is None:
+                    return
+                if not placed(items[i]):
+                    set_status("У фразы ещё нет границ — нажмите «Вкл/выкл» или введите время.",
+                               False)
+                    return
+                win = st.get("wave_win") or wave_window(i)
                 w = max(wave_c.winfo_width(), 220)
                 x = float(e.x)
-                x0 = x_pix(float(it["t0"]), win, w)
-                x1 = x_pix(float(it["t1"]), win, w)
-                if abs(x - x0) <= abs(x - x1):
-                    which = "t0"
-                    if abs(x - x0) > 10:
-                        set_one(i, "t0", t_at(x, win, w))
-                else:
-                    which = "t1"
-                    if abs(x - x1) > 10:
-                        set_one(i, "t1", t_at(x, win, w))
-                st["drag"] = {"i": i, "which": which, "win": win}
-                refresh_light(i)
+                hit = wave_hit_marker(x, win, i, w)
+                on_wscale_press()
+                if hit is not None:
+                    st["drag"] = {"mode": "marker", "i": i,
+                                  "which": "t0" if hit == 0 else "t1",
+                                  "win": win, "pushed": False}
+                    return
+                t = max(win[0], min(win[1], t_at(x, win, w)))
+                set_wave_pos(t)
+                st["drag"] = {"mode": "play", "win": win}
 
             def on_wave_move(e):
                 d = st.get("drag")
                 if not d:
                     return
+                if d.get("mode") == "marker":
+                    wave_drag_marker(e)
+                    return
+                if d.get("mode") != "play":
+                    return
+                win = d["win"]
                 w = max(wave_c.winfo_width(), 220)
                 x = min(max(float(e.x), 10.0), w - 10.0)
-                set_one(d["i"], d["which"], t_at(x, d["win"], w))
-                refresh_light(d["i"])
+                t = max(win[0], min(win[1], t_at(x, win, w)))
+                set_wave_pos(t, from_play=True)
 
             def on_wave_up(_e=None):
-                if not st.get("drag"):
+                d = st.get("drag")
+                if not d:
+                    return
+                st["drag"] = None
+                if d.get("mode") == "play":
+                    i = selected()
+                    win = st.get("wave_win")
+                    if i is not None and win and placed(items[i]):
+                        t = float(st.get("wave_pos") if st.get("wave_pos") is not None
+                                  else win[0])
+                        t = max(win[0], min(win[1], t))
+                        if win[1] - t < 0.05:
+                            t = max(win[0], win[1] - 2.0)
+                        play_range(t, win[1])
+                    try:
+                        tr.focus_set()
+                    except tk.TclError:
+                        pass
+                    return
+                draw_wave()
+                try:
+                    tr.focus_set()
+                except tk.TclError:
+                    pass
+
+            def on_wave_r_down(e):
+                # Правая кнопка: на маркере — захватить и двигать его,
+                # иначе — поставить начало или конец фразы
+                i = selected()
+                if i is None:
+                    return
+                it = items[i]
+                if not placed(it):
+                    set_status("У фразы ещё нет границ — нажмите «Вкл/выкл» или введите время.",
+                               False)
+                    return
+                win = st.get("wave_win") or wave_window(i)
+                w = max(wave_c.winfo_width(), 220)
+                x = float(e.x)
+                hit = wave_hit_marker(x, win, i, w)
+                on_wscale_press()
+                if hit is not None:
+                    st["drag"] = {"mode": "marker", "i": i,
+                                  "which": "t0" if hit == 0 else "t1",
+                                  "win": win, "pushed": False}
+                    return
+                t = t_at(x, win, w)
+                pos = st.get("wave_pos")
+                if pos is None:
+                    pos = float(it["t0"])
+                # Левее ползунка воспроизведения — начало, правее — конец
+                which = "t0" if t < float(pos) else "t1"
+                push_undo()
+                set_one(i, which, t)
+                val = items[i][which]
+                set_status(f"Фраза {i + 1:02d}: "
+                           + ("начало" if which == "t0" else "конец")
+                           + f" {float(val):.2f} с", True)
+                refresh_light(i)
+                st["drag"] = {"mode": "marker", "i": i, "which": which, "win": win,
+                              "pushed": True}
+
+            def on_wave_r_move(e):
+                wave_drag_marker(e)
+
+            def on_wave_r_up(_e=None):
+                d = st.get("drag")
+                if not d or d.get("mode") != "marker":
                     return
                 st["drag"] = None
                 draw_wave()
@@ -15946,6 +17072,12 @@ def run_gui(problems, dnd):
             wave_c.bind("<Button-1>", on_wave_down)
             wave_c.bind("<B1-Motion>", on_wave_move)
             wave_c.bind("<ButtonRelease-1>", on_wave_up)
+            wave_c.bind("<Button-3>", on_wave_r_down)
+            wave_c.bind("<B3-Motion>", on_wave_r_move)
+            wave_c.bind("<ButtonRelease-3>", on_wave_r_up)
+            wave_c.bind("<MouseWheel>", lambda e: on_wave_wheel(e))
+            wave_c.bind("<Button-4>", lambda e: on_wave_wheel(e, 120))
+            wave_c.bind("<Button-5>", lambda e: on_wave_wheel(e, -120))
 
             # --- синхронизация полей и описания ---
             def sync_fields():
@@ -15970,10 +17102,10 @@ def run_gui(problems, dnd):
                                  "«Вкл/выкл» или ввод времени — задать границы вручную.")
                     return
                 parts = [f"Фраза {i + 1:02d}: {float(it['t0']):.2f}–{float(it['t1']):.2f} с"]
-                if it.get("found"):
-                    parts.append(f"совпадение {int(round(float(it.get('conf') or 0) * 100))}%")
-                else:
+                if not it.get("found"):
                     parts.append("границы заданы вручную")
+                elif not no_text_mode:
+                    parts.append(f"совпадение {int(round(float(it.get('conf') or 0) * 100))}%")
                 if it.get("missing_count"):
                     parts.append("нет слов: " + ", ".join(it["missing"][:4]))
                 if it.get("extra"):
@@ -15987,7 +17119,8 @@ def run_gui(problems, dnd):
                     tr.item(str(i), values=row_vals(i))
                 sync_fields()
                 update_desc()
-                update_wave_markers(st["drag"]["win"] if st.get("drag") else None)
+                drag = st.get("drag") or {}
+                update_wave_markers(drag.get("win"))
 
             def refresh_ui(i):
                 if tr.exists(str(i)):
@@ -15997,6 +17130,10 @@ def run_gui(problems, dnd):
                 draw_wave()
 
             def on_select(*_):
+                i = selected()
+                it = items[i] if i is not None else None
+                st["wave_pos"] = (float(it["t0"]) if it and placed(it) else None)
+                st["wave_win"] = None
                 sync_fields()
                 update_desc()
                 draw_wave()
@@ -16018,6 +17155,7 @@ def run_gui(problems, dnd):
                                False)
                     return
                 cur = float(it["t0"]) if which == "t0" else float(it["t1"])
+                push_undo()
                 set_one(i, which, cur + delta)
                 refresh_ui(i)
 
@@ -16041,6 +17179,10 @@ def run_gui(problems, dnd):
                     return
                 it = items[i]
                 a2, b2 = clamp_bounds(i, a, b)
+                on_new = bool(it.get("on") or (not placed(it)))
+                if (it.get("t0"), it.get("t1")) != (a2, b2) or (
+                        not it.get("found") and not it.get("on") and on_new):
+                    push_undo()
                 it["t0"], it["t1"] = a2, b2
                 if not it.get("found") and not it.get("on"):
                     it["on"] = True
@@ -16057,6 +17199,7 @@ def run_gui(problems, dnd):
                     return
                 it = items[i]
                 if it.get("on"):
+                    push_undo()
                     it["on"] = False
                     refresh_ui(i)
                     return
@@ -16065,12 +17208,14 @@ def run_gui(problems, dnd):
                     mid = (lo + hi) / 2.0
                     half = min(1.0, max(0.3, (hi - lo) * 0.15))
                     a, b = clamp_bounds(i, mid - half, mid + half)
+                    push_undo()
                     it["t0"], it["t1"] = a, b
                     it["on"] = True
                     refresh_ui(i)
                     set_status(f"Фраза {i + 1:02d}: границы заданы примерно — "
                                "поправьте маркерами или временем.", True)
                     return
+                push_undo()
                 it["on"] = True
                 refresh_ui(i)
 
@@ -16085,10 +17230,12 @@ def run_gui(problems, dnd):
                 i = selected()
                 if i is None:
                     return
+                push_undo()
                 reset_one(i)
                 refresh_ui(i)
 
             def reset_all():
+                push_undo()
                 for k in range(len(items)):
                     reset_one(k)
                 for k in range(len(items)):
@@ -16097,19 +17244,301 @@ def run_gui(problems, dnd):
                 sel = selected()
                 refresh_ui(sel if sel is not None else -1)
 
-            # --- прослушивание ---
-            def play_sel(with_ctx=False):
-                i = selected()
+            # --- отмена действий (Ctrl+Z / Ctrl+Я) ---
+            def push_undo():
+                stack = st.setdefault("undo", [])
+                stack.append({"stage": "review", "items": copy.deepcopy(items),
+                              "segs": copy.deepcopy(segs), "sel": selected()})
+                if len(stack) > 100:
+                    del stack[: len(stack) - 100]
+
+            def undo_review():
+                stack = st.get("undo") or []
+                if not stack or stack[-1].get("stage") != "review":
+                    set_status("Отменять нечего.", False)
+                    return False
+                snap = stack.pop()
+                stop_playback()
+                items[:] = copy.deepcopy(snap["items"])
+                segs[:] = copy.deepcopy(snap["segs"])
+                st["wave_win"] = None
+                rebuild_table(select=snap.get("sel"))
+                set_status("Действие отменено.", True)
+                return True
+
+            # --- редактирование текста и разбивки фраз ---
+            def clear_seg_extras(seg):
+                for k in ("translation", "note", "wiktionary_ipa", "ipa", "tts_hint",
+                          "audio_tags"):
+                    seg.pop(k, None)
+
+            def rebuild_table(select=None):
+                for iid in tr.get_children():
+                    tr.delete(iid)
+                for idx, it in enumerate(items):
+                    it["i"] = idx
+                    it.setdefault("on", bool(it.get("found")))
+                    if not isinstance(it.get("auto"), dict):
+                        it["auto"] = {"t0": it.get("t0"), "t1": it.get("t1"),
+                                      "on": bool(it.get("on"))}
+                    tr.insert("", "end", iid=str(idx), values=row_vals(idx))
+                update_head()
+                if items:
+                    k = 0 if select is None else max(0, min(int(select), len(items) - 1))
+                    tr.selection_set(str(k))
+                    tr.see(str(k))
+                    tr.focus_set()
+                    on_select()
+                else:
+                    sync_fields()
+                    update_desc()
+                    draw_wave()
+
+            def apply_text_change(i, new_text):
+                new_text = " ".join(str(new_text or "").split())
+                if not new_text:
+                    return False
+                it = items[i]
+                if new_text == str(it.get("text") or "").strip():
+                    return True
+                old_n = len(ss_import._tokens(it.get("text") or ""))
+                new_n = len(ss_import._tokens(new_text))
+                push_undo()
+                if new_n != old_n:
+                    it["words"] = []
+                it["text"] = new_text
+                segs[i]["text"] = new_text
+                clear_seg_extras(segs[i])
+                refresh_ui(i)
+                return True
+
+            def apply_split(i, left, right):
+                it = items[i]
+                if not placed(it):
+                    set_status("Сначала задайте границы фразы — потом делите.", False)
+                    return False
+                pair = ss_import.split_phrase(it, left, right)
+                if pair is None:
+                    set_status("Не удалось разделить: обе части должны быть непустыми.", False)
+                    return False
+                a_it, b_it = pair
+                push_undo()
+                a_it["i"], b_it["i"] = i, i + 1
+                items[i:i + 1] = [a_it, b_it]
+                seg_a = segs[i]
+                seg_a["text"] = a_it["text"]
+                clear_seg_extras(seg_a)
+                segs.insert(i + 1, {"text": b_it["text"]})
+                rebuild_table(select=i + 1)
+                set_status(f"Фраза {i + 1:02d} разделена на {i + 1:02d} и {i + 2:02d}. "
+                           "Поправьте границы, если нужно.", True)
+                return True
+
+            def apply_merge(i):
+                if i < 0 or i + 1 >= len(items):
+                    set_status("Нет следующей фразы для объединения.", False)
+                    return False
+                merged = ss_import.merge_phrase_items(items[i], items[i + 1])
+                push_undo()
+                merged["i"] = i
+                items[i:i + 2] = [merged]
+                seg = segs[i]
+                seg["text"] = merged["text"]
+                clear_seg_extras(seg)
+                del segs[i + 1]
+                rebuild_table(select=i)
+                set_status(f"Фразы {i + 1:02d} и {i + 2:02d} объединены.", True)
+                return True
+
+            def apply_delete(i):
+                if len(items) <= 1:
+                    set_status("Нельзя удалить единственную фразу — можно выключить её "
+                               "«Вкл/выкл».", False)
+                    return False
+                push_undo()
+                del items[i]
+                del segs[i]
+                rebuild_table(select=min(i, len(items) - 1))
+                set_status(f"Фраза {i + 1:02d} удалена.", True)
+                return True
+
+            def edit_phrase_dialog(i=None):
                 if i is None:
+                    i = selected()
+                if i is None or not (0 <= i < len(items)):
                     return
+                stop_playback()
+                ed = tk.Toplevel(dlg)
+                ed.title(f"Текст фразы {i + 1:02d}")
+                ed.configure(bg=p["app"])
+                ed.transient(dlg)
+                ed.resizable(True, True)
+                ed.geometry("740x240")
+                tk.Label(
+                    ed, bg=p["app"], fg=p["muted"], font=F_SMALL, anchor="w", justify="left",
+                    text="Исправьте текст фразы. Чтобы разделить её на две, поставьте курсор "
+                         "в место разреза и нажмите «Разделить по курсору».").pack(
+                    fill="x", padx=16, pady=(12, 6))
+                txt = tk.Text(ed, height=2, wrap="word", font=F_UI, bg=p["input"], fg=p["text"],
+                              insertbackground=p["text"], bd=0, highlightthickness=1,
+                              highlightbackground=p["border"], highlightcolor=p["accent"],
+                              selectbackground=p["sel"], selectforeground=p["text"],
+                              padx=8, pady=6)
+                txt.pack(fill="x", padx=16)
+                txt.insert("1.0", str(items[i].get("text") or ""))
+                txt.focus_set()
+                hint_var = tk.StringVar(value="")
+                tk.Label(ed, textvariable=hint_var, bg=p["app"], fg="#e05c5c",
+                         font=F_SMALL, anchor="w").pack(fill="x", padx=16, pady=(6, 0))
+                btns = tk.Frame(ed, bg=p["app"])
+                btns.pack(fill="x", padx=16, pady=(8, 12))
+
+                def close_ed():
+                    try:
+                        ed.grab_release()
+                    except tk.TclError:
+                        pass
+                    try:
+                        ed.destroy()
+                    except tk.TclError:
+                        pass
+                    try:
+                        tr.focus_set()
+                    except tk.TclError:
+                        pass
+
+                def do_save(_e=None):
+                    new = " ".join(txt.get("1.0", "end").split())
+                    if not new:
+                        hint_var.set("Текст не может быть пустым.")
+                        return "break"
+                    apply_text_change(i, new)
+                    set_status(f"Текст фразы {i + 1:02d} изменён.", True)
+                    close_ed()
+                    return "break"
+
+                def do_split(_e=None):
+                    raw = txt.get("1.0", "end")
+                    try:
+                        pos = len(txt.get("1.0", "insert"))
+                    except tk.TclError:
+                        pos = 0
+                    left, right = ss_import.split_text_at(raw, pos)
+                    if not left or not right:
+                        hint_var.set("Поставьте курсор между словами — по обе стороны "
+                                     "от него должен остаться текст.")
+                        return
+                    if apply_split(i, left, right):
+                        close_ed()
+
+                def do_merge(_e=None):
+                    if i + 1 >= len(items):
+                        hint_var.set("Это последняя фраза — объединять не с чем.")
+                        return
+                    if apply_merge(i):
+                        close_ed()
+
+                def do_delete(_e=None):
+                    if len(items) <= 1:
+                        hint_var.set("Нельзя удалить единственную фразу.")
+                        return
+                    if apply_delete(i):
+                        close_ed()
+
+                txt.bind("<Return>", do_save)
+                txt.bind("<Escape>", lambda _e: close_ed())
+                ttk.Button(btns, text="Разделить по курсору", command=do_split).pack(
+                    side="left", padx=(0, 6))
+                ttk.Button(btns, text="⇄ Объединить со следующей", command=do_merge).pack(
+                    side="left", padx=(0, 6))
+                ttk.Button(btns, text="🗑 Удалить фразу", command=do_delete).pack(side="left")
+                ttk.Button(btns, text="Сохранить", style="Accent.TButton",
+                           command=do_save).pack(side="right")
+                ttk.Button(btns, text="Отмена", command=close_ed).pack(side="right", padx=(0, 8))
+                ed.bind("<Escape>", lambda _e: close_ed())
+                ed.protocol("WM_DELETE_WINDOW", close_ed)
+                try:
+                    ed.grab_set()
+                except tk.TclError:
+                    pass
+
+            def edit_selected():
+                i = selected()
+                if i is not None:
+                    edit_phrase_dialog(i)
+
+            def merge_selected():
+                i = selected()
+                if i is not None:
+                    apply_merge(i)
+
+            def delete_selected():
+                i = selected()
+                if i is not None:
+                    apply_delete(i)
+
+            def on_dbl_click(e):
+                iid = tr.identify_row(e.y)
+                if iid:
+                    edit_phrase_dialog(int(iid))
+
+            def on_f2(_e=None):
+                edit_selected()
+                return "break"
+
+            tr.bind("<Double-1>", on_dbl_click)
+            tr.bind("<F2>", on_f2)
+
+            # --- прослушивание ---
+            auto_var = tk.BooleanVar(value=True)
+
+            def set_play_info(key, t0, t1):
+                st["play"] = {"key": key, "t0": float(t0), "t1": float(t1)}
+
+            def play_range(t0, t1):
+                """Прослушать диапазон [t0, t1] (ползунок воспроизведения)."""
+                t0 = max(0.0, float(t0))
+                t1 = min(dur_total, float(t1))
+                if t1 - t0 < 0.05:
+                    return
+                key = f"imprange:{t0:.2f}:{t1:.2f}"
+                tag = hashlib.sha1(f"{t0:.2f}:{t1:.2f}".encode()).hexdigest()[:10]
+                set_status(f"Слушаю с {t0:.2f} по {t1:.2f} с…")
+
+                def worker():
+                    try:
+                        PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+                        out = PREVIEW_DIR / f"imp_range_{tag}.wav"
+                        ss_import.cut_phrase(st["audio"], t0, t1, out)
+                        set_play_info(key, t0, t1)
+                        preview_player.play_file(key, str(out))
+                    except Exception as e:
+                        qd.put(("status_err", f"Не удалось прослушать: {e}"))
+
+                threading.Thread(target=worker, daemon=True).start()
+
+            def play_start_for(i):
+                """С какого места слушать фразу: с ползунка, если он внутри неё, иначе с начала."""
+                it = items[i]
+                a, b = float(it["t0"]), float(it["t1"])
+                p = st.get("wave_pos")
+                if p is not None and a <= float(p) <= b - 0.05:
+                    return float(p)
+                return a
+
+            def play_one(i, with_ctx=False, start_t=None):
                 it = items[i]
                 if not placed(it):
                     set_status("У этой фразы ещё нет границ — включите её или введите время.",
                                False)
                     return
                 t0, t1 = float(it["t0"]), float(it["t1"])
+                from_pos = start_t is not None and t0 <= float(start_t) <= t1 - 0.05
+                if from_pos:
+                    t0 = float(start_t)
                 if with_ctx:
-                    t0 = max(0.0, t0 - 0.6)
+                    if not from_pos:
+                        t0 = max(0.0, t0 - 0.6)
                     t1 = min(dur_total, t1 + 0.6)
                 key = f"imp:{i}:{t0:.2f}:{t1:.2f}"
                 name = f"imp_slice_{int(t0 * 100)}_{int(t1 * 100)}.wav"
@@ -16120,33 +17549,47 @@ def run_gui(problems, dnd):
                         PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
                         out = PREVIEW_DIR / name
                         ss_import.cut_phrase(st["audio"], t0, t1, out)
+                        set_play_info(key, t0, t1)
                         preview_player.play_file(key, str(out))
                     except Exception as e:
                         qd.put(("status_err", f"Не удалось прослушать: {e}"))
 
                 threading.Thread(target=worker, daemon=True).start()
 
-            def play_all():
-                ev = st.get("seq")
+            def reset_seq_btn():
                 sbtn = st.get("seq_btn")
+                if sbtn is not None:
+                    try:
+                        sbtn.configure(text="▶ Всё подряд")
+                    except tk.TclError:
+                        pass
+
+            def stop_seq():
+                ev = st.get("seq")
                 if ev is not None and not ev.is_set():
                     ev.set()
-                    try:
-                        preview_player.stop()
-                    except Exception:
-                        pass
-                    if sbtn is not None:
-                        try:
-                            sbtn.configure(text="▶ Всё подряд")
-                        except tk.TclError:
-                            pass
+                reset_seq_btn()
+                st["play"] = None
+                try:
+                    preview_player.stop()
+                except Exception:
+                    pass
+
+            def play_all(start_k=None, start_t=None):
+                ev = st.get("seq")
+                if ev is not None and not ev.is_set():
+                    stop_seq()
                     return
                 idxs = [k for k, it in enumerate(items) if it.get("on") and placed(it)]
+                if start_k is not None:
+                    idxs = [k for k in idxs if k >= start_k]
                 if not idxs:
-                    set_status("Нет включённых фраз с границами.", False)
+                    set_status("Нет включённых фраз с границами." if start_k is None
+                               else "Дальше нет включённых фраз с границами.", False)
                     return
                 ev = threading.Event()
                 st["seq"] = ev
+                sbtn = st.get("seq_btn")
                 if sbtn is not None:
                     try:
                         sbtn.configure(text="■ Стоп")
@@ -16158,14 +17601,19 @@ def run_gui(problems, dnd):
                         for n, k in enumerate(idxs, 1):
                             if ev.is_set():
                                 break
+                            qd.put(("seq_pos", k))
                             it = items[k]
                             t0, t1 = float(it["t0"]), float(it["t1"])
+                            if (n == 1 and start_t is not None
+                                    and t0 <= float(start_t) <= t1 - 0.05):
+                                t0 = float(start_t)
                             PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
                             out = PREVIEW_DIR / f"imp_seq_{n:02d}.wav"
                             ss_import.cut_phrase(st["audio"], t0, t1, out)
                             if ev.is_set():
                                 break
                             key = f"impseq:{n}"
+                            set_play_info(key, t0, t1)
                             preview_player.play_file(key, str(out))
                             qd.put(("status", f"▶ Всё подряд: {n} из {len(idxs)} — фраза {k + 1:02d}"))
                             deadline = time.time() + (t1 - t0) + 4.0
@@ -16181,21 +17629,78 @@ def run_gui(problems, dnd):
                     except Exception as e:
                         qd.put(("status_err", f"Не удалось проиграть: {e}"))
                     finally:
-                        qd.put(("seq_done",))
+                        qd.put(("seq_done", ev))
 
                 threading.Thread(target=worker, daemon=True).start()
+
+            def play_sel(with_ctx=False):
+                ev = st.get("seq")
+                if ev is not None and not ev.is_set():
+                    stop_seq()
+                    return
+                i = selected()
+                if i is None:
+                    return
+                start = play_start_for(i) if placed(items[i]) else None
+                if auto_var.get():
+                    play_all(i, start_t=start)
+                else:
+                    play_one(i, with_ctx, start_t=start)
+
+            def is_playing_now():
+                info = st.get("play")
+                if not info:
+                    return False
+                try:
+                    return bool(preview_player.is_playing(info["key"]))
+                except Exception:
+                    return False
 
             def stop_playback():
                 ev = st.get("seq")
                 if ev is not None:
                     ev.set()
+                st["play"] = None
                 try:
                     preview_player.stop()
                 except Exception:
                     pass
 
+            def tick_review():
+                info = st.get("play")
+                if not info:
+                    return
+                try:
+                    if not preview_player.is_playing(info["key"]):
+                        return
+                    pos = preview_player.position(info["key"])
+                except Exception:
+                    pos = None
+                if pos is None:
+                    return
+                t = min(float(info["t1"]), float(info["t0"]) + max(0.0, float(pos)))
+                win = st.get("wave_win") or (0.0, 1.0)
+                if win[0] - 0.05 <= t <= win[1] + 0.05:
+                    set_wave_pos(t, from_play=True)
+
+            st["tick"] = tick_review
+            st["undo_fn"] = undo_review
+
             # --- клавиши ---
             def on_space(_e=None):
+                # Пробел: пуск/стоп; пуск — с текущей позиции ползунка
+                ev = st.get("seq")
+                if ev is not None and not ev.is_set():
+                    stop_seq()
+                    return "break"
+                if is_playing_now():
+                    stop_playback()
+                    set_status("Остановлено.")
+                    return "break"
+                play_sel(False)
+                return "break"
+
+            def on_toggle(_e=None):
                 toggle_sel()
                 return "break"
 
@@ -16212,6 +17717,10 @@ def run_gui(problems, dnd):
             tr.bind("<<TreeviewSelect>>", on_select)
             tr.bind("<space>", on_space)
             tr.bind("<Return>", on_enter)
+            tr.bind("<slash>", on_toggle)
+            tr.bind("<Cyrillic_io>", on_toggle)
+            tr.bind("0", reset_wave_zoom)
+            tr.bind("<KP_0>", reset_wave_zoom)
             for keys, fn in ((("<bracketleft>", "<Cyrillic_ha>"), hot("t0", -1)),
                              (("<bracketright>", "<Cyrillic_hardsign>"), hot("t0", 1)),
                              (("<comma>", "<Cyrillic_be>"), hot("t1", -1)),
@@ -16228,14 +17737,11 @@ def run_gui(problems, dnd):
                         pass
                 return w
 
-            for btext, fn in (("Нач −", lambda: nudge("t0", -step_ms())),
-                              ("Нач +", lambda: nudge("t0", step_ms())),
-                              ("Кон −", lambda: nudge("t1", -step_ms())),
-                              ("Кон +", lambda: nudge("t1", step_ms())),
-                              ("Вкл/выкл", toggle_sel),
-                              ("↺ К авто", reset_selected)):
-                ttk.Button(erow, text=btext, command=act(fn)).pack(side="left", padx=(6, 0))
-            ttk.Button(erow, text="↺ Все", command=act(reset_all)).pack(side="left", padx=(6, 0))
+            ttk.Button(erow, text="↺ Все", command=act(reset_all)).pack(side="right", padx=(6, 0))
+            ttk.Button(erow, text="↺ К авто", command=act(reset_selected)).pack(
+                side="right", padx=(6, 0))
+            ttk.Button(erow, text="Вкл/выкл", command=act(toggle_sel)).pack(
+                side="right", padx=(10, 0))
 
             seq_btn = ttk.Button(trow, text="▶ Всё подряд", command=act(play_all))
             st["seq_btn"] = seq_btn
@@ -16244,9 +17750,30 @@ def run_gui(problems, dnd):
             ttk.Button(trow, text="▶ С запасом", command=act(lambda: play_sel(True))).pack(
                 side="left", padx=(0, 6))
             seq_btn.pack(side="left", padx=(0, 10))
-            tk.Label(trow, text="клавиши: ↑↓ выбор · [ ] начало · , . конец · Пробел вкл/выкл · "
-                                "Enter слушать",
+            CheckButton(trow, "Автоматически все подряд", auto_var, P, bg_key="app").pack(
+                side="left")
+            ttk.Button(xrow, text="✎ Изменить текст…", command=edit_selected).pack(
+                side="left", padx=(0, 6))
+            ttk.Button(xrow, text="⇄ Объединить со следующей",
+                       command=act(merge_selected)).pack(side="left", padx=(0, 6))
+            ttk.Button(xrow, text="🗑 Удалить фразу", command=act(delete_selected)).pack(
+                side="left", padx=(0, 6))
+            ttk.Button(xrow, text="↶ Отменить", command=act(undo_review)).pack(
+                side="left", padx=(0, 8))
+            tk.Label(xrow, text="двойной клик по фразе (или F2) — редактировать текст и делить",
                      bg=p["app"], fg=p["muted"], font=F_SMALL).pack(side="left")
+            wscale.bind("<ButtonPress-1>", on_wscale_press)
+            wscale.bind("<ButtonRelease-1>", on_wscale_release)
+            tk.Label(rf, text="Мышь: левая кнопка — ползунок воспроизведения, правая — начало слева "
+                              "от ползунка, конец справа; маркеры можно тянуть мышкой · колесо — "
+                              "масштаб · Shift+колесо — сдвиг · 0 — сброс масштаба",
+                     bg=p["app"], fg=p["muted"], font=F_SMALL, anchor="w", justify="left",
+                     wraplength=980).pack(fill="x", pady=(4, 0))
+            tk.Label(rf, text="Клавиши: ↑↓ — выбрать фразу · [ ] — начало · , . — конец · "
+                              "Пробел — пуск/стоп с позиции · Enter — слушать с позиции · "
+                              "/ — вкл/выкл · Ctrl+Z — отменить",
+                     bg=p["app"], fg=p["muted"], font=F_SMALL, anchor="w", justify="left",
+                     wraplength=980).pack(fill="x", pady=(2, 0))
 
             def go_back():
                 if st["busy"]:
@@ -16258,6 +17785,9 @@ def run_gui(problems, dnd):
                     pass
                 st["review_f"] = None
                 st["stage"] = "setup"
+                st["tick"] = tick_frag
+                st["undo_fn"] = undo_setup
+                stage_geom("setup")
                 setup_f.pack(fill="x")
                 set_buttons([("Отмена", dlg.destroy, None),
                              ("Распознать и разметить", start_analyze, "Accent.TButton")])
@@ -16298,7 +17828,7 @@ def run_gui(problems, dnd):
                     meta["source_audio"] = str(audio_abs)
                 if need_confirm:
                     ok = ask_confirm(dlg, P(), f"Файл {out_ss.name} уже существует. Заменить его?",
-                                     "Урок из аудио")
+                                     "Урок из аудио/видео")
                     if not ok:
                         return
                 do_tr = bool(tr_var.get())
@@ -16347,7 +17877,7 @@ def run_gui(problems, dnd):
             set_buttons([("← Назад", go_back, None),
                          ("Отмена", dlg.destroy, None),
                          ("Собрать урок", build_clicked, "Accent.TButton")])
-            set_status("Проверьте границы: таблица, волна с маркерами, кнопки или время цифрами.")
+            set_status("Шаг 2 из 2: проверьте фразы и границы, затем нажмите «Собрать урок».")
 
             # Первая фраза выбрана сразу — волна видна без лишнего клика
             if items:
@@ -16394,14 +17924,45 @@ def run_gui(problems, dnd):
                         set_status(m[1])
                     elif m[0] == "status_err":
                         set_status(m[1], False)
+                    elif m[0] == "full_wave":
+                        if m[1] == audio_var.get().strip().strip('"'):
+                            st["full_path"] = m[1]
+                            st["full_dur"] = float(m[2])
+                            st["full_env"] = m[3]
+                            st["frag"] = [0.0, round(float(m[2]), 3)]
+                            st["frag_pos"] = 0.0
+                            try:
+                                fscale.configure(from_=0.0, to=max(0.01, float(m[2])))
+                            except tk.TclError:
+                                pass
+                            set_frag(0.0, float(m[2]))
+                            set_frag_pos(0.0)
+                    elif m[0] == "full_wave_err":
+                        if m[1] == audio_var.get().strip().strip('"'):
+                            clear_frag("Не удалось прочитать файл: " + str(m[2])[:100])
+                    elif m[0] == "seq_pos":
+                        k = int(m[1])
+                        wtr = st.get("tr")
+                        if wtr is not None and st.get("stage") == "review":
+                            try:
+                                if wtr.exists(str(k)):
+                                    wtr.selection_set(str(k))
+                                    wtr.see(str(k))
+                            except tk.TclError:
+                                pass
                     elif m[0] == "seq_done":
                         ev2 = st.get("seq")
+                        # Старый остановленный поток мог прислать seq_done уже
+                        # после запуска нового воспроизведения — такое не трогаем
+                        if len(m) > 1 and m[1] is not ev2:
+                            continue
                         if ev2 is not None:
                             try:
                                 ev2.set()
                             except Exception:
                                 pass
                         st["seq"] = None
+                        st["play"] = None
                         sb = st.get("seq_btn")
                         if sb is not None:
                             try:
@@ -16418,6 +17979,9 @@ def run_gui(problems, dnd):
                                          ("Собрать урок", st["build_clicked"], "Accent.TButton")])
                         else:
                             st["stage"] = "setup"
+                            st["tick"] = tick_frag
+                            st["undo_fn"] = undo_setup
+                            stage_geom("setup")
                             setup_f.pack(fill="x")
                             set_buttons([("Отмена", dlg.destroy, None),
                                          ("Распознать и разметить", start_analyze, "Accent.TButton")])
@@ -16435,9 +17999,57 @@ def run_gui(problems, dnd):
             except tk.TclError:
                 pass
 
+        def tick_playhead():
+            try:
+                if not dlg.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+            try:
+                fn = st.get("tick")
+                if fn is not None:
+                    fn()
+            except tk.TclError:
+                pass
+            except Exception:
+                pass
+            try:
+                dlg.after(80, tick_playhead)
+            except tk.TclError:
+                pass
+
+        def ui_undo(_e=None):
+            fn = st.get("undo_fn")
+            if fn is not None:
+                try:
+                    fn()
+                except tk.TclError:
+                    pass
+            return "break"
+
+        def ui_ctrl_key(e):
+            if not (getattr(e, "state", 0) & 0x0004):
+                return None
+            ks = str(getattr(e, "keysym", ""))
+            if ks in ("z", "Z", "Cyrillic_ya", "Cyrillic_YA", "??"):
+                return ui_undo(e)
+            return None
+
+        for seq in ("<Control-z>", "<Control-Z>", "<Control-Cyrillic_ya>",
+                    "<Control-Cyrillic_YA>"):
+            try:
+                dlg.bind(seq, ui_undo)
+            except tk.TclError:
+                pass
+        try:
+            dlg.bind("<Control-KeyPress>", ui_ctrl_key)
+        except tk.TclError:
+            pass
+
         set_buttons([("Отмена", dlg.destroy, None),
                      ("Распознать и разметить", start_analyze, "Accent.TButton")])
         poll_dlg()
+        tick_playhead()
 
     def poll_previews():
         try:
@@ -16666,7 +18278,7 @@ def run_gui(problems, dnd):
     _mp = P()
     export_menu = tk.Menu(root, tearoff=0, bg=_mp["panel"], fg=_mp["text"],
                           activebackground=_mp["accent"], activeforeground=_mp["white"], bd=0)
-    export_menu.add_command(label="Урок из аудио и текста…",
+    export_menu.add_command(label="Урок из аудио/видео и текста…",
                             command=lambda: import_audio_dialog())
     export_menu.add_separator()
     export_menu.add_command(label="Собрать аудио для всех",
