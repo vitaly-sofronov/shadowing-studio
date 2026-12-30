@@ -71,6 +71,7 @@ if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 
 try:
+    import kokoro_tts
     import make_shadowing_mp3 as core
     import shadow_player as sp
     import ss_import
@@ -127,9 +128,13 @@ ELEVEN_TTV_MODELS = ("eleven_ttv_v4", "eleven_ttv_v3", "eleven_multilingual_ttv_
 # Страница Voice Design в веб-приложении: на free-тарифе голоса создаются только там
 ELEVEN_VOICE_DESIGN_URL = ("https://elevenlabs.io/app/voice-library"
                            "?action=create&creationType=voiceDesign")
-ENGINES = {"Edge TTS": "edge", "ElevenLabs": "eleven"}
+ENGINES = {"Edge TTS": "edge", "ElevenLabs": "eleven", "Kokoro (локально)": "kokoro"}
 DEFAULTS = {
     "theme": "dark", "engine": "Edge TTS", "voice": VOICES[0],
+    "kokoro_voice": kokoro_tts.voices_list()[0],
+    "kokoro_mix_on": False,
+    "kokoro_mix_voice": kokoro_tts.voices_list()[1],
+    "kokoro_mix_pct": 50,
     "eleven_voice": next(iter(ELEVEN_FALLBACK)),
     "eleven_voices_cache": {},
     "eleven_previews": {},
@@ -12406,7 +12411,13 @@ def synth_quiz_audio(text, engine, voice, out_path, eleven_key=None):
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        if engine == "eleven":
+        if engine == "kokoro":
+            with tempfile.TemporaryDirectory(prefix="ss_kkq_") as t:
+                kokoro_tts.synthesize([("q", text)], voice or kokoro_tts.VOICES[0][0],
+                                      1.0, t)
+                core.run(["ffmpeg", "-y", "-v", "error", "-i", str(Path(t) / "q.wav"),
+                          "-codec:a", "libmp3lame", "-b:a", "96k", str(out_path)])
+        elif engine == "eleven":
             if not eleven_key:
                 raise RuntimeError("нет ключа ElevenLabs")
             core.synth_elevenlabs(text, voice, eleven_key, str(out_path))
@@ -12654,6 +12665,33 @@ def build_file(chunks, extras, tts_hints, out, cfg, step, cancel):
                     wavs.append(wav)
                     step(f"Нарезка {i}/{n}: {text[:45]}")
                 return wavs
+            if not cfg.dry and cfg.engine == "kokoro":
+                # Kokoro — локально: все фразы одним процессом (модель грузится один раз)
+                kk_dir = tmp / "kk"
+                texts = []
+                for i, text in enumerate(chunks, 1):
+                    seg_id = str(i).zfill(2)
+                    texts.append((f"c{i:02d}",
+                                  tts_hints.get(seg_id, text) if tts_hints else text))
+
+                def kk_report(i, n, text):
+                    step(f"Озвучка {i}/{n}: {text[:45]}")
+
+                try:
+                    kokoro_tts.synthesize(texts, cfg.kokoro_voice, 1.0 + cfg.rate / 100.0,
+                                          kk_dir, report=kk_report, cancel=cancel,
+                                          mix=getattr(cfg, "kokoro_mix", None))
+                except kokoro_tts.Cancelled:
+                    raise Cancelled() from None
+                wavs = []
+                for i in range(1, n + 1):
+                    wav = tmp / f"c{i:02d}.wav"
+                    # Kokoro отдаёт 24 кГц, а паузы и склейка в уроке — 44.1 кГц:
+                    # без приведения частоты ffmpeg играет тишину медленнее
+                    core.to_wav(kk_dir / f"c{i:02d}.wav", wav)
+                    core.normalize_wav(wav)
+                    wavs.append(wav)
+                return wavs
             if not cfg.dry and cfg.engine == "edge":
                 import edge_tts
             wavs = []
@@ -12749,11 +12787,19 @@ def build_file(chunks, extras, tts_hints, out, cfg, step, cancel):
                  "bounds": [list(b) for b in cbounds]}, ensure_ascii=False))
         except Exception as e:
             log_event(f"Чистая копия для {out} не собрана: {e}")
+    kk_spec = ""
+    if not from_audio and cfg.engine == "kokoro":
+        try:
+            kk_spec = kokoro_tts.mix_spec(getattr(cfg, "kokoro_voice", ""),
+                                          getattr(cfg, "kokoro_mix", None))
+        except Exception:
+            kk_spec = str(getattr(cfg, "kokoro_voice", "") or "")
     try:
         tl = {"version": 1,
               "engine": "audio" if from_audio else cfg.engine,
               "voice": (Path(src_audio).stem if from_audio else
-                        (cfg.voice if cfg.engine == "edge" else cfg.eleven_voice_id)),
+                        (cfg.voice if cfg.engine == "edge" else
+                         kk_spec if cfg.engine == "kokoro" else cfg.eleven_voice_id)),
               "repeats": cfg.repeats, "pause": cfg.pause,
               "duration": real, "texts": list(chunks), 
               "ipa": extras.get("ipa", {}),
@@ -12782,6 +12828,9 @@ def friendly_error(e):
         return "Не установлена библиотека edge-tts. Перезапустите программу при включённом интернете."
     if isinstance(e, ModuleNotFoundError) and "elevenlabs" in s:
         return "Не установлена библиотека elevenlabs. Перезапустите программу при включённом интернете."
+    if "kokoro" in low and ("не установлен" in low or "не готов" in low):
+        return ("Kokoro не установлен: выберите движок «Kokoro (локально)» в настройках "
+                "и нажмите «Установить…» (нужен интернет один раз).")
     if "elevenlabs" in low and ("401" in low or "unauthorized" in low or "invalid api key" in low):
         return "ElevenLabs отклонил API-ключ. Проверьте ключ в настройках (кнопка «Ключ…»)."
     if "elevenlabs" in low and ("quota" in low or "limit" in low or "429" in low):
@@ -14885,8 +14934,12 @@ def run_gui(problems, dnd):
         save_settings(settings)
 
     def get_preview(name):
-        if engine_var.get() == "ElevenLabs":
+        eng = engine_var.get()
+        if eng == "ElevenLabs":
             return eleven_previews.get(name)
+        if eng == "Kokoro (локально)":
+            p = kokoro_tts.preview_path(name)
+            return str(p) if p else None
         p = edge_previews.get(name)
         return str(p) if p else None
 
@@ -14991,6 +15044,143 @@ def run_gui(problems, dnd):
             model_var.set(model_label_from_id(settings.get("eleven_model") or "eleven_multilingual_v2")
                           if model_label_from_id(settings.get("eleven_model") or "") in names
                           else (names[0] if names else ""))
+
+    # --- Kokoro: локальная озвучка (отдельный Python 3.12 в папке приложения) ---
+    kokoro_row = frame(sbody, bg="panel")
+    kokoro_row.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+    kokoro_row.grid_remove()
+    kokoro_row.columnconfigure(1, weight=1)
+    kk_status_var = tk.StringVar(value="")
+    label(kokoro_row, "Kokoro", fg="muted", font=F_SMALL).grid(row=0, column=0, sticky="w")
+    kk_status_lbl = reg(tk.Label(kokoro_row, textvariable=kk_status_var, anchor="w", bd=0,
+                                 justify="left", wraplength=420, font=F_SMALL),
+                        bg="panel", fg="muted")
+    kk_status_lbl.grid(row=0, column=1, columnspan=2, sticky="w", padx=(10, 0))
+    kk_btn = ttk.Button(kokoro_row, text="Установить…", command=lambda: install_kokoro())
+    kk_btn.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+    # Смешивание голосов: тембр = (1−доля)·основной + доля·второй
+    kk_mix_names = kokoro_tts.voices_list()
+    kk_mix_var = tk.BooleanVar(value=bool(settings.get("kokoro_mix_on", False)))
+    kk_mix_cb = CheckButton(kokoro_row, "Смешивать два голоса", kk_mix_var, P, bg_key="panel")
+    kk_mix_cb.grid(row=2, column=0, columnspan=3, sticky="w", pady=(8, 0))
+    kk_mix_box = frame(kokoro_row, bg="panel")
+    kk_mix_box.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(4, 0))
+    kk_mix_box.columnconfigure(1, weight=1)
+    label(kk_mix_box, "Второй голос", fg="muted", font=F_SMALL).grid(row=0, column=0, sticky="w")
+    kk_mix_voice_var = tk.StringVar(
+        value=settings.get("kokoro_mix_voice")
+        if settings.get("kokoro_mix_voice") in kk_mix_names else kk_mix_names[1])
+    kk_mix_cb2 = ttk.Combobox(kk_mix_box, textvariable=kk_mix_voice_var,
+                              values=kk_mix_names, state="readonly")
+    kk_mix_cb2.grid(row=0, column=1, columnspan=2, sticky="ew", padx=(10, 0))
+    try:
+        _kk_pct0 = int(round(float(settings.get("kokoro_mix_pct") or 50)))
+    except (TypeError, ValueError):
+        _kk_pct0 = 50
+    _kk_pct0 = max(5, min(95, _kk_pct0))
+    kk_mix_pct_var = tk.DoubleVar(value=float(_kk_pct0))
+    kk_mix_pct_lbl_var = tk.StringVar(value=f"{_kk_pct0} %")
+    label(kk_mix_box, "Доля второго", fg="muted", font=F_SMALL).grid(row=1, column=0, sticky="w",
+                                                                  pady=(4, 0))
+    kk_mix_scale = ttk.Scale(kk_mix_box, from_=5, to=95, orient="horizontal",
+                             variable=kk_mix_pct_var,
+                             command=lambda v: kk_mix_pct_lbl_var.set(
+                                 f"{int(round(float(v)))} %"))
+    kk_mix_scale.grid(row=1, column=1, sticky="ew", padx=(10, 8), pady=(4, 0))
+    reg(tk.Label(kk_mix_box, textvariable=kk_mix_pct_lbl_var, width=5, anchor="e", bd=0),
+        bg="panel", fg="muted").grid(row=1, column=2, sticky="e", pady=(4, 0))
+    kk_mix_btn = ttk.Button(kk_mix_box, text="▶ Послушать смесь", command=lambda: kk_play_mix())
+    kk_mix_btn.grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
+    kk_q = queue.Queue()
+    kk_job = {"running": False}
+
+    def kk_mix_update(*_):
+        on = bool(kk_mix_var.get())
+        kk_mix_cb2.configure(state="readonly" if on else "disabled")
+        try:
+            kk_mix_scale.state(["!disabled"] if on else ["disabled"])
+        except tk.TclError:
+            pass
+        kk_mix_btn.configure(state="normal" if on else "disabled")
+
+    def kk_play_mix():
+        a = voice_var.get()
+        b = kk_mix_voice_var.get()
+        try:
+            pct = int(round(float(kk_mix_pct_var.get())))
+        except (TypeError, ValueError, tk.TclError):
+            pct = 50
+        pct = max(5, min(95, pct))
+        spec = kokoro_tts.mix_spec(a, (b, pct))
+        tag = hashlib.sha1(spec.encode("utf-8")).hexdigest()[:10]
+        name = f"kk_mix_{tag}"
+
+        def worker():
+            try:
+                if not kokoro_tts.installed():
+                    raise RuntimeError("Kokoro не установлен — нажмите «Установить…»")
+                out = kokoro_tts.PREVIEW_DIR / f"{name}.wav"
+                if not out.exists():
+                    kokoro_tts.synthesize([(name, kokoro_tts.PREVIEW_TEXT)], spec, 1.0,
+                                          kokoro_tts.PREVIEW_DIR)
+                on_preview_click("kokoro-mix", str(out))
+            except Exception as e:
+                log_line(f"⚠ Не удалось озвучить смесь голосов: {e}", "err")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    kk_mix_var.trace_add("write", lambda *_: kk_mix_update())
+    kk_mix_update()
+
+    def kk_update_status():
+        if kk_job["running"]:
+            return
+        if kokoro_tts.installed():
+            kk_status_var.set("установлен — работает без интернета")
+            kk_btn.configure(text="Проверить", state="normal")
+        else:
+            kk_status_var.set("не установлен: нужен интернет один раз (~380 МБ)")
+            kk_btn.configure(text="Установить…", state="normal")
+
+    def install_kokoro():
+        if kk_job["running"]:
+            return
+        kk_job["running"] = True
+        kk_btn.configure(text="Установка…", state="disabled")
+        kk_status_var.set("Начинаю установку Kokoro…")
+        log_line("⬇ Установка Kokoro (локальная озвучка)…")
+
+        def worker():
+            cancel = threading.Event()
+            kk_job["cancel"] = cancel
+            try:
+                kokoro_tts.install(lambda t, f=None: kk_q.put(("p", t, f)), cancel)
+                kk_q.put(("done", None, None))
+            except Exception as e:
+                kk_q.put(("err", str(e), None))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def poll_kokoro():
+        try:
+            while True:
+                m = kk_q.get_nowait()
+                if m[0] == "p":
+                    kk_status_var.set(str(m[1])[:80])
+                    if not str(m[1]).startswith("Скачиваю"):
+                        log_line("  " + str(m[1]))
+                elif m[0] == "done":
+                    kk_job["running"] = False
+                    log_line("✔ Kokoro установлен.")
+                    kk_update_status()
+                elif m[0] == "err":
+                    kk_job["running"] = False
+                    log_line(f"⚠ Установка Kokoro не удалась: {m[1]}", "err")
+                    kk_status_var.set("ошибка установки — подробности в журнале")
+                    kk_btn.configure(text="Повторить", state="normal")
+        except queue.Empty:
+            pass
+        root.after(200, poll_kokoro)
 
     def apply_eleven_voices(new_map, new_previews):
         nonlocal eleven_map, eleven_previews
@@ -18079,8 +18269,10 @@ def run_gui(problems, dnd):
                 q_prev.put(("log", f"⚠ превью Edge: {e}"))
         threading.Thread(target=worker, daemon=True).start()
 
-    def update_eleven_ui():
-        is_eleven = (engine_var.get() == "ElevenLabs")
+    def update_engine_ui():
+        eng = engine_var.get()
+        is_eleven = (eng == "ElevenLabs")
+        is_kokoro = (eng == "Kokoro (локально)")
         if is_eleven:
             eleven_row.grid()
             refresh_model_list()
@@ -18093,6 +18285,17 @@ def run_gui(problems, dnd):
                 refresh_eleven_voices_async(show_errors=False)
         else:
             eleven_row.grid_remove()
+        if is_kokoro:
+            kokoro_row.grid()
+            kk_update_status()
+            names = kokoro_tts.voices_list()
+            voice_picker.set_voices(names)
+            want = settings.get("kokoro_voice")
+            if voice_var.get() not in names:
+                voice_var.set(want if want in names else names[0])
+        else:
+            kokoro_row.grid_remove()
+        if not is_eleven and not is_kokoro:
             voice_picker.set_voices(VOICES)
             if voice_var.get() not in VOICES:
                 voice_var.set(settings.get("voice") if settings.get("voice") in VOICES else VOICES[0])
@@ -18111,7 +18314,7 @@ def run_gui(problems, dnd):
     model_cb.bind("<<ComboboxSelected>>", on_model_change)
 
     def on_engine_change(_e=None):
-        update_eleven_ui()
+        update_engine_ui()
         on_emotions_change()
 
     engine_cb.bind("<<ComboboxSelected>>", on_engine_change)
@@ -18712,7 +18915,15 @@ def run_gui(problems, dnd):
         _apply_rate_entry()
         engine = engine_var.get()
         if engine == "ElevenLabs": settings.update(eleven_voice=voice_var.get().strip())
+        elif engine == "Kokoro (локально)": settings.update(kokoro_voice=voice_var.get().strip())
         else: settings.update(voice=voice_var.get().strip())
+        try:
+            _kk_mix_pct = int(round(float(kk_mix_pct_var.get())))
+        except (TypeError, ValueError, tk.TclError):
+            _kk_mix_pct = 50
+        settings.update(kokoro_mix_on=bool(kk_mix_var.get()),
+                        kokoro_mix_voice=kk_mix_voice_var.get().strip(),
+                        kokoro_mix_pct=max(5, min(95, _kk_mix_pct)))
         settings.update(theme=state["theme"], engine=engine, out=out_var.get(),
                         open_after=bool(open_var.get()), overwrite=bool(over_var.get()),
                         add_player=bool(player_var.get()),
@@ -18743,9 +18954,23 @@ def run_gui(problems, dnd):
         _apply_rate_entry()
         engine_name = engine_var.get()
         engine = ENGINES.get(engine_name, "edge")
+        kk_mix = None
+        if engine == "kokoro" and bool(kk_mix_var.get()):
+            try:
+                pct = int(round(float(kk_mix_pct_var.get())))
+            except (TypeError, ValueError, tk.TclError):
+                pct = 50
+            pct = max(5, min(95, pct))
+            v1 = kokoro_tts.voice_id(voice_var.get())
+            v2 = kokoro_tts.voice_id(kk_mix_voice_var.get())
+            if v2 != v1:
+                kk_mix = (v2, pct)
         try:
             cfg = SimpleNamespace(
                 engine=engine, voice=voice_var.get().strip() or VOICES[0],
+                kokoro_voice=(kokoro_tts.voice_id(voice_var.get())
+                              if engine == "kokoro" else None),
+                kokoro_mix=kk_mix,
                 eleven_voice=voice_var.get().strip() if engine == "eleven" else None,
                 eleven_voice_id=eleven_map.get(voice_var.get().strip()) if engine == "eleven" else None,
                 eleven_key=eleven_key, rate=int(rate_var.get()),
@@ -18765,6 +18990,10 @@ def run_gui(problems, dnd):
             if not cfg.eleven_key:
                 warn("Для ElevenLabs нужен API-ключ.")
                 return None
+        if cfg.engine == "kokoro" and not kokoro_tts.installed():
+            warn("Kokoro не установлен. Нажмите «Установить…» в настройках рядом с движком "
+                 "«Kokoro (локально)» (интернет нужен один раз, около 380 МБ).")
+            return None
         return cfg
 
     def make_jobs(cfg, indices, outdir):
@@ -20538,8 +20767,9 @@ def run_gui(problems, dnd):
         except (TypeError, ValueError):
             continue
     refresh_list()
-    update_eleven_ui()
+    update_engine_ui()
     update_rate_range()
+    poll_kokoro()
     apply_theme()
     for pr in problems: log_line("⚠ " + pr)
     if not dnd: log_line("ℹ Перетаскивание файлов недоступно.")
